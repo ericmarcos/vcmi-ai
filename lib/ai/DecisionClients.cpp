@@ -89,14 +89,22 @@ bool routerCost(const HttpResponse & response, double & cost)
 	}
 }
 
+/// Per-option probabilities: OpenAI sends [{"value", "probability"}], Jev sends {value: probability}
 void parseScores(const JsonNode & answer, std::map<std::string, double> & out)
 {
-	const JsonNode & src = answer["scores"].isStruct() ? answer["scores"] : answer["probabilities"];
-	if(!src.isStruct())
-		return;
-	for(const auto & [opt, val] : src.Struct())
-		if(val.isNumber())
-			out[opt] = val.Float();
+	const JsonNode & src = answer["scores"].isNull() ? answer["probabilities"] : answer["scores"];
+	if(src.isStruct())
+	{
+		for(const auto & [opt, val] : src.Struct())
+			if(val.isNumber())
+				out[opt] = val.Float();
+	}
+	else if(src.isVector())
+	{
+		for(const auto & entry : src.Vector())
+			if(entry["value"].isString() && entry["probability"].isNumber())
+				out[entry["value"].String()] = entry["probability"].Float();
+	}
 }
 }
 

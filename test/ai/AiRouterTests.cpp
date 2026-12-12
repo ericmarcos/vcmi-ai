@@ -257,6 +257,8 @@ TEST(AiRouterTest, openAiDecisionPicksAnOption)
 	ASSERT_TRUE(response.ok) << response.error;
 	EXPECT_EQ(response.choice, "move:h1:o2");
 	EXPECT_DOUBLE_EQ(response.confidence, 0.9);
+	ASSERT_EQ(response.scores.size(), 2);
+	EXPECT_DOUBLE_EQ(response.scores.at("move:h1:o2"), 0.9);
 	EXPECT_GT(response.usage.inputTokens, 0);
 	EXPECT_FALSE(response.usage.costReported);
 	EXPECT_NEAR(response.usage.costUsd, response.usage.inputTokens * OpenAiDecisionsClient::DEFAULT_INPUT_COST_PER_TOKEN, 1e-12);
