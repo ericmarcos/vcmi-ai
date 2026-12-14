@@ -124,6 +124,66 @@ TEST(DirectChatClientTest, anthropicReplyBecomesToolCallsWithCacheCosts)
 	EXPECT_FALSE(refused.ok);
 }
 
+TEST(DirectChatClientTest, openAiBodyUsesTheResponsesFormat)
+{
+	ChatRequest request = planRequest("gpt-6.3-astra");
+	request.effort = "low";
+	ChatResponse reply = OpenAiChatClient::parseResponsesReply(parse(R"({"status":"completed","output":[
+		{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"secret"},
+		{"type":"function_call","id":"fc_1","call_id":"call_1","name":"end_turn","arguments":"{}"}],"usage":{}})"), "gpt-6.3-astra");
+	ASSERT_TRUE(reply.ok) << reply.error;
+	request = followUp(request, reply);
+
+	JsonNode body = OpenAiChatClient::buildResponsesBody(request);
+	EXPECT_FALSE(body["store"].Bool());
+	EXPECT_EQ(body["reasoning"]["effort"].String(), "low") << "tools and reasoning effort together";
+	EXPECT_EQ(body["max_output_tokens"].Integer(), 1500);
+	EXPECT_EQ(body["tool_choice"].String(), "required");
+	ASSERT_EQ(body["tools"].Vector().size(), 2);
+	EXPECT_EQ(body["tools"].Vector()[0]["name"].String(), "note") << "flat function tools";
+	EXPECT_FALSE(body["tools"].Vector()[0]["strict"].Bool());
+
+	const auto & input = body["input"].Vector();
+	ASSERT_EQ(input.size(), 6);
+	EXPECT_EQ(input[0]["role"].String(), "system");
+	EXPECT_EQ(input[1]["role"].String(), "user");
+	EXPECT_EQ(input[2]["type"].String(), "reasoning") << "reasoning goes back with its tool calls";
+	EXPECT_EQ(input[2]["encrypted_content"].String(), "secret");
+	EXPECT_EQ(input[3]["type"].String(), "function_call");
+	EXPECT_EQ(input[3]["call_id"].String(), "call_1");
+	EXPECT_EQ(input[4]["type"].String(), "function_call_output");
+	EXPECT_EQ(input[4]["call_id"].String(), "call_1");
+	EXPECT_EQ(input[4]["output"].String(), "done");
+	EXPECT_EQ(input[5]["role"].String(), "user");
+}
+
+TEST(DirectChatClientTest, openAiResponsesReplyBecomesToolCalls)
+{
+	JsonNode reply = parse(R"({"status":"completed","output":[{"type":"reasoning","id":"rs_1","summary":[]},
+		{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Plan."}]},
+		{"type":"function_call","id":"fc_1","call_id":"call_1","name":"note","arguments":"{\"intent\":\"expand\",\"notes\":\"n\"}"},
+		{"type":"function_call","id":"fc_2","call_id":"call_2","name":"end_turn","arguments":"{}"}],
+		"usage":{"input_tokens":1100,"input_tokens_details":{"cached_tokens":1000},"output_tokens":200}})");
+	ChatResponse response = OpenAiChatClient::parseResponsesReply(reply, "gpt-4o-mini");
+	ASSERT_TRUE(response.ok) << response.error;
+	EXPECT_EQ(response.content, "Plan.");
+	ASSERT_EQ(response.toolCalls.size(), 2);
+	EXPECT_EQ(response.toolCalls[0].id, "call_1");
+	EXPECT_EQ(response.toolCalls[0].arguments["intent"].String(), "expand");
+	EXPECT_EQ(response.message["tool_calls"].Vector().size(), 2);
+	EXPECT_EQ(response.message[OpenAiChatClient::REASONING_ITEMS].Vector().size(), 1);
+	EXPECT_EQ(response.finishReason, "tool_calls");
+	EXPECT_EQ(response.usage.cachedInputTokens, 1000);
+	EXPECT_FALSE(response.usage.costReported);
+	// $0.15 per million input, $0.075 cached, $0.60 output
+	EXPECT_NEAR(response.usage.costUsd, 100 * 0.15e-6 + 1000 * 0.075e-6 + 200 * 0.6e-6, 1e-12);
+
+	ChatResponse cut = OpenAiChatClient::parseResponsesReply(parse(R"({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":{}})"), "gpt-4o-mini");
+	EXPECT_EQ(cut.finishReason, "length");
+	ChatResponse refused = OpenAiChatClient::parseResponsesReply(parse(R"({"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"no"}]}],"usage":{}})"), "gpt-4o-mini");
+	EXPECT_FALSE(refused.ok);
+}
+
 TEST(DirectChatClientTest, bundledPricesMatchTheLongestPrefix)
 {
 	EXPECT_NEAR(bundledPrices("openai", "gpt-4o-mini-2024-07-18").input, 0.15e-6, 1e-15);
@@ -193,6 +253,10 @@ TEST(DirectChatClientTest, openAiAndOpenRouterThroughTheMock)
 	EXPECT_TRUE(called(next, "end_turn"));
 	EXPECT_FALSE(reply.usage.costReported);
 	EXPECT_GT(reply.usage.costUsd, 0);
+	ChatRequest withEffort = planRequest("noeffort/gpt-4o-mini");
+	withEffort.effort = "low";
+	ChatResponse noEffort = openAi.chat(withEffort);
+	EXPECT_TRUE(noEffort.ok) << "a model without reasoning is asked again without the effort: " << noEffort.error;
 
 	OpenAiChatClient openRouter(http, "openrouter", MockRouter::url() + "/api", MockRouter::key());
 	models.clear();

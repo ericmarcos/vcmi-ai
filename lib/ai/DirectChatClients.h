@@ -68,10 +68,13 @@ public:
 	static ChatResponse parseReply(const JsonNode & reply, const std::string & model);
 };
 
-/// OpenAI's Chat Completions API (provider "openai", https://api.openai.com) and OpenRouter's
-/// OpenAI-compatible API (provider "openrouter", https://openrouter.ai/api): POST /v1/chat/completions,
-/// GET /v1/models. OpenRouter reports each call's cost and each model's prices; OpenAI's costs are
-/// estimated from the bundled prices.
+/// OpenAI's Responses API (provider "openai", https://api.openai.com: POST /v1/responses) and OpenRouter's
+/// OpenAI-compatible API (provider "openrouter", https://openrouter.ai/api: POST /v1/chat/completions);
+/// GET /v1/models for both. Requests in Chat Completions format are converted for OpenAI, because its
+/// newer models refuse tools with reasoning effort on Chat Completions. Calls are not stored by OpenAI;
+/// each reply's encrypted reasoning items ride in the assistant message (REASONING_ITEMS) and are sent
+/// back with the tool results. OpenRouter reports each call's cost and each model's prices; OpenAI's
+/// costs are estimated from the bundled prices.
 class DLL_LINKAGE OpenAiChatClient : public IChatClient
 {
 	const HttpClient & http;
@@ -81,8 +84,16 @@ class DLL_LINKAGE OpenAiChatClient : public IChatClient
 
 	mutable std::mutex pricesMutex;
 	mutable std::map<std::string, TokenPrices> prices; ///< OpenRouter: from its model list
+	mutable std::mutex effortMutex;
+	mutable std::set<std::string> withoutEffort; ///< OpenAI models that refused a reasoning effort (not reasoning models)
+
+	ChatResponse chatCompletions(const ChatRequest & request) const;
+	ChatResponse responses(const ChatRequest & request) const;
 
 public:
+	/// Field of an assistant message that holds the reply's Responses API reasoning items
+	static constexpr const char * REASONING_ITEMS = "reasoning_items";
+
 	OpenAiChatClient(const HttpClient & http, const std::string & provider, const std::string & baseUrl, const std::string & key);
 
 	ChatResponse chat(const ChatRequest & request) const override;
@@ -90,6 +101,10 @@ public:
 
 	/// Whether an OpenAI model id is a chat model that takes tools (not embeddings, audio, images, ...)
 	static bool isOpenAiChatModel(const std::string & id);
+	/// The Responses API request body for a chat request
+	static JsonNode buildResponsesBody(const ChatRequest & request);
+	/// Parses a Responses API reply; costs from the bundled prices
+	static ChatResponse parseResponsesReply(const JsonNode & reply, const std::string & model);
 };
 
 /// The tool calls, content and finish reason of an OpenAI-style chat completion (shared with LiteLlmClient)
