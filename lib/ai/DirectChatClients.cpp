@@ -379,7 +379,7 @@ bool AnthropicChatClient::listModelInfo(std::vector<ModelInfo> & models, std::st
 }
 
 // ---------------------------------------------------------------------------
-// OpenAI and OpenRouter
+// OpenAI (Responses API) and OpenRouter (Chat Completions)
 
 OpenAiChatClient::OpenAiChatClient(const HttpClient & http, const std::string & provider, const std::string & baseUrl, const std::string & key)
 	: http(http)
@@ -403,6 +403,11 @@ bool OpenAiChatClient::isOpenAiChatModel(const std::string & id)
 
 ChatResponse OpenAiChatClient::chat(const ChatRequest & chatRequest) const
 {
+	return provider == "openai" ? responses(chatRequest) : chatCompletions(chatRequest);
+}
+
+ChatResponse OpenAiChatClient::chatCompletions(const ChatRequest & chatRequest) const
+{
 	JsonNode body;
 	body["model"].String() = chatRequest.model;
 	body["messages"] = chatRequest.messages;
@@ -413,13 +418,10 @@ ChatResponse OpenAiChatClient::chat(const ChatRequest & chatRequest) const
 			body["tool_choice"].String() = chatRequest.toolChoice;
 	}
 	if(chatRequest.maxTokens > 0)
-		body[provider == "openai" ? "max_completion_tokens" : "max_tokens"].Integer() = chatRequest.maxTokens;
-	if(!chatRequest.effort.empty() && provider == "openrouter")
+		body["max_tokens"].Integer() = chatRequest.maxTokens;
+	if(!chatRequest.effort.empty())
 		body["reasoning"]["effort"].String() = chatRequest.effort;
-	else if(!chatRequest.effort.empty())
-		body["reasoning_effort"].String() = chatRequest.effort;
-	if(provider == "openrouter")
-		body["usage"]["include"].Bool() = true; // OpenRouter then reports the call's cost
+	body["usage"]["include"].Bool() = true; // OpenRouter then reports the call's cost
 
 	HttpRequest request = HttpRequest::postJson(baseUrl + "/v1/chat/completions", body.toCompactString());
 	addBearer(request, key);
@@ -469,6 +471,185 @@ ChatResponse OpenAiChatClient::chat(const ChatRequest & chatRequest) const
 		return result;
 	}
 	result.ok = true;
+	return result;
+}
+
+JsonNode OpenAiChatClient::buildResponsesBody(const ChatRequest & request)
+{
+	JsonNode body;
+	body["model"].String() = request.model;
+	body["store"].Bool() = false;
+	body["include"].Vector().emplace_back("reasoning.encrypted_content");
+	if(request.maxTokens > 0)
+		body["max_output_tokens"].Integer() = request.maxTokens;
+	if(!request.effort.empty())
+		body["reasoning"]["effort"].String() = request.effort;
+
+	auto & input = body["input"].Vector();
+	for(const auto & message : request.messages.Vector())
+	{
+		const std::string & role = message["role"].String();
+		if(role == "tool")
+		{
+			JsonNode output;
+			output["type"].String() = "function_call_output";
+			output["call_id"].String() = message["tool_call_id"].String();
+			output["output"].String() = textOf(message["content"]);
+			input.push_back(output);
+			continue;
+		}
+		if(role == "assistant")
+			for(const auto & item : message[REASONING_ITEMS].Vector())
+				input.push_back(item);
+		const std::string text = textOf(message["content"]);
+		if(!text.empty() || role != "assistant")
+		{
+			JsonNode converted;
+			converted["role"].String() = role;
+			converted["content"].String() = text;
+			input.push_back(converted);
+		}
+		for(const auto & call : message["tool_calls"].Vector())
+		{
+			JsonNode converted;
+			converted["type"].String() = "function_call";
+			converted["call_id"].String() = call["id"].String();
+			converted["name"].String() = call["function"]["name"].String();
+			converted["arguments"].String() = call["function"]["arguments"].isString() ? call["function"]["arguments"].String() : "{}";
+			input.push_back(converted);
+		}
+	}
+
+	for(const auto & tool : request.tools.Vector())
+	{
+		JsonNode converted;
+		converted["type"].String() = "function";
+		converted["name"].String() = tool["function"]["name"].String();
+		converted["description"].String() = tool["function"]["description"].String();
+		converted["parameters"] = tool["function"]["parameters"];
+		if(converted["parameters"].isNull())
+			converted["parameters"]["type"].String() = "object";
+		converted["strict"].Bool() = false; // the game's schemas leave optional fields out of "required"
+		body["tools"].Vector().push_back(converted);
+	}
+	if(!request.tools.Vector().empty() && !request.toolChoice.empty())
+		body["tool_choice"].String() = request.toolChoice;
+	return body;
+}
+
+ChatResponse OpenAiChatClient::parseResponsesReply(const JsonNode & reply, const std::string & model)
+{
+	ChatResponse result;
+	const JsonNode & usage = reply["usage"];
+	result.usage.inputTokens = static_cast<int64_t>(numberOf(usage["input_tokens"]));
+	result.usage.cachedInputTokens = static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cached_tokens"]));
+	result.usage.outputTokens = static_cast<int64_t>(numberOf(usage["output_tokens"]));
+	result.usage.costUsd = bundledPrices("openai", model).cost(result.usage);
+	result.usage.costReported = false;
+
+	const std::string status = reply["status"].isString() ? reply["status"].String() : "";
+	if(status == "failed")
+	{
+		result.error = "the response failed: " + reply["error"]["message"].String();
+		return result;
+	}
+
+	// The assistant message in Chat Completions format, as callers expect
+	result.message["role"].String() = "assistant";
+	for(const auto & item : reply["output"].Vector())
+	{
+		const std::string & type = item["type"].String();
+		if(type == "reasoning")
+			result.message[REASONING_ITEMS].Vector().push_back(item);
+		else if(type == "message")
+		{
+			for(const auto & part : item["content"].Vector())
+			{
+				if(part["type"].String() == "output_text")
+					result.content += part["text"].String();
+				else if(part["type"].String() == "refusal")
+				{
+					result.error = "the model declined to answer: " + part["refusal"].String();
+					return result;
+				}
+			}
+		}
+		else if(type == "function_call")
+		{
+			ToolCall call;
+			call.id = item["call_id"].String();
+			call.name = item["name"].String();
+			call.rawArguments = item["arguments"].String();
+			std::string ignored;
+			if(!parseJson(call.rawArguments, call.arguments, ignored))
+				call.arguments = JsonNode();
+			result.toolCalls.push_back(call);
+
+			JsonNode chatCall;
+			chatCall["id"].String() = call.id;
+			chatCall["type"].String() = "function";
+			chatCall["function"]["name"].String() = call.name;
+			chatCall["function"]["arguments"].String() = call.rawArguments;
+			result.message["tool_calls"].Vector().push_back(chatCall);
+		}
+	}
+	result.message["content"].String() = result.content;
+
+	// finish reasons as in Chat Completions
+	if(status == "incomplete")
+	{
+		const std::string reason = reply["incomplete_details"]["reason"].isString() ? reply["incomplete_details"]["reason"].String() : "";
+		result.finishReason = reason == "max_output_tokens" ? "length" : reason;
+	}
+	else
+		result.finishReason = result.toolCalls.empty() ? "stop" : "tool_calls";
+	result.ok = true;
+	return result;
+}
+
+ChatResponse OpenAiChatClient::responses(const ChatRequest & chatRequest) const
+{
+	ChatRequest sent = chatRequest;
+	{
+		std::lock_guard lock(effortMutex);
+		if(withoutEffort.count(sent.model))
+			sent.effort.clear();
+	}
+
+	ChatResponse result;
+	const auto started = std::chrono::steady_clock::now();
+	HttpResponse response;
+	for(int attempt = 0; attempt < 2; ++attempt)
+	{
+		HttpRequest request = HttpRequest::postJson(baseUrl + "/v1/responses", buildResponsesBody(sent).toCompactString());
+		addBearer(request, key);
+		request.timeout = chatRequest.timeout;
+		request.cancellation = chatRequest.cancellation;
+		response = http.perform(request);
+
+		// Models without reasoning (gpt-4o, ...) refuse any effort: ask again without it, and from then on
+		JsonNode error;
+		std::string ignored;
+		if(response.status != 400 || sent.effort.empty() || !parseJson(response.body, error, ignored) || error["error"]["param"].String() != "reasoning.effort")
+			break;
+		logGlobal->info("AI: %s takes no reasoning effort; calling it without one", sent.model);
+		sent.effort.clear();
+		std::lock_guard lock(effortMutex);
+		withoutEffort.insert(sent.model);
+	}
+	const auto latency = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+
+	JsonNode reply;
+	if(!response.ok())
+		fail(result, "POST /v1/responses", response);
+	else if(parseJson(response.body, reply, result.error))
+	{
+		result = parseResponsesReply(reply, chatRequest.model);
+		if(!result.ok)
+			result.error = "POST /v1/responses: " + result.error;
+	}
+	result.latency = latency;
+	result.httpStatus = response.status;
 	return result;
 }
 

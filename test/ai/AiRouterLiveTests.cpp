@@ -12,12 +12,13 @@
 #ifdef ENABLE_LIBCURL
 
 #include "../../lib/ai/DecisionClients.h"
+#include "../../lib/ai/DirectChatClients.h"
 #include "../../lib/ai/LiteLlmClient.h"
 #include "../../lib/network/HttpClient.h"
 
 /// Checks against a real AI router and providers; costs a fraction of a cent. Skipped unless VCMI_AI_LIVE_TEST=1.
 /// Reads VCMI_AI_ROUTER_URL, VCMI_AI_ROUTER_KEY, VCMI_AI_TEST_CHAT_MODEL (an opponent id such as
-/// litellm:<model>) and VCMI_AI_TEST_DECISION_MODELS (comma separated; litellm-decisions:<model> ids go through
+/// litellm:<model>, or openai:<model> straight to OpenAI with OPENAI_API_KEY) and VCMI_AI_TEST_DECISION_MODELS (comma separated; litellm-decisions:<model> ids go through
 /// the router's /v1/decisions, openai-decisions:<model> and openrouter-decisions:<model> ids straight to the
 /// provider with OPENAI_API_KEY / OPENROUTER_API_KEY) from the environment, e.g.:
 ///   set -a; source ai.env; set +a; VCMI_AI_LIVE_TEST=1 ./vcmitest --gtest_filter='AiRouterLiveTest.*'
@@ -53,18 +54,24 @@ TEST(AiRouterLiveTest, routerListsModelsWithInfo)
 
 TEST(AiRouterLiveTest, chatModelCallsATool)
 {
-	REQUIRE_LIVE_ROUTER();
-	std::string id = env("VCMI_AI_TEST_CHAT_MODEL");
-	if(id.rfind("litellm:", 0) != 0)
-		GTEST_SKIP() << "VCMI_AI_TEST_CHAT_MODEL must be a litellm:<model> id";
+	if(env("VCMI_AI_LIVE_TEST") != "1")
+		GTEST_SKIP() << "set VCMI_AI_LIVE_TEST=1 to call the real router";
+	const std::string id = env("VCMI_AI_TEST_CHAT_MODEL");
 	HttpClient http;
-	AiRouter::LiteLlmClient client(http, env("VCMI_AI_ROUTER_URL"), env("VCMI_AI_ROUTER_KEY"));
+	std::unique_ptr<AiRouter::IChatClient> client;
+	if(id.rfind("litellm:", 0) == 0 && !env("VCMI_AI_ROUTER_URL").empty())
+		client = std::make_unique<AiRouter::LiteLlmClient>(http, env("VCMI_AI_ROUTER_URL"), env("VCMI_AI_ROUTER_KEY"));
+	else if(id.rfind("openai:", 0) == 0 && !env("OPENAI_API_KEY").empty())
+		client = std::make_unique<AiRouter::OpenAiChatClient>(http, "openai", env("VCMI_AI_OPENAI_BASE_URL"), env("OPENAI_API_KEY"));
+	if(!client)
+		GTEST_SKIP() << "VCMI_AI_TEST_CHAT_MODEL must be a litellm:<model> id with VCMI_AI_ROUTER_URL, or openai:<model> with OPENAI_API_KEY";
 
 	AiRouter::ChatRequest request;
-	request.model = id.substr(8);
+	request.model = id.substr(id.find(':') + 1);
 	request.timeout = std::chrono::seconds(60);
-	request.maxTokens = 200;
+	request.maxTokens = 2000;
 	request.toolChoice = "required";
+	request.effort = "low"; // with tools, as ModelAI sends it
 	JsonNode message;
 	message["role"].String() = "user";
 	message["content"].String() = "Two actions are possible: build:t1:b11 (build a town hall) and end_turn. Pick the one that grows the economy.";
@@ -78,17 +85,35 @@ TEST(AiRouterLiveTest, chatModelCallsATool)
 	tool["function"]["parameters"]["required"].Vector().emplace_back("option_id");
 	request.tools.Vector().push_back(tool);
 
-	AiRouter::ChatResponse response = client.chat(request);
-	ASSERT_TRUE(response.ok) << response.error;
-	ASSERT_EQ(response.toolCalls.size(), 1);
-	EXPECT_EQ(response.toolCalls[0].name, "choose_option");
-	const std::string choice = response.toolCalls[0].arguments["option_id"].String();
-	EXPECT_TRUE(choice == "build:t1:b11" || choice == "end_turn") << choice;
-	EXPECT_GT(response.usage.inputTokens, 0);
-	EXPECT_GT(response.usage.costUsd, 0);
-	std::cout << "live call: " << request.model << " chose " << choice << ", " << response.usage.inputTokens << " in / "
-		<< response.usage.outputTokens << " out tokens, $" << response.usage.costUsd
-		<< (response.usage.costReported ? " (reported by the router)" : " (estimated)") << ", " << response.latency.count() << " ms" << std::endl;
+	// Two rounds: the second carries the first reply and its tool results, as a turn plan's replans do
+	for(int round = 1; round <= 2; ++round)
+	{
+		AiRouter::ChatResponse response = client->chat(request);
+		ASSERT_TRUE(response.ok) << "round " << round << ": " << response.error;
+		ASSERT_FALSE(response.toolCalls.empty()) << "round " << round;
+		EXPECT_EQ(response.toolCalls[0].name, "choose_option");
+		const std::string choice = response.toolCalls[0].arguments["option_id"].String();
+		EXPECT_TRUE(choice == "build:t1:b11" || choice == "end_turn") << choice;
+		EXPECT_GT(response.usage.inputTokens, 0);
+		EXPECT_GT(response.usage.costUsd, 0);
+		std::cout << "live call " << round << ": " << id << " chose " << choice << ", " << response.usage.inputTokens << " in / "
+			<< response.usage.outputTokens << " out tokens, $" << response.usage.costUsd
+			<< (response.usage.costReported ? " (reported by the router)" : " (estimated)") << ", " << response.latency.count() << " ms" << std::endl;
+
+		request.messages.Vector().push_back(response.message);
+		for(const auto & call : response.toolCalls)
+		{
+			JsonNode result;
+			result["role"].String() = "tool";
+			result["tool_call_id"].String() = call.id;
+			result["content"].String() = call.arguments["option_id"].String() == "end_turn" ? "the turn ended" : "the town hall is built";
+			request.messages.Vector().push_back(result);
+		}
+		JsonNode next;
+		next["role"].String() = "user";
+		next["content"].String() = "Day 2. The same two actions are possible again. Pick one.";
+		request.messages.Vector().push_back(next);
+	}
 }
 
 TEST(AiRouterLiveTest, decisionModelsPickAnOption)

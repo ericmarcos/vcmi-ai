@@ -12,9 +12,11 @@ Direct providers (W13), under a path prefix so one server stands in for each of 
   GET  /anthropic/v1/models, POST /anthropic/v1/messages   Anthropic Messages API (x-api-key, anthropic-version);
                                            tool_use blocks; usage with cache_creation/cache_read_input_tokens
                                            (a call whose tools and system match the previous one reads the cache)
-  GET  /openai/v1/models, POST /openai/v1/chat/completions, /openai/v1/decisions   OpenAI
+  GET  /openai/v1/models, POST /openai/v1/responses, /openai/v1/decisions   OpenAI (Responses API: flat function
+                                           tools, function_call / function_call_output items, a reasoning item per reply)
   GET  /api/v1/models, POST /api/v1/chat/completions      OpenRouter (prices, supported_parameters, usage.cost)
-  Model names steer these too (error/, slow/); "ratelimit/" answers HTTP 429, "nocredits/" HTTP 402.
+  Model names steer these too (error/, slow/); "ratelimit/" answers HTTP 429, "nocredits/" HTTP 402;
+  "noeffort/" refuses a reasoning effort on /openai/v1/responses, as OpenAI does for models without reasoning.
 Test helpers:
   GET  /_mock/requests                     every request received so far (Authorization removed)
   POST /_mock/reset                        forget them
@@ -222,10 +224,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(429, "mock: rate limit", "rate_limit_error")
         if model.startswith("nocredits/"):
             return self._error(402, "mock: insufficient credits", "insufficient_credits")
-        if path in ("/v1/chat/completions", "/openai/v1/chat/completions"):
+        if path == "/v1/chat/completions":
             return self._chat(body, model)
         if path == "/api/v1/chat/completions":
             return self._chat(body, model, openrouter=True)
+        if path == "/openai/v1/responses":
+            return self._responses(body, model)
         if path == "/anthropic/v1/messages":
             return self._anthropic(body, model)
         if path == "/openai/v1/decisions":
@@ -359,6 +363,65 @@ class Handler(BaseHTTPRequestHandler):
                 reply["usage"]["cost"] = cost
             return self._send(200, reply)
         self._send(200, reply, self._cost_headers(model, cost))
+
+    def _responses(self, body: dict, model: str):
+        """OpenAI Responses API, stateless (store false): input items in, output items out."""
+        items = body.get("input")
+        if not isinstance(items, list) or not items:
+            return self._error(400, "input must be a non-empty list")
+        if "messages" in body:
+            return self._error(400, "Unrecognized request argument supplied: messages")
+        if model.startswith("noeffort/") and body.get("reasoning"):
+            return self._send(400, {"error": {"message": "Unsupported parameter: 'reasoning.effort' is not supported with this model.",
+                                              "type": "invalid_request_error", "param": "reasoning.effort", "code": "unsupported_parameter"}})
+        calls, outputs, messages = [], [], []
+        for item in items:
+            kind = item.get("type", "message")
+            if kind == "function_call":
+                if not messages or messages[-1]["role"] != "assistant":
+                    messages.append({"role": "assistant"})  # one reply per run of calls, as _play_calls counts them
+                calls.append(item.get("call_id"))
+            elif kind == "function_call_output":
+                outputs.append(item.get("call_id"))
+                messages.append({"role": "tool"})
+            elif kind == "reasoning":
+                if not item.get("encrypted_content"):
+                    return self._error(400, "reasoning items need encrypted_content when store is false")
+            elif kind == "message":
+                if item.get("role") not in ("user", "assistant", "system", "developer"):
+                    return self._error(400, f"invalid role {item.get('role')!r} in input")
+                messages.append({"role": item["role"]})
+            else:
+                return self._error(400, f"unknown input item type {kind!r}")
+        # As strict as OpenAI: each function call has an output, and no output lacks its call
+        if sorted(calls) != sorted(outputs):
+            return self._error(400, f"No tool output found for function calls {calls} (outputs {outputs})")
+        tools = []
+        for tool in body.get("tools") or []:
+            if tool.get("type") != "function" or "function" in tool or "name" not in tool:
+                return self._error(400, "tools must be flat function tools: {type, name, description, parameters}")
+            tools.append({"type": "function", "function": {"name": tool["name"], "description": tool.get("description", ""),
+                                                           "parameters": tool.get("parameters", {})}})
+        if self.server.args.fail_plans and any(t["function"]["name"] == "note" for t in tools):
+            return self._error(500, "mock: plan calls fail (--fail-plans)", "internal_server_error")
+        output = [{"type": "reasoning", "id": "rs_mock", "summary": [], "encrypted_content": "mock-encrypted"}]
+        if tools and body.get("tool_choice") != "none":
+            replayed = self._replayed(tools) if self.server.replay else None
+            chosen = replayed["tool_calls"] if replayed and replayed.get("tool_calls") else self._play_calls(tools, messages)
+            for i, call in enumerate(chosen):
+                output.append({"type": "function_call", "id": f"fc_mock_{i + 1}", "status": "completed",
+                               "call_id": call["id"], "name": call["function"]["name"],
+                               "arguments": call["function"]["arguments"]})
+        else:
+            output.append({"type": "message", "id": "msg_mock", "role": "assistant", "status": "completed",
+                           "content": [{"type": "output_text", "text": "mock reply", "annotations": []}]})
+        input_tokens = tokens_of(items) + tokens_of(body.get("tools") or [])
+        output_tokens = tokens_of(output)
+        self._send(200, {"id": "resp_mock", "object": "response", "created_at": int(time.time()), "model": model,
+                         "status": "completed", "incomplete_details": None, "output": output,
+                         "usage": {"input_tokens": input_tokens, "input_tokens_details": {"cached_tokens": 0},
+                                   "output_tokens": output_tokens, "output_tokens_details": {"reasoning_tokens": 0},
+                                   "total_tokens": input_tokens + output_tokens}})
 
     def _anthropic(self, body: dict, model: str):
         """Anthropic Messages API: OpenAI-shaped replies converted to content blocks."""
