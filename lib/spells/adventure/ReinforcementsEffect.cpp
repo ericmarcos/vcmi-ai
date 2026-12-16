@@ -53,7 +53,7 @@ ESpellCastResult ReinforcementsEffect::beginCastExtraChecks(SpellCastEnvironment
 ESpellCastResult ReinforcementsEffect::applyAdventureEffects(SpellCastEnvironment * env, const AdventureSpellCastParameters & parameters) const
 {
 	const CGTownInstance * destination = nullptr;
-	std::vector<const CGTownInstance *> towns = getPlayerTeamTowns(env, parameters);
+	std::vector<const CGTownInstance *> towns = getPlayerTeamTowns(env->getCb(), parameters);
 
 	const auto * casterHero = parameters.caster->getHeroCaster();
 	if(!casterHero)

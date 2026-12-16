@@ -14,6 +14,15 @@
 #include "ServerStatus.h"
 
 #include "../../lib/CCreatureHandler.h"
+#include "../../lib/GameLibrary.h"
+#include "../../lib/mapping/TerrainTile.h"
+#include "../../lib/spells/CSpellHandler.h"
+#include "../../lib/spells/Problem.h"
+#include "../../lib/spells/adventure/AdventureSpellMechanics.h"
+#include "../../lib/spells/adventure/DimensionDoorEffect.h"
+#include "../../lib/spells/adventure/RemoveObjectEffect.h"
+#include "../../lib/spells/adventure/SummonBoatEffect.h"
+#include "../../lib/spells/adventure/TownPortalEffect.h"
 #include "../../lib/entities/building/CBuilding.h"
 #include "../../lib/entities/faction/CTown.h"
 #include "../../lib/IGameSettings.h"
@@ -124,6 +133,9 @@ const std::vector<ActionDefinition> & ActionExecutor::definitions()
 		{"move", "Walk a hero towards a tile; it stops when out of movement points and continues on later turns only if asked again. "
 			"Stepping onto an object visits it (monsters and enemy heroes or towns mean a battle).",
 			{{"hero", "hero", true, "id of one of our heroes"}, {"to", "tile", true, "destination tile [x, y, z]"}}},
+		{"cast_adventure_spell", "Cast a listed adventure spell. Use its own targets, independent of walkability. Guarded landings may start battles. Check the next summary before planning from a new position.",
+			{{"hero", "hero", true, "caster id"}, {"spell", "spell", true, "numeric adventure spell id for this hero"},
+			 {"to", "tile", false, "spell target x,y,z from the caster's list; omit for automatic or untargeted spells"}}},
 		{"build", "Build a structure in one of our towns (one per town per day).",
 			{{"town", "town", true, "id of our town"}, {"building", "building", true, "building id"}}},
 		{"recruit", "Recruit creatures in one of our towns into its garrison (use transfer_army afterwards to give them to the visiting hero).",
@@ -174,7 +186,7 @@ std::string ActionExecutor::checkShape(const JsonNode & action)
 		if(parameter.kind == "tile")
 		{
 			int3 tile;
-			if(!tileFromJson(value, tile))
+			if(!value.isVector() || !std::ranges::all_of(value.Vector(), [](const JsonNode & v){ return v.isNumber(); }) || !tileFromJson(value, tile))
 				return "'" + parameter.name + "' must be [x, y, z]";
 		}
 		else if(parameter.kind == "direction")
@@ -242,6 +254,161 @@ bool ActionExecutor::inGarrison(const CGHeroInstance * hero)
 	return hero->getVisitedTown() && hero->getVisitedTown()->getGarrisonHero() == hero;
 }
 
+namespace
+{
+JsonNode spellOption(const CCallback & cc, const CGHeroInstance * hero, const CSpell * spell)
+{
+	if(!spell->isAdventure())
+		return {};
+	const auto & mechanics = spell->getAdventureMechanics();
+	spells::detail::ProblemImpl problem;
+	if(!mechanics.canBeCast(problem, &cc, hero))
+		return {};
+	if(const auto * standard = dynamic_cast<const AdventureSpellMechanics *>(&mechanics); standard && standard->bonusesAlreadyActive(hero))
+		return {};
+
+	JsonNode option;
+	option["id"].Integer() = spell->getIndex();
+	option["name"].String() = spell->getJsonKey();
+	option["cost"].Integer() = spell->getCost(hero->getSpellSchoolLevel(spell));
+	const int limit = mechanics.getCastsLimit(hero, cc.getMapSize());
+	if(limit > 0)
+		option["remaining"].Integer() = limit - mechanics.getCastsAlreadyPerformed(hero);
+
+	if(const auto * ranged = mechanics.getEffectAs<AdventureSpellRangedEffect>(hero))
+	{
+		const auto * door = mechanics.getEffectAs<DimensionDoorEffect>(hero);
+		const bool checkGuards = door && cc.getSettings().getBoolean(EGameSettings::SPELLS_DIMENSION_DOOR_TRIGGERS_GUARDS);
+		if(door)
+			option["movement"].Integer() = door->getMovementPointsTaken();
+		const int3 center = hero->getSightCenter();
+		for(int y = center.y - ranged->getRangeY(); y <= center.y + ranged->getRangeY(); ++y)
+			for(int x = center.x - ranged->getRangeX(); x <= center.x + ranged->getRangeX(); ++x)
+			{
+				const int3 tile(x, y, center.z);
+				if(!cc.isInTheMap(tile) || tile == center)
+					continue;
+				const bool visible = cc.isVisibleFor(tile, hero->getOwner());
+				// Only reveal hidden landing validity when the human casting cursor does too.
+				if(!visible && (!door || !door->doesExposeFogOfWar()))
+				{
+					if(door && ranged->ignoresFogOfWar())
+						option["blind"].Vector().push_back(tileToJson(tile));
+					continue;
+				}
+				if(!ranged->canBeCastAtImpl(problem, &cc, hero, tile))
+					continue;
+				const bool guarded = checkGuards && cc.isTileGuardedUnchecked(tile);
+				option[guarded ? "guarded" : "targets"].Vector().push_back(tileToJson(tile));
+			}
+		if(option["targets"].isNull() && option["guarded"].isNull() && option["blind"].isNull())
+			return {};
+	}
+	else if(const auto * effect = mechanics.getEffectAs<spells::adventure::TownRelatedAdventureSpellEffect>(hero))
+	{
+		const auto * portal = mechanics.getEffectAs<TownPortalEffect>(hero);
+		if(portal)
+		{
+			if(hero->movementPointsRemaining() < std::max(portal->getMovementPointsRequired(), portal->getMovementPointsTaken()))
+				return {};
+			option["movement"].Integer() = portal->getMovementPointsTaken();
+		}
+		else if(hero->getVisitedTown())
+			return {};
+		for(const auto * town : effect->destinations(&cc, hero))
+		{
+			if(portal && !cc.getTile(town->visitablePos())->entrableTerrain(cc.getTile(hero->visitablePos())))
+				continue;
+			option["targets"].Vector().push_back(tileToJson(town->visitablePos()));
+		}
+		if(option["targets"].isNull())
+			return {};
+		if(!effect->townSelectionAllowed())
+			option["nearest"].Bool() = true;
+	}
+	return option;
+}
+}
+
+JsonNode ActionExecutor::adventureSpells(const CCallback & cc, const CGHeroInstance * hero)
+{
+	JsonNode result;
+	result.Vector();
+	// Artifacts can grant spells outside the learned spell list.
+	for(const auto * spell : LIBRARY->spellh->getObjects())
+	{
+		auto option = spellOption(cc, hero, spell);
+		if(!option.isNull())
+			result.Vector().push_back(std::move(option));
+	}
+	return result;
+}
+
+JsonNode ActionExecutor::castAdventureSpell(const JsonNode & action)
+{
+	status.waitTillFree();
+	const auto heroID = ObjectInstanceID(static_cast<int32_t>(action["hero"].Integer()));
+	const auto * hero = cc.getHero(heroID);
+	if(!hero || heroID.getNum() != action["hero"].Integer() || hero->getOwner() != *cc.getPlayerID())
+		return errorResult("no such hero");
+
+	const CSpell * spell = nullptr;
+	for(const auto * candidate : LIBRARY->spellh->getObjects())
+		if(candidate->getIndex() == action["spell"].Integer())
+		{
+			spell = candidate;
+			break;
+		}
+	if(!spell || !spell->isAdventure())
+		return errorResult("unknown adventure spell");
+	const JsonNode option = spellOption(cc, hero, spell);
+	if(option.isNull())
+		return errorResult("spell unavailable now; check hero, mana, movement, casts left and targets");
+
+	int3 target(-1);
+	if(!action["to"].isNull())
+	{
+		if(!tileFromJson(action["to"], target) || tileToJson(target) != action["to"])
+			return errorResult("invalid spell tile");
+		if(!vstd::contains(option["targets"].Vector(), action["to"]) && !vstd::contains(option["guarded"].Vector(), action["to"])
+			&& !vstd::contains(option["blind"].Vector(), action["to"]))
+			return errorResult("choose a listed spell target, or omit to for an untargeted spell");
+	}
+	else if(!option["nearest"].Bool() && (!option["targets"].isNull() || !option["guarded"].isNull() || !option["blind"].isNull()))
+		return errorResult("this spell needs a destination");
+
+	const auto & mechanics = spell->getAdventureMechanics();
+	spells::detail::ProblemImpl problem;
+	if(!mechanics.canBeCastAt(problem, &cc, hero, target))
+		return errorResult("cannot cast at that destination");
+	const bool door = mechanics.getEffectAs<DimensionDoorEffect>(hero);
+	const AdventureSpellRangedEffect * removal = mechanics.getEffectAs<RemoveObjectEffect>(hero);
+	const bool summon = mechanics.getEffectAs<SummonBoatEffect>(hero);
+	const int3 boatTile = summon ? hero->bestLocation() : int3(-1);
+	const int before = mechanics.getCastsAlreadyPerformed(hero);
+	cc.castSpell(hero, spell->id, target);
+	status.waitTillFree();
+
+	JsonNode result = okResult();
+	hero = cc.getHero(heroID);
+	result["hero_alive"].Bool() = hero && hero->getOwner() == *cc.getPlayerID();
+	if(result["hero_alive"].Bool())
+	{
+		if(mechanics.getCastsAlreadyPerformed(hero) <= before)
+			return errorResult("spell cancelled, refused or already active");
+		if(door && hero->visitablePos() != target)
+			return errorResult("Dimension Door did not reach the destination; check remaining mana and movement");
+		if(summon && cc.isVisible(boatTile) && std::ranges::none_of(cc.getVisitableObjs(boatTile), [](const auto * obj){ return obj->ID == Obj::BOAT; }))
+			return errorResult("the cast spent mana but no boat appeared");
+		if(removal && cc.isVisible(target) && removal->canBeCastAtImpl(problem, &cc, hero, target))
+			return errorResult("the cast spent mana but the target remains");
+		result["mana"].Integer() = hero->mana;
+		result["movement"].Integer() = hero->movementPointsRemaining();
+		result["pos"] = tileToJson(hero->visitablePos());
+	}
+	return result;
+}
+
 JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 {
 	const PlayerColor playerID = *cc.getPlayerID();
@@ -255,6 +422,9 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		endTurn = true;
 		return okResult();
 	}
+
+	if(type == "cast_adventure_spell")
+		return castAdventureSpell(action);
 
 	if(type == "move")
 	{

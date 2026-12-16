@@ -11,6 +11,7 @@
 #include "CGameHandler.h"
 
 #include "CVCMIServer.h"
+#include "GameRecord.h"
 #include "TurnTimerHandler.h"
 #include "ServerNetPackVisitors.h"
 #include "ServerSpellCastEnvironment.h"
@@ -468,6 +469,7 @@ void CGameHandler::handleReceivedPack(GameConnectionID connection, CPackForServe
 		{
 			result = false;
 		}
+		gameRecord->recordRequest(pack, gameState(), result);
 
 		if(result)
 			logGlobal->trace("Message %s successfully applied!", typeid(pack).name());
@@ -495,6 +497,7 @@ CGameHandler::CGameHandler(IGameServer & server)
 	, turnTimerHandler(std::make_unique<TurnTimerHandler>(*this))
 	, newTurnProcessor(std::make_unique<NewTurnProcessor>(this))
 	, statistics(std::make_unique<StatisticDataSet>())
+	, gameRecord(std::make_unique<GameRecord>())
 	, spellEnv(std::make_unique<ServerSpellCastEnvironment>(this))
 	, playerMessages(std::make_unique<PlayerMessageProcessor>(this))
 	, questionCounter(1)
@@ -538,6 +541,7 @@ void CGameHandler::init(StartInfo *si, Load::ProgressAccumulator & progressTrack
 		turnOrder->addPlayer(elem.first);
 
 	configureReplayLog(true);
+	gameRecord->open(gameState(), false);
 }
 
 void CGameHandler::setPortalDwelling(const CGTownInstance * town, bool forced=false, bool clear = false)
@@ -1837,6 +1841,8 @@ void CGameHandler::save(const std::string & filename, PlayerColor playerToNotify
 		if(!CResourceHandler::get("local")->createResource(savefname))
 			throw std::runtime_error("Failed to create save file " + savefname);
 
+		gameRecord->recordSave(filename, gameState());
+
 		CMemorySerializer header;
 		gameState().saveHeader(header.oser);
 
@@ -1924,6 +1930,7 @@ void CGameHandler::load(const StartInfo &info)
 	gs->setSaveDirectory(SavegamePath::generateGameDirectoryName(*startInfo, *gs->getMapHeader()));
 
 	configureReplayLog(false);
+	gameRecord->open(gameState(), true);
 }
 
 void CGameHandler::configureReplayLog(bool gameIsNew)

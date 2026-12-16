@@ -283,6 +283,57 @@ TEST(ModelAiTest, exchangeAndGarrisonActionsBecomeTools)
 	EXPECT_FALSE(AICore::ActionExecutor::checkShape(bad).empty());
 }
 
+TEST(ModelAiTest, adventureSpellTargetsAreIndependentOfWalking)
+{
+	const auto prompts = shippedPrompts();
+	auto state = sampleState();
+	auto observation = ChatObservation::build(state, prompts);
+	EXPECT_FALSE(tool(buildPlanTools(state, observation, prompts, false), "cast_adventure_spell"));
+
+	state["heroes"].Vector()[0]["adventure_spells"] = parse(R"([
+		{"id":8,"name":"core:dimensionDoor","cost":20,"remaining":3,"movement":200,
+		 "targets":[[1,2,0],[2,2,0],[3,2,0],[5,2,0],[6,2,0],[7,2,0],[8,2,0],[9,2,0],[10,2,0]],
+		 "guarded":[[4,2,0]],"blind":[[3,3,0]]},
+		{"id":9,"name":"core:townPortal","cost":12,"targets":[[2,2,0]],"nearest":true},
+		{"id":3,"name":"core:viewEarth","cost":2}
+	])");
+	observation = ChatObservation::build(state, prompts);
+	const auto & text = observation.values.at("heroes");
+	EXPECT_NE(text.find("dimensionDoor (20 mana, 200 movement, 3 casts left today)"), std::string::npos);
+	EXPECT_NE(text.find("z=0 y=2 x=1..3,5..10"), std::string::npos);
+	EXPECT_NE(text.find("guarded (battle) 4,2,0"), std::string::npos);
+	EXPECT_NE(text.find("unexplored (may fail) 3,3,0"), std::string::npos);
+	EXPECT_NE(text.find("automatic nearest town 2,2,0"), std::string::npos);
+
+	const auto tools = buildPlanTools(state, observation, prompts, false);
+	const auto * cast = tool(tools, "cast_adventure_spell");
+	ASSERT_TRUE(cast);
+	const auto & parameters = (*cast)["function"]["parameters"];
+	const auto & properties = parameters["properties"];
+	EXPECT_EQ(properties["spell"]["enum"], parse("[3,8,9]"));
+	EXPECT_EQ(properties["hero"]["enum"], parse("[12]"));
+	EXPECT_EQ(properties["to"]["type"].String(), "string");
+	EXPECT_TRUE(properties["to"]["enum"].isNull());
+	EXPECT_EQ(parameters["required"], parse(R"(["hero","spell"])"));
+}
+
+TEST(ModelAiTest, adventureSpellCallsAcceptOptionalTile)
+{
+	const auto observation = ChatObservation::build(sampleState(), shippedPrompts());
+	auto cast = [&](const std::string & args){ return toPlanStep(call("cast_adventure_spell", args), observation); };
+	const auto door = cast(R"({"hero":12,"spell":8,"to":"10,2,0"})");
+	ASSERT_TRUE(door.error.empty());
+	EXPECT_EQ(door.action["to"], parse("[10,2,0]"));
+	EXPECT_TRUE(AICore::ActionExecutor::checkShape(door.action).empty());
+	const auto view = cast(R"({"hero":12,"spell":3})");
+	ASSERT_TRUE(view.error.empty());
+	EXPECT_TRUE(view.action["to"].isNull());
+	EXPECT_TRUE(AICore::ActionExecutor::checkShape(view.action).empty());
+	EXPECT_FALSE(cast(R"({"hero":12})").error.empty());
+	EXPECT_FALSE(cast(R"({"hero":12,"spell":8,"to":"1..3,2,0"})").error.empty());
+	EXPECT_FALSE(cast(R"({"hero":12,"spell":8,"to":"-1,2,0"})").error.empty());
+}
+
 TEST(ModelAiTest, toolCallsBecomePlanSteps)
 {
 	PromptLibrary prompts = shippedPrompts();

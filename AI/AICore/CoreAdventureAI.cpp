@@ -16,6 +16,7 @@
 #include "PlayerView.h"
 
 #include "../../lib/AsyncRunner.h"
+#include "../../lib/spells/ViewSpellInt.h"
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CCreatureHandler.h"
 #include "../../lib/CStack.h"
@@ -240,7 +241,10 @@ void CoreAdventureAI::playTurn()
 		bool endTurn = false;
 		try
 		{
+			spellView = JsonNode();
 			lastResult = executor->execute(action, endTurn);
+			if(!spellView.isNull())
+				lastResult["view"] = std::move(spellView);
 		}
 		catch(const std::exception & e)
 		{
@@ -375,6 +379,25 @@ void CoreAdventureAI::answerAsync(QuestionID questionID, int selection)
 		catch(const std::exception & e)
 		{
 			logAi->debug("%s: answer not sent: %s", aiName(), e.what());
+		}
+	});
+}
+
+void CoreAdventureAI::runRequestAsync(std::function<void()> request)
+{
+	if(!asyncTasks)
+		return;
+	asyncTasks->run([this, request = std::move(request)]()
+	{
+		ScopedThreadName guard(aiName() + "::request");
+		std::shared_lock gsLock(CGameState::mutex);
+		try
+		{
+			request();
+		}
+		catch(const std::exception & e)
+		{
+			logAi->debug("%s: request not sent: %s", aiName(), e.what());
 		}
 	});
 }
@@ -528,6 +551,19 @@ void CoreAdventureAI::showGarrisonDialog(const CArmedInstance * up, const CGHero
 {
 	status.addQuestion(questionID);
 	answerAsync(questionID, 0);
+}
+
+void CoreAdventureAI::showWorldViewEx(const std::vector<ObjectPosInfo> & objects, bool showTerrain)
+{
+	// Use only the positions supplied by the view spell. These do not clear fog of war.
+	spellView["terrain"].Bool() = showTerrain;
+	for(const auto & object : objects)
+	{
+		std::string kind = MapObjectID::encode(object.id.getNum());
+		if(object.owner.isValidPlayer())
+			kind += " " + object.owner.toString();
+		spellView["objects"][kind].Vector().push_back(tileToJson(object.pos));
+	}
 }
 
 void CoreAdventureAI::showMapObjectSelectDialog(QuestionID questionID, const Component & icon, const MetaString & title, const MetaString & description, const std::vector<ObjectInstanceID> & objects)

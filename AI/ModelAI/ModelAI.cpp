@@ -222,10 +222,12 @@ void ModelAI::onGameStart()
 	const std::string player = playerID.toString();
 	std::vector<std::string> secrets = {config.routerKey(), config.anthropicKey(), config.openAiKey(), config.openRouterKey()};
 	const std::string file = "ai-transcript-" + player + "-" + fileSafe(displayName) + "-" + std::to_string(startInfo ? startInfo->startTime : 0) + ".jsonl";
-	if(transcript.open(config.transcriptsFolder(), file, secrets))
+	if(transcript.open(config.transcriptsFolder(), file, secrets, savedTranscriptLines))
 	{
 		JsonNode entry;
-		entry["type"].String() = "start";
+		entry["type"].String() = savedTranscriptLines ? "load" : "start";
+		if(transcript.droppedLines() > 0)
+			entry["dropped_lines"].Integer() = static_cast<int64_t>(transcript.droppedLines());
 		entry["player"].String() = player;
 		entry["opponent"].String() = opponentId;
 		entry["template_version"].String() = prompts.version();
@@ -236,6 +238,8 @@ void ModelAI::onGameStart()
 		entry["budget_spent_usd"].Float() = budget->spent();
 		entry["notes"].String() = notes;
 		transcript.write(entry);
+		// a save made before this player's first turn ends needs the line count too
+		runRequestAsync([this](){ saveMemory(); });
 	}
 	else
 		logAi->warn("ModelAI: cannot write the transcript to %s", (config.transcriptsFolder() / file).string());
@@ -327,6 +331,8 @@ void ModelAI::loadMemory()
 	intent = saved["intent"].String();
 	for(const auto & event : saved["last_turn"].Vector())
 		lastTurnEvents.push_back(event.String());
+	if(saved["transcript_lines"].isNumber())
+		savedTranscriptLines = static_cast<uint64_t>(saved["transcript_lines"].Integer());
 	const double spent = saved["budget"]["spent_usd"].Float();
 	budget->restore(spent, saved["budget"]["calls"].Integer(), saved["budget"]["subscription_calls"].Integer());
 	logAi->info("ModelAI: player %s restored its notes (%d characters) and the game's spend so far ($%.4f) from the save",
@@ -353,6 +359,9 @@ void ModelAI::saveMemory()
 	memory["budget"]["calls"] = spent["calls"];
 	if(!spent["subscription_calls"].isNull())
 		memory["budget"]["subscription_calls"] = spent["subscription_calls"];
+	// a loaded game cuts the transcript back to this many lines, so it holds no days from a discarded future
+	if(transcript.isOpen())
+		memory["transcript_lines"].Integer() = static_cast<int64_t>(transcript.lineCount());
 	local["modelAI"] = memory;
 	cc->saveLocalState(local);
 }
@@ -425,11 +434,20 @@ void ModelAI::onTurnStarted()
 
 void ModelAI::onTurnEnding()
 {
+	// before the turn ends, so that the line count in the memory includes the turn's line
+	writeTurnEntry();
 	saveMemory();
 }
 
 void ModelAI::onTurnFinished()
 {
+	if(!turn.entryWritten)
+		writeTurnEntry();
+}
+
+void ModelAI::writeTurnEntry()
+{
+	turn.entryWritten = true;
 	JsonNode entry;
 	entry["type"].String() = "turn";
 	entry["player"].String() = playerID.toString();
@@ -486,7 +504,7 @@ std::string ModelAI::checkPendingResult(const JsonNode & state)
 	entry["step"].String() = step.label;
 	entry["action"] = step.action;
 	entry["ok"].Bool() = result["ok"].Bool();
-	for(const std::string key : {"error", "arrived", "hero_alive", "steps", "amount"})
+	for(const std::string key : {"error", "arrived", "hero_alive", "steps", "amount", "mana", "movement", "pos", "view"})
 		if(!result[key].isNull())
 			entry[key] = result[key];
 	turn.log.push_back(entry);
@@ -509,12 +527,20 @@ std::string ModelAI::checkPendingResult(const JsonNode & state)
 		done += "; amount " + std::to_string(result["amount"].Integer());
 	if(!result["hero_alive"].isNull() && !result["hero_alive"].Bool())
 		done += "; the hero was lost";
+	if(step.tool == "cast_adventure_spell")
+	{
+		if(result["mana"].isNumber())
+			done += " at " + result["pos"].toCompactString() + " with " + std::to_string(result["mana"].Integer())
+				+ " mana and " + std::to_string(result["movement"].Integer()) + " movement left";
+		if(!result["view"].isNull())
+			done += ". Revealed positions by type and owner: " + result["view"]["objects"].toCompactString();
+	}
 	turn.callResults[step.callId] = done;
 	addEvent(step.label + (result["arrived"].isNull() || result["arrived"].Bool() ? "" : " (still on the way)"));
 	if(step.tool == "build")
 		turn.builtTowns.insert(step.action["town"].Integer());
 
-	if(step.tool == "move" && !result["hero_alive"].isNull() && !result["hero_alive"].Bool())
+	if((step.tool == "move" || step.tool == "cast_adventure_spell") && !result["hero_alive"].isNull() && !result["hero_alive"].Bool())
 		return "the hero was lost during: " + step.label;
 	{
 		std::lock_guard lock(memoryMutex);
@@ -657,10 +683,10 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state)
 	}
 
 	// The reply's calls all ran without end_turn: send their results and ask for more. Replies that only
-	// looked things up are bounded by the day's lookups instead of its replies
-	if(!turn.ended && turn.stepsTaken < maxSteps && (turn.lookupsOnly || turn.replans < static_cast<int>(prompts.limit("maxRepliesPerDay", 8)) - 1))
+	// looked things up are bounded by the day's lookups instead of its replies, and one note-only reply a day is free
+	if(!turn.ended && turn.stepsTaken < maxSteps && (turn.lookupsOnly || turn.noteOnly || turn.replans < static_cast<int>(prompts.limit("maxRepliesPerDay", 8)) - 1))
 	{
-		if(continueDay(state, "") && (!turn.steps.empty() || turn.lookupsOnly))
+		if(continueDay(state, "") && !turn.ended)
 			return chooseChatAction(state);
 	}
 
@@ -697,8 +723,8 @@ bool ModelAI::startDay(const JsonNode & state)
 
 bool ModelAI::continueDay(const JsonNode & state, const std::string & interruption)
 {
-	// After a reply that only looked things up, the game is as the last summary shows it: no new summary
-	const bool unchanged = turn.lookupsOnly && interruption.empty();
+	// After a reply that only looked things up or wrote notes, the game is as the last summary shows it: no new summary
+	const bool unchanged = (turn.lookupsOnly || turn.noteOnly) && interruption.empty();
 	if(!unchanged)
 		++turn.replans;
 	// Every call of the last reply gets a result; calls not run yet are dropped
@@ -717,7 +743,7 @@ bool ModelAI::continueDay(const JsonNode & state, const std::string & interrupti
 
 	const ChatObservation observation = ChatObservation::build(state, prompts);
 	if(unchanged)
-		return askForActions(state, observation, "lookup");
+		return askForActions(state, observation, turn.lookupsOnly ? "lookup" : "note");
 	std::map<std::string, std::string> values = observation.values;
 	{
 		std::lock_guard lock(memoryMutex);
@@ -772,6 +798,7 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 	JsonNode lookupLog;
 	lookupLog.Vector();
 	const int lookupsBefore = turn.lookups;
+	bool noted = false;
 	for(const auto & call : calls)
 	{
 		turn.openCalls.push_back(call.id);
@@ -786,6 +813,7 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 		{
 			newIntent = step.intent;
 			newNotes = step.notes;
+			noted = true;
 			turn.callResults[call.id] = "noted";
 			continue;
 		}
@@ -803,9 +831,13 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 		if(step.tool == "end_turn")
 			break;
 	}
-	// A reply with no action ends the day, unless it looked something up: the model goes on with the answers
+	// A reply with no action ends the day, unless it looked something up or wrote notes: the model goes on.
+	// Models that send one call per reply often start the day with a note alone, so the first such reply is free
 	turn.lookupsOnly = steps.empty() && turn.lookups > lookupsBefore;
-	if(steps.empty() && !turn.lookupsOnly)
+	turn.noteOnly = steps.empty() && !turn.lookupsOnly && noted && !turn.noteOnlyUsed;
+	if(turn.noteOnly)
+		turn.noteOnlyUsed = true;
+	if(steps.empty() && !turn.lookupsOnly && !noted)
 		turn.ended = true;
 
 	turn.steps = steps;
@@ -1346,10 +1378,14 @@ std::vector<AiRouter::BattleReasoningEntry> ModelAI::battleReasoningEntries() co
 
 void ModelAI::onBattleResult(const JsonNode & summary)
 {
-	std::lock_guard lock(memoryMutex);
-	turnEvents.push_back(std::string(summary["won"].Bool() ? "won" : "lost") + " a battle against " + summary["enemy"].String());
-	if(!summary["won"].Bool())
-		++lostBattles;
+	{
+		std::lock_guard lock(memoryMutex);
+		turnEvents.push_back(std::string(summary["won"].Bool() ? "won" : "lost") + " a battle against " + summary["enemy"].String());
+		if(!summary["won"].Bool())
+			++lostBattles;
+	}
+	// battles in other players' turns write transcript lines after this player's turn ended
+	runRequestAsync([this](){ saveMemory(); });
 }
 
 // ---------------------------------------------------------------------------
