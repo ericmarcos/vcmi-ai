@@ -2,7 +2,9 @@
 
 This repository is a fork of [VCMI](https://github.com/vcmi/vcmi), the open-source engine for Heroes of Might and Magic III. It adds computer opponents driven by AI models: in the new-game lobby, any computer player can be set to a model such as Claude, GPT or Jev instead of VCMI's built-in AI. It is not an official VCMI project; everything below "About VCMI" is the upstream readme.
 
-Watch a full game against GPT-6.3 Astra:
+Watch a full game against GPT-6.3 Astra on YouTube:
+
+[![Watch on YouTube](https://img.shields.io/badge/Watch_on_YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=0NjhHcRSdpg)
 
 [![I Obliterated GPT-6.3 Astra at Heroes 3 (Full Game)](https://img.youtube.com/vi/0NjhHcRSdpg/maxresdefault.jpg)](https://www.youtube.com/watch?v=0NjhHcRSdpg)
 
