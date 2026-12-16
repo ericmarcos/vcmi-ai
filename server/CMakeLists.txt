@@ -24,6 +24,7 @@ set(vcmiservercommon_SRCS
 		lobby/ScenarioListBuilder.cpp
 
 		CGameHandler.cpp
+		GameRecord.cpp
 		CreatureValueEstimator.cpp
 		GlobalLobbyProcessor.cpp
 		ServerSpellCastEnvironment.cpp
@@ -59,6 +60,7 @@ set(vcmiservercommon_HEADERS
 		lobby/ScenarioListBuilder.h
 
 		CGameHandler.h
+		GameRecord.h
 		CreatureValueEstimator.h
 		GlobalLobbyProcessor.h
 		IGameServer.h

@@ -52,6 +52,8 @@ protected:
 
 	/// The game's fixed facts (PlayerView::describeGame); call from onGameStart or with the game-state lock held
 	JsonNode describeGame() const;
+	/// Runs a request on a task thread: callbacks on the network thread must not wait for answers to their own requests
+	void runRequestAsync(std::function<void()> request);
 
 	/// Name used in logs and thread names, e.g. "ExternalAI"
 	virtual std::string aiName() const = 0;

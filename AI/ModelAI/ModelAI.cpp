@@ -222,10 +222,12 @@ void ModelAI::onGameStart()
 	const std::string player = playerID.toString();
 	std::vector<std::string> secrets = {config.routerKey(), config.anthropicKey(), config.openAiKey(), config.openRouterKey()};
 	const std::string file = "ai-transcript-" + player + "-" + fileSafe(displayName) + "-" + std::to_string(startInfo ? startInfo->startTime : 0) + ".jsonl";
-	if(transcript.open(config.transcriptsFolder(), file, secrets))
+	if(transcript.open(config.transcriptsFolder(), file, secrets, savedTranscriptLines))
 	{
 		JsonNode entry;
-		entry["type"].String() = "start";
+		entry["type"].String() = savedTranscriptLines ? "load" : "start";
+		if(transcript.droppedLines() > 0)
+			entry["dropped_lines"].Integer() = static_cast<int64_t>(transcript.droppedLines());
 		entry["player"].String() = player;
 		entry["opponent"].String() = opponentId;
 		entry["template_version"].String() = prompts.version();
@@ -236,6 +238,8 @@ void ModelAI::onGameStart()
 		entry["budget_spent_usd"].Float() = budget->spent();
 		entry["notes"].String() = notes;
 		transcript.write(entry);
+		// a save made before this player's first turn ends needs the line count too
+		runRequestAsync([this](){ saveMemory(); });
 	}
 	else
 		logAi->warn("ModelAI: cannot write the transcript to %s", (config.transcriptsFolder() / file).string());
@@ -327,6 +331,8 @@ void ModelAI::loadMemory()
 	intent = saved["intent"].String();
 	for(const auto & event : saved["last_turn"].Vector())
 		lastTurnEvents.push_back(event.String());
+	if(saved["transcript_lines"].isNumber())
+		savedTranscriptLines = static_cast<uint64_t>(saved["transcript_lines"].Integer());
 	const double spent = saved["budget"]["spent_usd"].Float();
 	budget->restore(spent, saved["budget"]["calls"].Integer(), saved["budget"]["subscription_calls"].Integer());
 	logAi->info("ModelAI: player %s restored its notes (%d characters) and the game's spend so far ($%.4f) from the save",
@@ -353,6 +359,9 @@ void ModelAI::saveMemory()
 	memory["budget"]["calls"] = spent["calls"];
 	if(!spent["subscription_calls"].isNull())
 		memory["budget"]["subscription_calls"] = spent["subscription_calls"];
+	// a loaded game cuts the transcript back to this many lines, so it holds no days from a discarded future
+	if(transcript.isOpen())
+		memory["transcript_lines"].Integer() = static_cast<int64_t>(transcript.lineCount());
 	local["modelAI"] = memory;
 	cc->saveLocalState(local);
 }
@@ -425,11 +434,20 @@ void ModelAI::onTurnStarted()
 
 void ModelAI::onTurnEnding()
 {
+	// before the turn ends, so that the line count in the memory includes the turn's line
+	writeTurnEntry();
 	saveMemory();
 }
 
 void ModelAI::onTurnFinished()
 {
+	if(!turn.entryWritten)
+		writeTurnEntry();
+}
+
+void ModelAI::writeTurnEntry()
+{
+	turn.entryWritten = true;
 	JsonNode entry;
 	entry["type"].String() = "turn";
 	entry["player"].String() = playerID.toString();
@@ -1346,10 +1364,14 @@ std::vector<AiRouter::BattleReasoningEntry> ModelAI::battleReasoningEntries() co
 
 void ModelAI::onBattleResult(const JsonNode & summary)
 {
-	std::lock_guard lock(memoryMutex);
-	turnEvents.push_back(std::string(summary["won"].Bool() ? "won" : "lost") + " a battle against " + summary["enemy"].String());
-	if(!summary["won"].Bool())
-		++lostBattles;
+	{
+		std::lock_guard lock(memoryMutex);
+		turnEvents.push_back(std::string(summary["won"].Bool() ? "won" : "lost") + " a battle against " + summary["enemy"].String());
+		if(!summary["won"].Bool())
+			++lostBattles;
+	}
+	// battles in other players' turns write transcript lines after this player's turn ended
+	runRequestAsync([this](){ saveMemory(); });
 }
 
 // ---------------------------------------------------------------------------

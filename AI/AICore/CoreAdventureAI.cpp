@@ -379,6 +379,25 @@ void CoreAdventureAI::answerAsync(QuestionID questionID, int selection)
 	});
 }
 
+void CoreAdventureAI::runRequestAsync(std::function<void()> request)
+{
+	if(!asyncTasks)
+		return;
+	asyncTasks->run([this, request = std::move(request)]()
+	{
+		ScopedThreadName guard(aiName() + "::request");
+		std::shared_lock gsLock(CGameState::mutex);
+		try
+		{
+			request();
+		}
+		catch(const std::exception & e)
+		{
+			logAi->debug("%s: request not sent: %s", aiName(), e.what());
+		}
+	});
+}
+
 void CoreAdventureAI::askQuestion(QuestionID questionID, JsonNode question, int defaultValue, std::function<void(const JsonNode &)> beforeAnswer)
 {
 	status.addQuestion(questionID);

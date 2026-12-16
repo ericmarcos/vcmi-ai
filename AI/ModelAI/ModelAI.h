@@ -108,6 +108,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		bool ended = false; ///< chat models: the model called end_turn
 		int lookups = 0; ///< chat models: lookup calls answered this day
 		bool lookupsOnly = false; ///< chat models: the last reply only looked things up, so the summary it saw is still current
+		bool entryWritten = false; ///< the turn's transcript line is written
 	};
 	TurnState turn;
 	double turnSpentUsd = 0; ///< guarded by statsMutex (dialog and battle threads add to it)
@@ -124,6 +125,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	std::vector<std::string> lastTurnEvents; ///< what happened in the previous turn, for its prompt
 	std::vector<std::string> turnEvents; ///< what happened in this turn so far
 	int lostBattles = 0;
+	std::optional<uint64_t> savedTranscriptLines; ///< transcript lines written before the loaded save, from its memory
 	bool modelsStopped = false; ///< the game's budget is used up: fallback for the rest of the game
 	std::string stopReason;
 
@@ -228,6 +230,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	void addEvent(const std::string & text);
 	void saveMemory();
 	void loadMemory();
+	void writeTurnEntry();
 
 protected:
 	std::string aiName() const override;

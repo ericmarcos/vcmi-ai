@@ -465,6 +465,8 @@ Status: steps 1 and 2 (exchange, garrison) done in PR #17 (see §2). Next: 3, ma
   - the observation hash, prompt template version, reply, chosen action and result;
   - latency, tokens and cost.
   - Secrets are redacted. This is the input for "analyse my game" later.
+  - A loaded save reopens the same file (it is named by the game's start time) and cuts it back to the lines written before the save, so days played after the save and then discarded don't show up twice. ModelAI keeps the line count in its memory in the save: written at the end of each turn (after the turn's line) and after each battle.
+- **Game record**: per game, `game-record-<start time>.jsonl` next to the transcripts, written by the server: every request each player sends, humans and AIs, in the order applied, with day, player, `human`, request type, `applied`, the main fields of common requests (move, build, recruit, hire, spells, dialog answers, battle actions, chat) and the whole request serialized and base64-encoded, for replays. `start`, `save` and `load` lines mark the game's history. The server state in the save holds the record's line count (serialization version `GAME_RECORD`), and loading the save cuts the record back to it. Not the same as VCMI's own replay (`recordGame`), which keeps the packs the server sends inside the save and replays them visually.
 - **Results file**: extend it with per-player calls, tokens, cost and fallbacks.
 - **Mock router**: a small Python server under `AI/python/tests/` that speaks the OpenAI-compatible and decisions endpoints and replays recorded replies, so full games run in CI at no cost.
 - **Eval batches**: headless model vs Nullkiller2 and model vs model, reporting win rate, days to win and cost per game. Reuse heroes-bench's tournament and OpenSkill ideas.
@@ -682,7 +684,7 @@ Precedence: flag, then process env var, then env file, then settings, then defau
 | `VCMI_AI_TURN_TIMEOUT_S` | `--ai-turn-timeout` | `300` | Wall-clock limit per model turn, not counting waits for credits |
 | `VCMI_AI_REASONING_EFFORT` | `--ai-reasoning-effort` | `low` | Thinking effort for every model player: `low`, `medium`, `high`, `xhigh`, `max`, or `default`, which sends none. Without it each model would think at its own default (Codex Sol models medium, Astra and Terra low; Claude Opus 5.5 medium, Sonnet 5.5 high). Sent as Claude Code's `--effort`, Codex's `model_reasoning_effort`, Anthropic's `output_config.effort`, OpenRouter's `reasoning.effort` and `reasoning_effort` to OpenAI and LiteLLM; decision models (Decisions API, Jev) don't get it. A model that has no such level refuses the call |
 | `VCMI_AI_CREDIT_RETRY_S` | `--ai-credit-retry` | `900` | Seconds between calls while a player out of credits waits (the game is saved and held meanwhile) |
-| `VCMI_AI_TRANSCRIPTS_DIR` | `--ai-transcripts-dir` | the log or run folder | Where transcripts go |
+| `VCMI_AI_TRANSCRIPTS_DIR` | `--ai-transcripts-dir` | the log or run folder | Where transcripts and the game record go |
 | `VCMI_AI_CLAUDE_CLI` | (none) | PATH and the usual install folders | Claude Code executable (W12); tests point it at `AI/python/tests/fake_claude.py` |
 | `VCMI_AI_CODEX_CLI` | (none) | PATH and the usual install folders | Codex executable (W12) |
 | `VCMI_AI_ANTHROPIC_BASE_URL` | (none) | `https://api.anthropic.com` | Anthropic API root for direct chat calls; tests point it at the mock |

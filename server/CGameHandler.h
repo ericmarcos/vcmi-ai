@@ -26,6 +26,7 @@ class EVictoryLossCheckResult;
 class CRandomGenerator;
 class GameRandomizer;
 class StatisticDataSet;
+class GameRecord;
 class ServerCallback;
 
 struct StartInfo;
@@ -69,6 +70,7 @@ public:
 	std::unique_ptr<NewTurnProcessor> newTurnProcessor;
 	std::unique_ptr<GameRandomizer> randomizer;
 	std::unique_ptr<StatisticDataSet> statistics;
+	std::unique_ptr<GameRecord> gameRecord;
 	std::unique_ptr<SpellCastEnvironment> spellEnv;
 	std::shared_ptr<CGameState> gs;
 
@@ -285,6 +287,8 @@ public:
 		h & *turnTimerHandler;
 
 		h & *statistics;
+		if(h.version >= Handler::Version::GAME_RECORD)
+			h & *gameRecord;
 	}
 
 	/// applies replay recording options of this game to the log kept inside the gamestate

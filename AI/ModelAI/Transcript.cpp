@@ -10,7 +10,7 @@
 #include "StdInc.h"
 #include "Transcript.h"
 
-bool Transcript::open(const boost::filesystem::path & dir, const std::string & file, std::vector<std::string> secretValues)
+bool Transcript::open(const boost::filesystem::path & dir, const std::string & file, std::vector<std::string> secretValues, std::optional<uint64_t> keepLines)
 {
 	std::lock_guard lock(mx);
 	secrets.clear();
@@ -21,8 +21,40 @@ bool Transcript::open(const boost::filesystem::path & dir, const std::string & f
 	boost::system::error_code error;
 	boost::filesystem::create_directories(dir, error);
 	filePath = dir / file;
+
+	std::vector<std::string> kept;
+	lines = 0;
+	dropped = 0;
+	{
+		std::ifstream in(filePath.string());
+		std::string line;
+		while(std::getline(in, line))
+		{
+			if(!keepLines || lines < *keepLines)
+			{
+				kept.push_back(line);
+				++lines;
+			}
+			else
+				++dropped;
+		}
+	}
+	if(dropped > 0)
+	{
+		// the lines after the save belong to a future that the loaded game discards
+		std::ofstream rewrite(filePath.string(), std::ios::trunc);
+		for(const auto & line : kept)
+			rewrite << line << '\n';
+	}
+
 	out.open(filePath.string(), std::ios::app);
 	return out.is_open();
+}
+
+uint64_t Transcript::lineCount()
+{
+	std::lock_guard lock(mx);
+	return lines;
 }
 
 void Transcript::write(const JsonNode & entry)
@@ -36,6 +68,7 @@ void Transcript::write(const JsonNode & entry)
 	line.erase(std::remove_if(line.begin(), line.end(), [](char c){ return c == '\n' || c == '\r' || c == '\t'; }), line.end());
 	out << redact(line, secrets) << '\n';
 	out.flush();
+	++lines;
 }
 
 std::string Transcript::redact(std::string text, const std::vector<std::string> & secrets)
