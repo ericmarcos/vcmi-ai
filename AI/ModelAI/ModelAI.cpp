@@ -675,10 +675,10 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state)
 	}
 
 	// The reply's calls all ran without end_turn: send their results and ask for more. Replies that only
-	// looked things up are bounded by the day's lookups instead of its replies
-	if(!turn.ended && turn.stepsTaken < maxSteps && (turn.lookupsOnly || turn.replans < static_cast<int>(prompts.limit("maxRepliesPerDay", 8)) - 1))
+	// looked things up are bounded by the day's lookups instead of its replies, and one note-only reply a day is free
+	if(!turn.ended && turn.stepsTaken < maxSteps && (turn.lookupsOnly || turn.noteOnly || turn.replans < static_cast<int>(prompts.limit("maxRepliesPerDay", 8)) - 1))
 	{
-		if(continueDay(state, "") && (!turn.steps.empty() || turn.lookupsOnly))
+		if(continueDay(state, "") && !turn.ended)
 			return chooseChatAction(state);
 	}
 
@@ -715,8 +715,8 @@ bool ModelAI::startDay(const JsonNode & state)
 
 bool ModelAI::continueDay(const JsonNode & state, const std::string & interruption)
 {
-	// After a reply that only looked things up, the game is as the last summary shows it: no new summary
-	const bool unchanged = turn.lookupsOnly && interruption.empty();
+	// After a reply that only looked things up or wrote notes, the game is as the last summary shows it: no new summary
+	const bool unchanged = (turn.lookupsOnly || turn.noteOnly) && interruption.empty();
 	if(!unchanged)
 		++turn.replans;
 	// Every call of the last reply gets a result; calls not run yet are dropped
@@ -735,7 +735,7 @@ bool ModelAI::continueDay(const JsonNode & state, const std::string & interrupti
 
 	const ChatObservation observation = ChatObservation::build(state, prompts);
 	if(unchanged)
-		return askForActions(state, observation, "lookup");
+		return askForActions(state, observation, turn.lookupsOnly ? "lookup" : "note");
 	std::map<std::string, std::string> values = observation.values;
 	{
 		std::lock_guard lock(memoryMutex);
@@ -790,6 +790,7 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 	JsonNode lookupLog;
 	lookupLog.Vector();
 	const int lookupsBefore = turn.lookups;
+	bool noted = false;
 	for(const auto & call : calls)
 	{
 		turn.openCalls.push_back(call.id);
@@ -804,6 +805,7 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 		{
 			newIntent = step.intent;
 			newNotes = step.notes;
+			noted = true;
 			turn.callResults[call.id] = "noted";
 			continue;
 		}
@@ -821,9 +823,13 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 		if(step.tool == "end_turn")
 			break;
 	}
-	// A reply with no action ends the day, unless it looked something up: the model goes on with the answers
+	// A reply with no action ends the day, unless it looked something up or wrote notes: the model goes on.
+	// Models that send one call per reply often start the day with a note alone, so the first such reply is free
 	turn.lookupsOnly = steps.empty() && turn.lookups > lookupsBefore;
-	if(steps.empty() && !turn.lookupsOnly)
+	turn.noteOnly = steps.empty() && !turn.lookupsOnly && noted && !turn.noteOnlyUsed;
+	if(turn.noteOnly)
+		turn.noteOnlyUsed = true;
+	if(steps.empty() && !turn.lookupsOnly && !noted)
 		turn.ended = true;
 
 	turn.steps = steps;

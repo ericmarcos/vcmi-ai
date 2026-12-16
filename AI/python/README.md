@@ -172,6 +172,7 @@ For model opponents (ModelAI) it answers like a model would, so whole games run 
 
 - a turn plan is a `note`, one call of every offered action tool with values taken in turn from the tool's enums, and `end_turn`; dialog and battle calls pick an allowed value;
 - `--replay <transcript.jsonl>` plays back the replies recorded in a ModelAI transcript, in order, separately for plans, dialogs and battles (a re-run of the same map usually diverges, because the map seed differs; ModelAI then re-plans around actions that no longer fit);
+- `--chat-mode note-first` answers a day's first plan call with the `note` alone, as models that send one call per reply often do, and then plays as usual;
 - `--fail-plans` fails only turn plans, so the scripted fallback walks around while dialog and battle calls still reach the model;
 - `--decision-mode play` varies decision models' picks (ending the turn now and then, and answering with low confidence every seventh call), so decision-model and composite games run too, e.g. `--opponent red=litellm-decisions:openrouter/typesafe/jev-1.14` or `--opponent "red=composite:litellm:mock/chat-large+litellm-decisions:openrouter/typesafe/jev-1.14"`.
 

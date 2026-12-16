@@ -36,7 +36,8 @@ is a note and a lookup; then a note and one call of every other offered tool wit
 turn from the enums, twice, with end_turn the second time.
 --replay FILE.jsonl plays back the replies recorded in a ModelAI transcript instead (call lines with
 "ok": true, in order, separately for plans, dialogs and battles); when a queue runs out, the replies
-are generated again. --chat-mode first restores the old behaviour (one call of the first tool).
+are generated again. --chat-mode note-first answers a day's first plan call with the note alone, as models that
+send one call per reply often do. --chat-mode first restores the old behaviour (one call of the first tool).
 
 Usage:
   python3 tests/mock_router.py --port 0 [--key test-key] [--port-file path]
@@ -283,8 +284,11 @@ class Handler(BaseHTTPRequestHandler):
                 call(fn["name"], sample_for(fn.get("parameters", {"type": "object", "properties": {}})))
             return calls
         call("note", {"intent": "Mock plan: build, recruit and move every hero.", "notes": "mock notes"})
-        # A day's first reply only looks something up, so ModelAI answers it and asks again without a new summary
         has_results = any(m.get("role") == "tool" for m in messages)
+        # --chat-mode note-first: a day's first reply is the note alone, as models that send one call per reply do
+        if self.server.args.chat_mode == "note-first" and not has_results:
+            return calls
+        # A day's first reply only looks something up, so ModelAI answers it and asks again without a new summary
         lookups = "lookup" in by_name
         if lookups and not has_results:
             call("lookup", {"kind": "creature", "name": "pikeman"})
@@ -338,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
             replayed = self._replayed(tools) if self.server.replay else None
             if replayed and replayed.get("tool_calls"):
                 message = {"role": "assistant", "content": replayed.get("content"), "tool_calls": replayed["tool_calls"]}
-            elif self.server.args.chat_mode == "play":
+            elif self.server.args.chat_mode in ("play", "note-first"):
                 message["tool_calls"] = self._play_calls(tools, messages)
             else:
                 fn = tools[0]["function"]
@@ -571,8 +575,9 @@ def main() -> int:
     p.add_argument("--no-model-group-info", action="store_true", help="404 on /model_group/info, like old proxies")
     p.add_argument("--decision-cost-header", action="store_true",
                    help="add x-litellm-response-cost to /v1/decisions replies (LiteLLM routing)")
-    p.add_argument("--chat-mode", choices=["play", "first"], default="play",
-                   help="play: ModelAI-shaped plans and answers (default); first: one call of the first tool")
+    p.add_argument("--chat-mode", choices=["play", "note-first", "first"], default="play",
+                   help="play: ModelAI-shaped plans and answers (default); note-first: as play, but a day's first "
+                        "reply is a note alone; first: one call of the first tool")
     p.add_argument("--decision-mode", choices=["first", "play"], default="first",
                    help="first: decisions pick the first option (default); play: varied picks and some low confidence")
     p.add_argument("--fail-plans", action="store_true",

@@ -108,6 +108,8 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		bool ended = false; ///< chat models: the model called end_turn
 		int lookups = 0; ///< chat models: lookup calls answered this day
 		bool lookupsOnly = false; ///< chat models: the last reply only looked things up, so the summary it saw is still current
+		bool noteOnly = false; ///< chat models: the last reply was the day's first one with only a note, so the summary it saw is still current
+		bool noteOnlyUsed = false; ///< chat models: a note-only reply already went uncounted this day
 		bool entryWritten = false; ///< the turn's transcript line is written
 	};
 	TurnState turn;
