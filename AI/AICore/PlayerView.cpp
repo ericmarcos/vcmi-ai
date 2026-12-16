@@ -73,6 +73,7 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 		entry["level"].String() = NSecondarySkill::levels.at(level);
 		result["skills"].Vector().push_back(entry);
 	}
+	result["adventure_spells"] = ActionExecutor::adventureSpells(cc, hero);
 	result["spells"].Vector();
 	for(const auto & spell : hero->getSpellsInSpellbook())
 		result["spells"].Vector().emplace_back(spell.toSpell()->getJsonKey());
@@ -281,7 +282,7 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 			if(const auto * armed = dynamic_cast<const CArmedInstance *>(obj); armed && armed->stacksCount() > 0)
 				entry["strength"].Integer() = static_cast<int64_t>(armed->getArmyStrength());
 			if(obj->getOwner() != playerID)
-				describeOtherArmy(obj, entry);
+				describeOtherArmy(obj, entry, heroes);
 
 			JsonNode reach;
 			reach.Struct();
@@ -304,14 +305,21 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 	return state;
 }
 
-void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entry) const
+void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entry, const std::vector<const CGHeroInstance *> & heroes) const
 {
 	// What a player sees of the army in the game's windows; its strength is estimated from the same view
+	auto viewer = [&](BonusSubtypeID subtype) -> const CGHeroInstance *
+	{
+		for(const auto * hero : heroes)
+			if(hero->hasVisions(obj, subtype))
+				return hero;
+		return nullptr;
+	};
 	std::optional<ArmyDescriptor> army;
 	if(obj->ID == Obj::HERO)
 	{
 		InfoAboutHero info;
-		if(cc.getHeroInfo(obj, info))
+		if(cc.getHeroInfo(obj, info, viewer(BonusCustomSubtype::visionsHeroes)))
 		{
 			army = info.army;
 			if(info.hclass)
@@ -324,11 +332,11 @@ void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entr
 	else if(obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2)
 	{
 		InfoAboutTown info;
-		if(cc.getTownInfo(obj, info))
+		if(cc.getTownInfo(obj, info, viewer(BonusCustomSubtype::visionsTowns)))
 			army = info.army;
 	}
 	else if(obj->ID == Obj::MONSTER)
-		army = ArmyDescriptor(dynamic_cast<const CArmedInstance *>(obj), false);
+		army = ArmyDescriptor(dynamic_cast<const CArmedInstance *>(obj), viewer(BonusCustomSubtype::visionsMonsters) != nullptr);
 
 	if(!army)
 		return;

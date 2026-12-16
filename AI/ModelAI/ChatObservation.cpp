@@ -34,6 +34,66 @@ std::string tileText(const JsonNode & tile)
 	return std::to_string(v[0].Integer()) + "," + std::to_string(v[1].Integer()) + "," + std::to_string(v[2].Integer());
 }
 
+/// Dimension Door can have hundreds of destinations. Group consecutive x coordinates by row.
+std::string spellTargets(const JsonNode & targets)
+{
+	if(targets.Vector().size() <= 8)
+	{
+		std::vector<std::string> tiles;
+		for(const auto & tile : targets.Vector())
+			tiles.push_back(tileText(tile));
+		return boost::algorithm::join(tiles, " ");
+	}
+
+	std::map<std::pair<int64_t, int64_t>, std::set<int64_t>> rows;
+	for(const auto & tile : targets.Vector())
+	{
+		const auto & xyz = tile.Vector();
+		rows[{xyz[2].Integer(), xyz[1].Integer()}].insert(xyz[0].Integer());
+	}
+	std::string text;
+	int64_t level = -1;
+	for(const auto & [row, xs] : rows)
+	{
+		if(level != row.first)
+		{
+			level = row.first;
+			text += (text.empty() ? "z=" : " z=") + std::to_string(level);
+		}
+		text += " y=" + std::to_string(row.second) + " x=";
+		for(auto it = xs.begin(); it != xs.end();)
+		{
+			if(it != xs.begin())
+				text += ",";
+			const auto first = *it++;
+			text += std::to_string(first);
+			while(it != xs.end() && *it == *std::prev(it) + 1)
+				++it;
+			if(*std::prev(it) != first)
+				text += ".." + std::to_string(*std::prev(it));
+		}
+	}
+	return text;
+}
+
+std::string spellLine(const JsonNode & spell)
+{
+	std::string text = "  Cast #" + std::to_string(spell["id"].Integer()) + " " + shortKey(spell["name"].String())
+		+ " (" + std::to_string(spell["cost"].Integer()) + " mana";
+	if(spell["movement"].isNumber())
+		text += ", " + std::to_string(spell["movement"].Integer()) + " movement";
+	if(spell["remaining"].isNumber())
+		text += ", " + std::to_string(spell["remaining"].Integer()) + (spell["remaining"].Integer() == 1 ? " cast left today" : " casts left today");
+	text += ")";
+	if(!spell["targets"].Vector().empty())
+		text += (spell["nearest"].Bool() ? " automatic nearest town " : " to ") + spellTargets(spell["targets"]);
+	if(!spell["guarded"].Vector().empty())
+		text += " guarded (battle) " + spellTargets(spell["guarded"]);
+	if(!spell["blind"].Vector().empty())
+		text += " unexplored (may fail) " + spellTargets(spell["blind"]);
+	return text;
+}
+
 std::string joinLines(const std::vector<std::string> & lines, const std::string & empty = "none")
 {
 	if(lines.empty())
@@ -189,6 +249,8 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		details["spells"] = spells.empty() ? "none" : boost::algorithm::join(spells, ", ");
 		details["artifacts"] = artifacts.empty() ? "none" : boost::algorithm::join(artifacts, ", ");
 		heroLines.push_back(PromptLibrary::fill(prompts.line("heroDetails"), details));
+		for(const auto & spell : hero["adventure_spells"].Vector())
+			heroLines.push_back(spellLine(spell));
 	}
 	values["heroes"] = joinLines(heroLines, "none (hire one in a town with a tavern)");
 
@@ -493,8 +555,16 @@ JsonNode buildPlanTools(const JsonNode & state, const ChatObservation & observat
 	std::map<std::string, std::set<int64_t>> allowed;
 	std::set<std::string> offered; // action types the state's options include
 	for(const auto & hero : state["heroes"].Vector())
+	{
+		for(const auto & spell : hero["adventure_spells"].Vector())
+		{
+			offered.insert("cast_adventure_spell");
+			allowed["cast_adventure_spell.hero"].insert(hero["id"].Integer());
+			allowed["cast_adventure_spell.spell"].insert(spell["id"].Integer());
+		}
 		if(hero["movement"].Integer() > 0 && !hero["in_garrison"].Bool())
 			allowed["move.hero"].insert(hero["id"].Integer());
+	}
 	for(const auto & option : state["options"].Vector())
 	{
 		const std::string & type = option["type"].String();
@@ -579,6 +649,8 @@ JsonNode buildPlanTools(const JsonNode & state, const ChatObservation & observat
 			if(parameter.kind == "tile")
 			{
 				property["type"].String() = "string";
+				if(definition.type == "cast_adventure_spell")
+					continue;
 				property["description"].String() = parameter.description + ", written x,y,z; one of the listed places or exploration tiles";
 				for(const auto & [tile, destination] : observation.destinations)
 					property["enum"].Vector().emplace_back(tile);
@@ -706,7 +778,11 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 			{
 				try
 				{
-					tile.Vector().emplace_back(static_cast<int64_t>(std::stoll(part)));
+					size_t used = 0;
+					const auto coordinate = std::stoll(part, &used);
+					if(used != part.size() || coordinate < 0 || coordinate > std::numeric_limits<int16_t>::max())
+						ok = false;
+					tile.Vector().emplace_back(static_cast<int64_t>(coordinate));
 				}
 				catch(const std::exception &)
 				{

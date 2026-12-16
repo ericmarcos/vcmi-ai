@@ -47,7 +47,7 @@ struct ActionDefinition
 /// {"ok": true, ...} or {"ok": false, "error": "..."}. Actions are validated first with the rules
 /// the server applies, so an invalid action is reported here instead of being rejected by the server.
 ///
-/// Actions: end_turn, move {hero, to: [x,y,z]} (walks the whole path today, through teleports and
+/// Actions: cast_adventure_spell {hero, spell, to?}, end_turn, move {hero, to: [x,y,z]} (walks the whole path today, through teleports and
 /// boats), build {town, building}, recruit {town, creature, amount}, transfer_army {town, hero},
 /// build_boat {object}, recruit_hero {town, hero_index?}, exchange {hero, other, army?, artifacts?}
 /// (army and artifacts: give, take or none), swap_garrison {town}, leave_army {town, hero}.
@@ -58,9 +58,12 @@ class ActionExecutor
 	CCallback & cc;
 	PathfinderCache & paths;
 	ServerStatus & status;
+	JsonNode castAdventureSpell(const JsonNode & action);
 
 public:
 	ActionExecutor(CCallback & cc, PathfinderCache & paths, ServerStatus & status);
+
+	static JsonNode adventureSpells(const CCallback & cc, const CGHeroInstance * hero);
 
 	/// Every action execute() accepts, with its parameters
 	static const std::vector<ActionDefinition> & definitions();

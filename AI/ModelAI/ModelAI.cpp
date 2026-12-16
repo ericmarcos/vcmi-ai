@@ -504,7 +504,7 @@ std::string ModelAI::checkPendingResult(const JsonNode & state)
 	entry["step"].String() = step.label;
 	entry["action"] = step.action;
 	entry["ok"].Bool() = result["ok"].Bool();
-	for(const std::string key : {"error", "arrived", "hero_alive", "steps", "amount"})
+	for(const std::string key : {"error", "arrived", "hero_alive", "steps", "amount", "mana", "movement", "pos", "view"})
 		if(!result[key].isNull())
 			entry[key] = result[key];
 	turn.log.push_back(entry);
@@ -527,12 +527,20 @@ std::string ModelAI::checkPendingResult(const JsonNode & state)
 		done += "; amount " + std::to_string(result["amount"].Integer());
 	if(!result["hero_alive"].isNull() && !result["hero_alive"].Bool())
 		done += "; the hero was lost";
+	if(step.tool == "cast_adventure_spell")
+	{
+		if(result["mana"].isNumber())
+			done += " at " + result["pos"].toCompactString() + " with " + std::to_string(result["mana"].Integer())
+				+ " mana and " + std::to_string(result["movement"].Integer()) + " movement left";
+		if(!result["view"].isNull())
+			done += ". Revealed positions by type and owner: " + result["view"]["objects"].toCompactString();
+	}
 	turn.callResults[step.callId] = done;
 	addEvent(step.label + (result["arrived"].isNull() || result["arrived"].Bool() ? "" : " (still on the way)"));
 	if(step.tool == "build")
 		turn.builtTowns.insert(step.action["town"].Integer());
 
-	if(step.tool == "move" && !result["hero_alive"].isNull() && !result["hero_alive"].Bool())
+	if((step.tool == "move" || step.tool == "cast_adventure_spell") && !result["hero_alive"].isNull() && !result["hero_alive"].Bool())
 		return "the hero was lost during: " + step.label;
 	{
 		std::lock_guard lock(memoryMutex);

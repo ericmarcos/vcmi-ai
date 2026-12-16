@@ -9,6 +9,7 @@ How you play
 - Each day starts with a summary of what your player knows, with ids. Act by calling tools; you may call several in one reply, and they run in the order given.
 - note records your intent and notes and takes no action; it can go in the same reply as actions.
 - After each reply you get the result of every call and a new summary, and you can call more tools. The day ends when you call end_turn, or after {{max_replies}} replies or {{max_actions}} actions.
+- Cast adventure spells with cast_adventure_spell using the numeric spell id on that hero's Cast line. For a target, give one x,y,z from that spell's list (x=4..8 includes 4 through 8). Omit to for automatic or untargeted spells. Dimension Door can cross obstacles. Check the refreshed summary after teleporting or revealing the map.
 - A hero can move several times a day while it has movement points. For places reachable today, the summary says how much movement the trip uses.
 - You do not see earlier days' summaries. Only your notes carry over from one day to the next.
 - Use only ids and tiles from the newest summary. When the game refuses an action, the result says why.

@@ -35,6 +35,7 @@ class DLL_EXPORT CoreAdventureAI : public CAdventureAI
 	std::unique_ptr<PlayerView> view;
 	std::unique_ptr<ActionExecutor> executor;
 	JsonNode lastBattleResult;
+	JsonNode spellView;
 
 	void answerAsync(QuestionID questionID, int selection);
 	/// Asks the front end (or uses the default) and answers the question. `question` must hold
@@ -108,6 +109,7 @@ public:
 	void showBlockingDialog(const std::string & text, const std::vector<Component> & components, QuestionID questionID, const int soundID, bool selection, bool cancel, bool safeToAutoaccept) override;
 	void showTeleportDialog(const CGHeroInstance * hero, TeleportChannelID channel, TTeleportExitsList exits, bool impassable, QuestionID questionID) override;
 	void showGarrisonDialog(const CArmedInstance * up, const CGHeroInstance * down, QuestionID questionID, const MetaString & customTitle) override;
+	void showWorldViewEx(const std::vector<ObjectPosInfo> & objects, bool showTerrain) override;
 	void showMapObjectSelectDialog(QuestionID questionID, const Component & icon, const MetaString & title, const MetaString & description, const std::vector<ObjectInstanceID> & objects) override;
 	void showRecruitmentDialog(const CGDwelling * dwelling, const CArmedInstance * dst, int level, QuestionID questionID) override;
 	void showMarketWindow(const IMarket * market, const CGHeroInstance * visitor, QuestionID questionID) override;

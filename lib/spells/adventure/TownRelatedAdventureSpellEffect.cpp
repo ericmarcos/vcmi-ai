@@ -25,14 +25,14 @@ namespace spells
 {
 namespace adventure
 {
-std::vector<const CGTownInstance *> TownRelatedAdventureSpellEffect::getPlayerTeamTowns(SpellCastEnvironment * env, const AdventureSpellCastParameters & parameters) const
+std::vector<const CGTownInstance *> TownRelatedAdventureSpellEffect::getPlayerTeamTowns(const IGameInfoCallback * cb, const AdventureSpellCastParameters & parameters) const
 {
 	std::vector<const CGTownInstance *> result;
 
-	const TeamState * team = env->getCb()->getPlayerTeam(parameters.caster->getCasterOwner());
+	const TeamState * team = cb->getPlayerTeam(parameters.caster->getCasterOwner());
 	for(const auto & color : team->players)
 	{
-		for(const auto * town : env->getCb()->getPlayerState(color)->getTowns())
+		for(const auto * town : cb->getPlayerState(color)->getTowns())
 		{
 			if(!skipOccupiedTowns || town->getVisitingHero() == nullptr)
 				result.push_back(town);
@@ -40,6 +40,21 @@ std::vector<const CGTownInstance *> TownRelatedAdventureSpellEffect::getPlayerTe
 	}
 
 	return result;
+}
+
+std::vector<const CGTownInstance *> TownRelatedAdventureSpellEffect::destinations(const IGameInfoCallback * cb, const spells::Caster * caster) const
+{
+	AdventureSpellCastParameters parameters{caster, int3(-1)};
+	auto towns = getPlayerTeamTowns(cb, parameters);
+	if(!allowTownSelection)
+	{
+		const auto * nearest = findNearestTown(parameters, towns);
+		if(!nearest || !shouldOfferTownInDialog(nearest))
+			return {};
+		return {nearest};
+	}
+	std::erase_if(towns, [this](const auto * town){ return !shouldOfferTownInDialog(town); });
+	return towns;
 }
 
 const CGTownInstance * TownRelatedAdventureSpellEffect::findNearestTown(const AdventureSpellCastParameters & parameters, const std::vector<const CGTownInstance *> & pool) const
@@ -92,7 +107,7 @@ ESpellCastResult TownRelatedAdventureSpellEffect::onNoTownToSelect(SpellCastEnvi
 
 ESpellCastResult TownRelatedAdventureSpellEffect::beginCast(SpellCastEnvironment * env, const AdventureSpellCastParameters & parameters, const AdventureSpellMechanics & mechanics) const
 {
-	std::vector<const CGTownInstance *> towns = getPlayerTeamTowns(env, parameters);
+	std::vector<const CGTownInstance *> towns = getPlayerTeamTowns(env->getCb(), parameters);
 
 	if(!parameters.caster->getHeroCaster())
 	{

@@ -23,7 +23,7 @@ public:
 	TownPortalEffect(const CSpell * s, const JsonNode & config);
 
 	int getMovementPointsRequired() const { return movementPointsRequired; }
-	bool townSelectionAllowed() const { return allowTownSelection; }
+	int getMovementPointsTaken() const { return movementPointsTaken; }
 
 private:
 	bool shouldOfferTownInDialog(const CGTownInstance * town) const override;

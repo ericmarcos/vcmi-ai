@@ -198,7 +198,7 @@ bool AdventureSpellMechanics::adventureCast(SpellCastEnvironment * env, const Ad
 	}
 
 	// H3 ignores recast of a spell whose only effect is bonuses that are already active
-	if(dynamic_cast<const AdventureSpellEffect *>(getLevel(parameters.caster).effect.get()) && bonusesAlreadyActive(parameters.caster))
+	if(bonusesAlreadyActive(parameters.caster))
 		return true;
 
 	ESpellCastResult result = getLevel(parameters.caster).effect->beginCast(env, parameters, *this);
@@ -212,7 +212,7 @@ bool AdventureSpellMechanics::adventureCast(SpellCastEnvironment * env, const Ad
 bool AdventureSpellMechanics::bonusesAlreadyActive(const spells::Caster * caster) const
 {
 	const auto * hero = caster->getHeroCaster();
-	if(!hero || getLevel(caster).bonuses.empty())
+	if(!hero || getLevel(caster).bonuses.empty() || !getEffectAs<AdventureSpellEffect>(caster))
 		return false;
 
 	const auto casterMastery = static_cast<MasteryLevel::Type>(caster->getSpellSchoolLevel(owner));

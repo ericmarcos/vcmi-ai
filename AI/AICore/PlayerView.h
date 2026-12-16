@@ -39,6 +39,6 @@ public:
 	JsonNode describeHero(const CGHeroInstance * hero) const;
 	JsonNode describeTown(const CGTownInstance * town) const;
 	/// Adds "army" (and "strength" from it) of a hero, town, garrison or monster we don't own, as far as we can see it
-	void describeOtherArmy(const CGObjectInstance * obj, JsonNode & entry) const;
+	void describeOtherArmy(const CGObjectInstance * obj, JsonNode & entry, const std::vector<const CGHeroInstance *> & heroes) const;
 };
 }

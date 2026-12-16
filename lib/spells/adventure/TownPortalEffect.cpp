@@ -65,7 +65,7 @@ ESpellCastResult TownPortalEffect::applyAdventureEffects(SpellCastEnvironment * 
 
 	if(!allowTownSelection)
 	{
-		std::vector<const CGTownInstance *> pool = getPlayerTeamTowns(env, parameters);
+		std::vector<const CGTownInstance *> pool = getPlayerTeamTowns(env->getCb(), parameters);
 		destination = findNearestTown(parameters, pool);
 
 		if(nullptr == destination)
@@ -161,7 +161,7 @@ void TownPortalEffect::endCast(SpellCastEnvironment * env, const AdventureSpellC
 
 	if(!allowTownSelection)
 	{
-		std::vector<const CGTownInstance *> pool = getPlayerTeamTowns(env, parameters);
+		std::vector<const CGTownInstance *> pool = getPlayerTeamTowns(env->getCb(), parameters);
 		destination = findNearestTown(parameters, pool);
 	}
 	else

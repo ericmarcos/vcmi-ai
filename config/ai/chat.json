@@ -2,7 +2,7 @@
 // Edit and restart the game to tune them; no rebuild needed. See docs/ai/PLAN-ai-opponents.md (W6, D10).
 // "version" goes into every transcript line, so change it whenever a prompt or template changes.
 {
-	"version" : "chat-v12",
+	"version" : "chat-v13",
 
 	"prompts" : {
 		"rules" : "config/ai/prompts/rules.txt",
