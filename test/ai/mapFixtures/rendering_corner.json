@@ -1,0 +1,113 @@
+{
+  "format": "map format 1",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 heroes-bench contributors",
+  "license_text": "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+  "description": "Automatic windows that touch only at a corner.",
+  "world": {
+    "width": 30,
+    "height": 30,
+    "levels": [
+      {
+        "terrain": ".",
+        "patches": [
+          {"layer": "terrain", "x0": 11, "y0": 11, "x1": 29, "y1": 29, "value": ":"}
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "corner_touch_merges",
+      "kind": "auto_windows",
+      "centers": [[21,21,0],[0,0,0]],
+      "note": "x=0..10 y=0..10 and x=11..29 y=11..29 touch only at a corner: merged into the 30x30 box.",
+      "expected_windows": [
+        {"z": 0, "x0": 0, "y0": 0, "x1": 29, "y1": 29}
+      ],
+      "expected_lines": [
+        "x=0..29 y=0..29 of 30x30",
+        "   |0         1         2         ",
+        "   |012345678901234567890123456789",
+        "  0|..............................",
+        "  1|..............................",
+        "  2|..............................",
+        "  3|..............................",
+        "  4|..............................",
+        "  5|..............................",
+        "  6|..............................",
+        "  7|..............................",
+        "  8|..............................",
+        "  9|..............................",
+        " 10|..............................",
+        " 11|...........:::::::::::::::::::",
+        " 12|...........:::::::::::::::::::",
+        " 13|...........:::::::::::::::::::",
+        " 14|...........:::::::::::::::::::",
+        " 15|...........:::::::::::::::::::",
+        " 16|...........:::::::::::::::::::",
+        " 17|...........:::::::::::::::::::",
+        " 18|...........:::::::::::::::::::",
+        " 19|...........:::::::::::::::::::",
+        " 20|...........:::::::::::::::::::",
+        " 21|...........:::::::::::::::::::",
+        " 22|...........:::::::::::::::::::",
+        " 23|...........:::::::::::::::::::",
+        " 24|...........:::::::::::::::::::",
+        " 25|...........:::::::::::::::::::",
+        " 26|...........:::::::::::::::::::",
+        " 27|...........:::::::::::::::::::",
+        " 28|...........:::::::::::::::::::",
+        " 29|...........:::::::::::::::::::"
+      ]
+    },
+    {
+      "name": "corner_gap_stays",
+      "kind": "auto_windows",
+      "centers": [[22,22,0],[0,0,0]],
+      "note": "x=0..10 y=0..10 and x=12..29 y=12..29: one tile apart on both axes.",
+      "expected_windows": [
+        {"z": 0, "x0": 0, "y0": 0, "x1": 10, "y1": 10},
+        {"z": 0, "x0": 12, "y0": 12, "x1": 29, "y1": 29}
+      ],
+      "expected_lines": [
+        "x=0..10 y=0..10 of 30x30",
+        "   |0         1",
+        "   |01234567890",
+        "  0|...........",
+        "  1|...........",
+        "  2|...........",
+        "  3|...........",
+        "  4|...........",
+        "  5|...........",
+        "  6|...........",
+        "  7|...........",
+        "  8|...........",
+        "  9|...........",
+        " 10|...........",
+        "",
+        "x=12..29 y=12..29 of 30x30",
+        "   |1       2         ",
+        "   |234567890123456789",
+        " 12|::::::::::::::::::",
+        " 13|::::::::::::::::::",
+        " 14|::::::::::::::::::",
+        " 15|::::::::::::::::::",
+        " 16|::::::::::::::::::",
+        " 17|::::::::::::::::::",
+        " 18|::::::::::::::::::",
+        " 19|::::::::::::::::::",
+        " 20|::::::::::::::::::",
+        " 21|::::::::::::::::::",
+        " 22|::::::::::::::::::",
+        " 23|::::::::::::::::::",
+        " 24|::::::::::::::::::",
+        " 25|::::::::::::::::::",
+        " 26|::::::::::::::::::",
+        " 27|::::::::::::::::::",
+        " 28|::::::::::::::::::",
+        " 29|::::::::::::::::::"
+      ]
+    }
+  ]
+}

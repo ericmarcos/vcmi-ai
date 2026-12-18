@@ -1,0 +1,183 @@
+{
+  "format": "map format 1",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 heroes-bench contributors",
+  "license_text": "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+  "description": "A map with three levels; the first own hero is on level 1.",
+  "world": {
+    "width": 6,
+    "height": 4,
+    "levels": [
+      {
+        "terrain": [
+          ".....:",
+          "....::",
+          "...:::",
+          "......"
+        ]
+      },
+      {"terrain": "-"},
+      {
+        "terrain": [
+          "^^^^^^",
+          "^---^^",
+          "^---^^",
+          "^^^^^^"
+        ],
+        "explored": [
+          "000000",
+          "011100",
+          "011100",
+          "000000"
+        ]
+      }
+    ],
+    "objects": [
+      {"name": "own_town", "x": 1, "y": 1, "z": 2},
+      {"name": "gate", "x": 3, "y": 2, "z": 1}
+    ],
+    "heroes": [
+      {"owner": "own", "x": 2, "y": 1, "z": 1},
+      {"owner": "own", "x": 4, "y": 2, "z": 0}
+    ]
+  },
+  "cases": [
+    {
+      "name": "default_first_hero_on_level_1",
+      "kind": "get_map",
+      "args": {},
+      "note": "The first own hero is on level 1: the whole level 1.",
+      "expected_lines": [
+        "z=1 x=0..5 y=0..3 of 6x4",
+        "   |012345",
+        "  0|------",
+        "  1|--H---",
+        "  2|---Z--",
+        "  3|------"
+      ]
+    },
+    {
+      "name": "all_null_is_default",
+      "kind": "get_map",
+      "args": {"x0": null, "y0": null, "x1": null, "y1": null, "z": null},
+      "expected_lines": [
+        "z=1 x=0..5 y=0..3 of 6x4",
+        "   |012345",
+        "  0|------",
+        "  1|--H---",
+        "  2|---Z--",
+        "  3|------"
+      ]
+    },
+    {
+      "name": "level_2",
+      "kind": "get_map",
+      "args": {"z": 2},
+      "expected_lines": [
+        "z=2 x=0..5 y=0..3 of 6x4",
+        "   |012345",
+        "  0|      ",
+        "  1| T--  ",
+        "  2| ---  ",
+        "  3|      "
+      ]
+    },
+    {
+      "name": "level_2_bounds",
+      "kind": "get_map",
+      "args": {"x0": 1, "y0": 1, "x1": 3, "y1": 2, "z": 2},
+      "expected_lines": [
+        "z=2 x=1..3 y=1..2 of 6x4",
+        "   |123",
+        "  1|T--",
+        "  2|---"
+      ]
+    },
+    {
+      "name": "error_missing_z",
+      "kind": "get_map",
+      "args": {"x1": 3},
+      "expected_error": "z is required with x0, y0, x1 or y1 on a map with more than one level"
+    },
+    {
+      "name": "error_z_3",
+      "kind": "get_map",
+      "args": {"z": 3},
+      "expected_error": "z=3 is outside the map (0..2)"
+    },
+    {
+      "name": "minimap",
+      "kind": "minimap",
+      "note": "One minimap per level, in z order.",
+      "expected_lines": [
+        "minimap step=1 of 6x4",
+        "   |012345",
+        "  0|.....:",
+        "  1|....::",
+        "  2|...:H:",
+        "  3|......",
+        "",
+        "minimap z=1 step=1 of 6x4",
+        "   |012345",
+        "  0|------",
+        "  1|--H---",
+        "  2|------",
+        "  3|------",
+        "",
+        "minimap z=2 step=1 of 6x4",
+        "   |012345",
+        "  0|      ",
+        "  1| T--  ",
+        "  2| ---  ",
+        "  3|      "
+      ]
+    },
+    {
+      "name": "auto_maps",
+      "kind": "auto_maps",
+      "expected_lines": [
+        "x=0..5 y=0..3 of 6x4",
+        "   |012345",
+        "  0|.....:",
+        "  1|....::",
+        "  2|...:H:",
+        "  3|......",
+        "",
+        "z=1 x=0..5 y=0..3 of 6x4",
+        "   |012345",
+        "  0|------",
+        "  1|--H---",
+        "  2|---Z--",
+        "  3|------",
+        "",
+        "z=2 x=0..5 y=0..3 of 6x4",
+        "   |012345",
+        "  0|      ",
+        "  1| T--  ",
+        "  2| ---  ",
+        "  3|      ",
+        "",
+        "minimap step=1 of 6x4",
+        "   |012345",
+        "  0|.....:",
+        "  1|....::",
+        "  2|...:H:",
+        "  3|......",
+        "",
+        "minimap z=1 step=1 of 6x4",
+        "   |012345",
+        "  0|------",
+        "  1|--H---",
+        "  2|------",
+        "  3|------",
+        "",
+        "minimap z=2 step=1 of 6x4",
+        "   |012345",
+        "  0|      ",
+        "  1| T--  ",
+        "  2| ---  ",
+        "  3|      "
+      ]
+    }
+  ]
+}

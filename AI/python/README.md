@@ -87,14 +87,15 @@ Every VCMI message that needs a reply gets exactly one, in order. Only what the 
 - **Income and days without a town:** `income` is what the player's towns, mines and other owned objects produce per day; `days_without_town` counts days in a row without a town.
 - **Heroes:** `id`, `name`, `pos`, `movement`, `mana`, `level`, `army`, `strength` (sum of the creatures' AI values), `in_town`, `in_boat`, and `frontier`: per compass direction (and level), the cheapest tile within 3 days that borders unexplored fog, with `turns`, `cost`, `movement_left`, `direction` and `unexplored` (fog tiles within 3 tiles of it).
 - **Towns:** `built`, `can_build` (with `cost`, `income_change` per day when it changes the town's income, and `dwelling: {creature, growth, upgrade}` for creature dwellings), `recruit` (with availability and cost), `garrison`, `garrison_strength`, `built_today`, `has_shipyard`.
-- **Objects:** every visible visitable object, with `reach` keyed by hero id: `{turns, cost, movement_left}` (`movement_left`: points the hero has on arrival), `strength` for monsters, heroes, towns and other objects with an army, and `visited: true` for objects the player has visited.
+- **Objects:** every visible visitable object, with `reach` keyed by hero id for the heroes that can get there: `{reachable: true, days, movement, turns, cost, movement_left}` (`days` and `turns` are the same number, 0 for today; `movement`: points the route charges, as `find_path` counts them; `movement_left`: points the hero has on arrival), `strength` for monsters, heroes, towns and other objects with an army, and `visited: true` for objects the player has visited.
+- **Map:** `map` holds the player's map in the shared ASCII format of heroes-bench (map format 1, symbols in `config/ai/map-symbols.json`): `width`, `height`, `levels` (per level, one string per row, one character per tile, unexplored tiles blank) and `minimap` (`cells`, `step` and per level the rows of cells, each the most common terrain of its block with `H`, `E`, `T`, `t` drawn over it).
 - **Options:** the actions the server would accept right now, built from the same state. Each option is itself a valid action (send it back as is) plus `id` (stable within the state, e.g. `move:h12:o345`, `build:t3:b11`), `desc` (one line) and hints for moves (`target`, `target_type`, `turns`, `cost`). Covered: builds and recruits you can afford, hero hiring, boats, garrison transfers, moves to objects within 3 days of travel (30 per hero, the nearest of each kind of object in turn) and to the `frontier` tiles, and `end_turn`. A move further than today walks today's part of the path. Decision models choose from this list; `tests/random_options_bot.py` checks that none is rejected.
 
 Actions are checked against `ActionExecutor::definitions()` (types and parameters) before anything else; chat models get their tools from the same list.
 
 | action | fields |
 | --- | --- |
-| `move` | `hero`, `to: [x, y, z]`. Walks today's part of the path, including boarding and leaving boats and going through monoliths and subterranean gates (the exit the path planned is taken). The result says `steps` and `arrived` |
+| `move` | `hero`, `to: [x, y, z]`, any explored tile on the map (whole numbers; tiles outside the map or not explored are refused before any path is looked up). Walks today's part of the path, including boarding and leaving boats and going through monoliths and subterranean gates (the exit the path planned is taken). The result says `steps` and `arrived` |
 | `cast_adventure_spell` | `hero`, `spell` (numeric id in that hero's `adventure_spells`), optional `to: [x,y,z]`. Use `targets`, `guarded` (may trigger battle) or `blind` (unknown landing). Omit `to` for untargeted spells or automatic nearest town. Each entry gives mana `cost`, plus `movement` and daily casts `remaining` when applicable. View spells return `view.objects` grouped by type and owner. |
 | `build` | `town`, `building` (id from `can_build`) |
 | `recruit` | `town`, `creature` (`creature_id`), `amount` (clamped to what is available and affordable) |
@@ -171,10 +172,11 @@ Model names steer it: `error/...` fails with HTTP 500, `slow/...` waits, `refuse
 
 For model opponents (ModelAI) it answers like a model would, so whole games run for free:
 
-- a turn plan is a `note`, one call of every offered action tool with values taken in turn from the tool's enums, and `end_turn`; dialog and battle calls pick an allowed value;
+- a turn plan is a `note`, one call of every offered action tool with values taken in turn from the tool's enums, and `end_turn`; a day's first reply looks up a creature and calls `get_map`, and the acting reply moves each hero to a tile named in the newest summary, with `get_map` and `find_path` queued after the first move; dialog and battle calls pick an allowed value;
 - `--replay <transcript.jsonl>` plays back the replies recorded in a ModelAI transcript, in order, separately for plans, dialogs and battles (a re-run of the same map usually diverges, because the map seed differs; ModelAI then re-plans around actions that no longer fit);
 - `--chat-mode note-first` answers a day's first plan call with the `note` alone, as models that send one call per reply often do, and then plays as usual;
 - `--fail-plans` fails only turn plans, so the scripted fallback walks around while dialog and battle calls still reach the model;
+- `--request-log FILE` appends every POST request (path and decoded body) to `FILE` as JSON lines, for measuring what model opponents send;
 - `--decision-mode play` varies decision models' picks (ending the turn now and then, and answering with low confidence every seventh call), so decision-model and composite games run too, e.g. `--opponent red=litellm-decisions:openrouter/typesafe/jev-1.14` or `--opponent "red=composite:litellm:mock/chat-large+litellm-decisions:openrouter/typesafe/jev-1.14"`.
 
 ```sh

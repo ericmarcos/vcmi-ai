@@ -20,6 +20,7 @@ Direct providers (W13), under a path prefix so one server stands in for each of 
 Test helpers:
   GET  /_mock/requests                     every request received so far (Authorization removed)
   POST /_mock/reset                        forget them
+  --request-log FILE                       also append each POST (path, decoded body) to FILE as JSON lines
 
 Model names steer the behaviour, so one server covers success and failure paths:
   error/...    HTTP 500 with an OpenAI-style error body
@@ -47,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import threading
 import time
@@ -129,12 +131,16 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, {"error": {"message": message, "type": kind, "param": None, "code": status}})
 
     def _record(self, body):
+        entry = {
+            "method": self.command, "path": self.path, "body": body,
+            "has_auth": bool(self.headers.get("Authorization")),
+            "content_type": self.headers.get("Content-Type"),
+        }
         with self.server.lock:
-            self.server.requests.append({
-                "method": self.command, "path": self.path, "body": body,
-                "has_auth": bool(self.headers.get("Authorization")),
-                "content_type": self.headers.get("Content-Type"),
-            })
+            self.server.requests.append(entry)
+            if self.server.request_log and self.command == "POST":
+                self.server.request_log.write(json.dumps(entry) + "\n")
+                self.server.request_log.flush()
 
     def _authorised(self) -> bool:
         key = self.server.args.key
@@ -292,16 +298,28 @@ class Handler(BaseHTTPRequestHandler):
         lookups = "lookup" in by_name
         if lookups and not has_results:
             call("lookup", {"kind": "creature", "name": "pikeman"})
+            if "get_map" in by_name:
+                call("get_map", {})
             return calls
+        # Move targets: tiles written x,y,z in the newest summary (move lists no destinations)
+        summaries = [m.get("content") for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
+        tiles = [[int(v) for v in t] for t in re.findall(r"(\d+),(\d+),(\d+)", summaries[-1] if summaries else "")]
         for name, fn in by_name.items():
-            if name in ("note", "end_turn", "lookup"):
+            if name in ("note", "end_turn", "lookup", "get_map", "find_path"):
                 continue
             if name == "move":
                 heroes = fn["parameters"]["properties"]["hero"].get("enum") or []
-                for hero in heroes:
+                for index, hero in enumerate(heroes):
                     args = args_for(fn)
                     args["hero"] = hero
+                    if tiles:
+                        args["to"] = ",".join(map(str, self._rotate(tiles)))
                     call("move", args)
+                    # after the first hero's move, queries queued behind it
+                    if index == 0 and "find_path" in by_name:
+                        call("get_map", {})
+                        targets = [{"x": t[0], "y": t[1], "z": t[2]} for t in tiles[:3]] or [{"x": 0, "y": 0, "z": 0}]
+                        call("find_path", {"hero": hero, "targets": targets})
             else:
                 call(name, args_for(fn))
         # A day's first acting reply leaves end_turn out, so ModelAI sends the results back and asks again
@@ -583,6 +601,7 @@ def main() -> int:
     p.add_argument("--fail-plans", action="store_true",
                    help="ModelAI turn plans fail with HTTP 500 (dialog and battle calls still work)")
     p.add_argument("--replay", help="ModelAI transcript (.jsonl) whose recorded replies are played back")
+    p.add_argument("--request-log", help="append every POST request (path and decoded body) to this file, one JSON object per line")
     p.add_argument("--verbose", action="store_true")
     args = p.parse_args()
 
@@ -597,6 +616,7 @@ def main() -> int:
     server.last_anthropic_prefix = None
     server.counter = 0
     server.replay = load_replay(args.replay) if args.replay else {}
+    server.request_log = open(args.request_log, "a", encoding="utf-8") if args.request_log else None
     url = f"http://{args.host}:{server.server_address[1]}"
     if args.port_file:
         with open(args.port_file, "w") as f:

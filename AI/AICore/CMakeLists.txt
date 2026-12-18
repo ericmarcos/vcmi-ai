@@ -3,6 +3,7 @@ set(aiCore_SRCS
 		ActionExecutor.cpp
 		CoreAdventureAI.cpp
 		GameReference.cpp
+		MapGrid.cpp
 		OptionEnumerator.cpp
 		PlayerView.cpp
 		ServerStatus.cpp
@@ -15,6 +16,7 @@ set(aiCore_HEADERS
 		ActionExecutor.h
 		CoreAdventureAI.h
 		GameReference.h
+		MapGrid.h
 		OptionEnumerator.h
 		PlayerView.h
 		ServerStatus.h

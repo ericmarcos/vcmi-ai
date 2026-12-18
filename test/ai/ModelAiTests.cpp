@@ -82,9 +82,10 @@ const JsonNode * tool(const JsonNode & tools, const std::string & name)
 	return nullptr;
 }
 
-AiRouter::ToolCall call(const std::string & name, const std::string & arguments)
+AiRouter::ToolCall call(const std::string & name, const std::string & arguments, const std::string & id = "")
 {
 	AiRouter::ToolCall result;
+	result.id = id;
 	result.name = name;
 	result.rawArguments = arguments;
 	result.arguments = parse(arguments);
@@ -107,6 +108,16 @@ TEST(ModelAiTest, shippedChatSettingsLoad)
 	EXPECT_FALSE(prompts.line("hero").empty());
 	EXPECT_GT(prompts.limit("maxRepliesPerDay", -1), 1);
 	EXPECT_FALSE(prompts.toolDescription("note").empty());
+
+	std::ifstream file("config/ai/chat.json");
+	std::stringstream text;
+	text << file.rdbuf();
+	JsonNode settings = parse(text.str());
+	std::vector<std::string> problems;
+	PromptLibrary::checkLimits(settings, problems);
+	EXPECT_TRUE(problems.empty()) << problems.front();
+	EXPECT_EQ(settings["limits"]["autoMaps"].Integer(), 1);
+	EXPECT_EQ(settings["limits"]["decisionMapMaxTiles"].Integer(), 10368);
 }
 
 TEST(ModelAiTest, observationIsCompactAndListsKnownPlaces)
@@ -172,8 +183,7 @@ TEST(ModelAiTest, toolsComeFromActionDefinitionsWithStateEnums)
 {
 	PromptLibrary prompts = shippedPrompts();
 	const JsonNode state = sampleState();
-	ChatObservation observation = ChatObservation::build(state, prompts);
-	JsonNode tools = buildPlanTools(state, observation, prompts, true);
+	JsonNode tools = buildPlanTools(state, prompts, true);
 
 	ASSERT_TRUE(tool(tools, "note"));
 	ASSERT_TRUE(tool(tools, "end_turn"));
@@ -191,20 +201,23 @@ TEST(ModelAiTest, toolsComeFromActionDefinitionsWithStateEnums)
 	const JsonNode & properties = (*move)["function"]["parameters"]["properties"];
 	EXPECT_EQ(properties["hero"]["enum"].Vector().size(), 1);
 	EXPECT_FALSE(properties["accept_battle"].isNull());
-	bool listsMine = false;
-	for(const auto & tile : properties["to"]["enum"].Vector())
-		listsMine |= tile.String() == "6,5,0";
-	EXPECT_TRUE(listsMine);
+	EXPECT_TRUE(properties["to"]["enum"].isNull()) << "any explored tile, checked when the move runs";
 
 	// Every action tool is an ActionExecutor action type
 	for(const auto & entry : tools.Vector())
 	{
 		const std::string name = entry["function"]["name"].String();
-		if(name != "note" && name != "lookup")
+		if(name != "note" && name != "lookup" && name != "get_map" && name != "find_path")
 		{
 			EXPECT_TRUE(AICore::ActionExecutor::definition(name)) << name;
 		}
 	}
+
+	ASSERT_TRUE(tool(tools, "get_map"));
+	const JsonNode * findPath = tool(tools, "find_path");
+	ASSERT_TRUE(findPath);
+	EXPECT_EQ((*findPath)["function"]["parameters"]["properties"]["hero"]["enum"], parse("[12]"));
+	EXPECT_EQ((*findPath)["function"]["parameters"]["required"], parse(R"(["hero"])"));
 
 	const JsonNode * lookup = tool(tools, "lookup");
 	ASSERT_TRUE(lookup);
@@ -212,7 +225,45 @@ TEST(ModelAiTest, toolsComeFromActionDefinitionsWithStateEnums)
 	EXPECT_EQ(lookupProperties["kind"]["enum"].Vector().size(), 5);
 	ASSERT_EQ(lookupProperties["town"]["enum"].Vector().size(), 1);
 	EXPECT_EQ(lookupProperties["town"]["enum"].Vector()[0].Integer(), 3);
-	EXPECT_FALSE(tool(buildPlanTools(state, observation, prompts, false), "lookup")) << "no lookups left";
+	const JsonNode noQueries = buildPlanTools(state, prompts, false);
+	EXPECT_FALSE(tool(noQueries, "lookup")) << "no lookups left";
+	EXPECT_FALSE(tool(noQueries, "get_map"));
+	EXPECT_FALSE(tool(noQueries, "find_path"));
+}
+
+TEST(ModelAiTest, moveNeedsNoListedDestination)
+{
+	PromptLibrary prompts = shippedPrompts();
+	JsonNode state = sampleState();
+	state["objects"].Vector().clear();
+	state["towns"].Vector().clear();
+	state["heroes"].Vector()[0]["frontier"].Vector().clear();
+	ChatObservation observation = ChatObservation::build(state, prompts);
+	EXPECT_TRUE(observation.destinations.empty());
+	ASSERT_TRUE(tool(buildPlanTools(state, prompts, false), "move"));
+
+	const PlanStep move = toPlanStep(call("move", R"({"hero": 12, "to": "40,41,0"})"), observation);
+	ASSERT_TRUE(move.error.empty()) << move.error;
+	EXPECT_EQ(move.action["to"], parse("[40,41,0]"));
+	EXPECT_EQ(move.label, "move Gelu to 40,41,0");
+	const PlanStep outside = toPlanStep(call("move", R"({"hero": 12, "to": "-1,99999,0"})"), observation);
+	ASSERT_TRUE(outside.error.empty()) << "the executor rejects it against the map";
+	EXPECT_EQ(outside.action["to"], parse("[-1,99999,0]"));
+}
+
+TEST(ModelAiTest, mapQueriesBecomePlanStepsWithTheirArguments)
+{
+	const ChatObservation observation = ChatObservation::build(sampleState(), shippedPrompts());
+	const PlanStep map = toPlanStep(call("get_map", R"({"x0": 0, "y0": 0, "x1": 1000000000000000000000000000000})"), observation);
+	ASSERT_TRUE(map.error.empty()) << map.error;
+	EXPECT_EQ(map.tool, "get_map");
+	EXPECT_TRUE(map.action.isNull());
+	EXPECT_EQ(map.query["x1"].getType(), JsonNode::JsonType::DATA_INTEGER) << "checked as an integer outside the 32-bit range";
+	const PlanStep path = toPlanStep(call("find_path", R"({"hero": 12, "targets": [{"x": 1, "y": 2}]})"), observation);
+	ASSERT_TRUE(path.error.empty()) << path.error;
+	EXPECT_EQ(path.query["targets"].Vector().size(), 1);
+	EXPECT_EQ(path.label, "find_path hero=12 targets=1,2");
+	EXPECT_FALSE(toPlanStep(call("get_map", "[1]"), observation).error.empty());
 }
 
 TEST(ModelAiTest, garrisonHeroesCannotBeMoved)
@@ -231,7 +282,7 @@ TEST(ModelAiTest, garrisonHeroesCannotBeMoved)
 	EXPECT_NE(observation.values.at("heroes").find("in the garrison of Steadwick (can't walk until swap_garrison takes it out)"), std::string::npos)
 		<< observation.values.at("heroes");
 
-	const JsonNode tools = buildPlanTools(state, observation, prompts, false);
+	const JsonNode tools = buildPlanTools(state, prompts, false);
 	const JsonNode * move = tool(tools, "move");
 	ASSERT_TRUE(move);
 	const JsonNode & heroes = (*move)["function"]["parameters"]["properties"]["hero"]["enum"];
@@ -255,7 +306,7 @@ TEST(ModelAiTest, exchangeAndGarrisonActionsBecomeTools)
 	state["options"].Vector().push_back(exchange);
 	state["options"].Vector().push_back(swap);
 	ChatObservation observation = ChatObservation::build(state, prompts);
-	JsonNode tools = buildPlanTools(state, observation, prompts, false);
+	JsonNode tools = buildPlanTools(state, prompts, false);
 
 	const JsonNode * exchangeTool = tool(tools, "exchange");
 	ASSERT_TRUE(exchangeTool);
@@ -287,8 +338,7 @@ TEST(ModelAiTest, adventureSpellTargetsAreIndependentOfWalking)
 {
 	const auto prompts = shippedPrompts();
 	auto state = sampleState();
-	auto observation = ChatObservation::build(state, prompts);
-	EXPECT_FALSE(tool(buildPlanTools(state, observation, prompts, false), "cast_adventure_spell"));
+	EXPECT_FALSE(tool(buildPlanTools(state, prompts, false), "cast_adventure_spell"));
 
 	state["heroes"].Vector()[0]["adventure_spells"] = parse(R"([
 		{"id":8,"name":"core:dimensionDoor","cost":20,"remaining":3,"movement":200,
@@ -297,7 +347,7 @@ TEST(ModelAiTest, adventureSpellTargetsAreIndependentOfWalking)
 		{"id":9,"name":"core:townPortal","cost":12,"targets":[[2,2,0]],"nearest":true},
 		{"id":3,"name":"core:viewEarth","cost":2}
 	])");
-	observation = ChatObservation::build(state, prompts);
+	const auto observation = ChatObservation::build(state, prompts);
 	const auto & text = observation.values.at("heroes");
 	EXPECT_NE(text.find("dimensionDoor (20 mana, 200 movement, 3 casts left today)"), std::string::npos);
 	EXPECT_NE(text.find("z=0 y=2 x=1..3,5..10"), std::string::npos);
@@ -305,7 +355,7 @@ TEST(ModelAiTest, adventureSpellTargetsAreIndependentOfWalking)
 	EXPECT_NE(text.find("unexplored (may fail) 3,3,0"), std::string::npos);
 	EXPECT_NE(text.find("automatic nearest town 2,2,0"), std::string::npos);
 
-	const auto tools = buildPlanTools(state, observation, prompts, false);
+	const auto tools = buildPlanTools(state, prompts, false);
 	const auto * cast = tool(tools, "cast_adventure_spell");
 	ASSERT_TRUE(cast);
 	const auto & parameters = (*cast)["function"]["parameters"];
@@ -701,4 +751,128 @@ TEST(ModelAiTest, decisionMenuUsesNoFreeTextAndSharesRoom)
 	EXPECT_EQ(compact.toCompactString().find("Evil"), std::string::npos);
 	EXPECT_EQ(compact["enemies"].Vector().size(), 2); // the blue hero and the blue town
 	EXPECT_EQ(compact["income_per_day"]["gold"].Integer(), 1000);
+}
+
+TEST(ModelAiTest, queriesTakeTheDaysBudgetAndQueuedOnesGiveItBack)
+{
+	const auto prompts = shippedPrompts();
+	const auto observation = ChatObservation::build(sampleState(), prompts);
+	int used = 0;
+	AcceptedReply reply = acceptReply({
+		call("lookup", R"({"kind": "creature", "name": "core:pikeman"})", "a"),
+		call("move", R"({"hero": 12, "to": "6,5,0"})", "b"),
+		call("get_map", R"({"x0": 0, "y0": 0})", "c"),
+		call("find_path", R"({"hero": 12, "x": 6, "y": 5})", "d")}, observation, used, 3);
+	EXPECT_EQ(used, 3);
+	EXPECT_EQ(reply.openCalls, std::vector<std::string>({"a", "b", "c", "d"}));
+	ASSERT_EQ(reply.lookups.size(), 1);
+	ASSERT_EQ(reply.steps.size(), 3);
+	EXPECT_FALSE(reply.queriesOnly) << "the reply moves a hero";
+	EXPECT_TRUE(nextReplyCounts(reply.queriesOnly, false, ""));
+
+	// The move is interrupted: the map queries queued after it don't run and their share comes back
+	reply.steps.pop_front();
+	used -= dropSteps(reply.steps);
+	EXPECT_EQ(used, 1);
+	EXPECT_TRUE(reply.steps.empty());
+	EXPECT_EQ(callResult(reply.results, "c", "a battle was lost"), "not run: interrupted (a battle was lost)");
+	EXPECT_EQ(callResult(reply.results, "d", ""), "not run: the reply's other calls ran first");
+}
+
+TEST(ModelAiTest, queriesAfterTheBudgetAreRefused)
+{
+	const auto prompts = shippedPrompts();
+	const auto state = sampleState();
+	const auto observation = ChatObservation::build(state, prompts);
+	int used = 1;
+	const AcceptedReply reply = acceptReply({
+		call("get_map", R"({"x0": 0, "y0": 0})", "a"),
+		call("lookup", R"({"kind": "creature", "name": "core:pikeman"})", "b"),
+		call("find_path", R"({"hero": 12, "x": 6, "y": 5})", "c")}, observation, used, 2);
+	EXPECT_EQ(used, 2);
+	ASSERT_EQ(reply.steps.size(), 1);
+	EXPECT_EQ(reply.steps.front().tool, "get_map");
+	EXPECT_TRUE(reply.lookups.empty());
+	EXPECT_EQ(callResult(reply.results, "b", ""), "refused: no lookups left today");
+	EXPECT_EQ(callResult(reply.results, "c", ""), "refused: no lookups left today");
+	// A reply that only made queries does not use up a reply, unless the plan was interrupted
+	EXPECT_TRUE(reply.queriesOnly);
+	EXPECT_FALSE(nextReplyCounts(reply.queriesOnly, false, ""));
+	EXPECT_TRUE(nextReplyCounts(reply.queriesOnly, false, "an enemy hero came into view"));
+
+	// With the budget spent, the next call offers no query tools
+	const JsonNode tools = buildPlanTools(state, prompts, used < 2);
+	EXPECT_FALSE(tool(tools, "lookup"));
+	EXPECT_FALSE(tool(tools, "get_map"));
+	EXPECT_FALSE(tool(tools, "find_path"));
+	EXPECT_TRUE(tool(tools, "move"));
+
+	// Refused queries alone are not a query-only reply
+	int spent = 2;
+	EXPECT_FALSE(acceptReply({call("get_map", R"({"x0": 0, "y0": 0})", "e")}, observation, spent, 2).queriesOnly);
+}
+
+TEST(ModelAiTest, movesOntoStrongerArmiesNeedAcceptBattle)
+{
+	const auto state = sampleState();
+	const auto observation = ChatObservation::build(state, shippedPrompts());
+	PlanStep onto = toPlanStep(call("move", R"({"hero": 12, "to": "7,7,0"})"), observation);
+	ASSERT_TRUE(onto.error.empty()) << onto.error;
+	EXPECT_EQ(battleSkipReason(state, onto, {}, 1.0), "defended by strength 5000 against the hero's 1000");
+	onto.acceptBattle = true;
+	EXPECT_EQ(battleSkipReason(state, onto, {}, 1.0), "");
+
+	const PlanStep weaker = toPlanStep(call("move", R"({"hero": 12, "to": "12,12,0"})"), observation);
+	EXPECT_EQ(battleSkipReason(state, weaker, {}, 1.0), "") << "the enemy hero has strength 800";
+	// Our own mine has no defender to fight
+	EXPECT_EQ(battleSkipReason(state, toPlanStep(call("move", R"({"hero": 12, "to": "4,4,0"})"), observation), {}, 1.0), "");
+
+	// Two defenders on the same tile (e.g. a weak town garrison and a stronger visiting hero): the stronger one decides
+	JsonNode crowded = state;
+	JsonNode strongerVisitor;
+	strongerVisitor["id"].Integer() = 999;
+	strongerVisitor["pos"] = parse("[12, 12, 0]");
+	strongerVisitor["owner"].String() = "blue";
+	strongerVisitor["strength"].Integer() = 4000;
+	crowded["objects"].Vector().push_back(strongerVisitor);
+	EXPECT_EQ(battleSkipReason(crowded, weaker, {}, 1.0), "defended by strength 4000 against the hero's 1000");
+}
+
+TEST(ModelAiTest, mapLimitsOutOfRangeFallBackToTheirDefaults)
+{
+	JsonNode settings = parse(R"({"limits": {"autoMaps": 2, "mapRadius": -1, "mapMergeMax": 0, "decisionMapMaxTiles": 10.5, "minimapCells": "24",
+		"mapMaxChars": 20000, "maxPlanSteps": 0}})");
+	std::vector<std::string> problems;
+	PromptLibrary::checkLimits(settings, problems);
+	ASSERT_EQ(problems.size(), 5);
+	EXPECT_EQ(problems[0], "config/ai/chat.json: limits.minimapCells is \"24\", not an integer from 1 to 2147483647; the default is used");
+	EXPECT_EQ(problems[1], "config/ai/chat.json: limits.autoMaps is 2, not an integer from 0 to 1; the default is used");
+	const PromptLibrary prompts = PromptLibrary::fromData(settings, {});
+	EXPECT_TRUE(prompts.autoMaps());
+	EXPECT_EQ(prompts.limit("mapRadius", 10), 10);
+	EXPECT_EQ(prompts.limit("mapMergeMax", 31), 31);
+	EXPECT_EQ(prompts.limit("decisionMapMaxTiles", 10368), 10368);
+	EXPECT_EQ(prompts.limit("mapMaxChars", 0), 20000);
+	EXPECT_EQ(prompts.limit("maxPlanSteps", -1), 0) << "only the map limits are checked here";
+
+	JsonNode lowest = parse(R"({"limits": {"autoMaps": 0, "mapRadius": 0, "decisionMapMaxTiles": 0}})");
+	PromptLibrary::checkLimits(lowest, problems);
+	EXPECT_EQ(problems.size(), 5);
+	EXPECT_FALSE(PromptLibrary::fromData(lowest, {}).autoMaps());
+}
+
+TEST(ModelAiTest, transcriptEntriesRecordTheAutomaticMapSetting)
+{
+	const PromptLibrary shipped = shippedPrompts();
+	JsonNode entry;
+	shipped.stampSettings(entry);
+	EXPECT_EQ(entry["template_version"].String(), shipped.version());
+	EXPECT_EQ(entry["auto_maps"].Integer(), 1);
+	EXPECT_EQ(entry["auto_maps"].getType(), JsonNode::JsonType::DATA_INTEGER);
+
+	JsonNode settings = parse(R"({"version": "v", "limits": {"autoMaps": 0}})");
+	JsonNode off;
+	PromptLibrary::fromData(settings, {}).stampSettings(off);
+	EXPECT_EQ(off["template_version"].String(), "v");
+	EXPECT_EQ(off["auto_maps"].Integer(), 0);
 }

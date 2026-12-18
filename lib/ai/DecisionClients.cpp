@@ -140,6 +140,13 @@ JsonNode OpenAiDecisionsClient::buildBody(const DecisionRequest & request)
 	statePart["type"].String() = "input_text";
 	statePart["text"].String() = request.state.isString() ? request.state.String() : request.state.toCompactString();
 	message["content"].Vector().push_back(statePart);
+	if(!request.map.empty())
+	{
+		JsonNode mapPart;
+		mapPart["type"].String() = "input_text";
+		mapPart["text"].String() = request.map;
+		message["content"].Vector().push_back(mapPart);
+	}
 	body["input"].Vector().push_back(message);
 
 	JsonNode question;
@@ -224,12 +231,16 @@ JsonNode OpenRouterDecisionsClient::buildBody(const DecisionRequest & request)
 {
 	JsonNode body;
 	body["model"].String() = request.model;
-	if(request.context.empty())
+	if(request.context.empty() && request.map.empty())
 		body["state"] = request.state;
 	else
 	{
-		body["state"]["rules"].String() = request.context;
+		if(!request.context.empty())
+			body["state"]["rules"].String() = request.context;
 		body["state"]["situation"] = request.state;
+		// The alpha API takes one JSON state: the map is a string next to the situation, not inside it
+		if(!request.map.empty())
+			body["state"]["map"].String() = request.map;
 	}
 
 	JsonNode & question = body["questions"][QUESTION_NAME];

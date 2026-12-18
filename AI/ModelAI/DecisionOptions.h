@@ -13,7 +13,8 @@
 
 /// What a decision model chooses from on the adventure map: the state's options with
 /// descriptions made only of ids, game keys and numbers. Decision models don't treat their input
-/// as hostile, so no free text goes in: no hero, town or player names, no map texts, no chat.
+/// as hostile, so no free text goes in: no hero, town or player names, no texts from the map file, no chat.
+/// The adventure map is sent separately, as map format 1 symbols (DecisionRequest::map).
 struct DecisionMenu
 {
 	std::vector<AiRouter::DecisionOption> options; ///< the flat menu, end_turn last; value = the option's id

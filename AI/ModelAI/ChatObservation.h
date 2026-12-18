@@ -34,7 +34,8 @@ struct ChatDestination
 struct ChatObservation
 {
 	/// Template values: day, week, day_of_week, days_left, player, resources, income, mines, heroes, towns,
-	/// known_towns, threats, objects, frontier
+	/// known_towns, threats, objects, frontier, and auto_maps: the automatic map text with a heading and an empty
+	/// line after it, or empty when limits.autoMaps is 0
 	std::map<std::string, std::string> values;
 	std::map<std::string, ChatDestination> destinations; ///< by tile
 	std::map<int64_t, int64_t> heroStrength;
@@ -47,25 +48,55 @@ struct ChatObservation
 /// One step of a plan, converted from a tool call
 struct PlanStep
 {
-	std::string tool; ///< tool name, e.g. "move", "note", "lookup", "end_turn"
+	std::string tool; ///< tool name, e.g. "move", "note", "lookup", "get_map", "end_turn"
 	std::string callId; ///< id of the tool call, to send its result back
-	JsonNode action; ///< ActionExecutor action; null for "note" and "lookup"
+	JsonNode action; ///< ActionExecutor action; null for "note" and the queries
 	bool acceptBattle = false;
 	std::string intent; ///< "note" only
 	std::string notes; ///< "note" only
-	JsonNode query; ///< "lookup" only: kind, name, and town for a building
+	JsonNode query; ///< "lookup": kind, name, and town for a building; "get_map" and "find_path": the arguments as sent
 	std::string error; ///< not empty if the call could not be converted
 	std::string label; ///< one line for transcripts and prompts
 };
 
 /// The tools of a planning call, generated from AICore::ActionExecutor::definitions(): one per
 /// action type, with the values the state allows as enums (heroes, towns, affordable buildings and
-/// recruits from the state's options, the destinations above), plus "note". Action types the state
-/// offers nothing for are left out. With offerLookup, also "lookup" (game data; answered without an action).
-JsonNode buildPlanTools(const JsonNode & state, const ChatObservation & observation, const PromptLibrary & prompts, bool offerLookup);
+/// recruits from the state's options), plus "note". Action types the state offers nothing for are left out.
+/// With offerQueries, also "lookup" (game data), "get_map" and "find_path" (map format 1), answered without an action.
+JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, bool offerQueries);
 
 /// Converts a tool call of a planning reply into a plan step (never throws; errors in .error)
 PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & observation);
+
+/// A planning reply sorted before any of its calls runs
+struct AcceptedReply
+{
+	std::vector<std::string> openCalls; ///< ids of the calls read, in order, up to end_turn
+	std::deque<PlanStep> steps; ///< actions and map queries in call order, up to end_turn
+	std::vector<PlanStep> lookups; ///< lookup calls, answered at once
+	std::map<std::string, std::string> results; ///< call id -> result of the calls answered without running (note, refusals)
+	std::vector<std::string> rejected; ///< "name: error" of the calls that could not be converted
+	std::optional<PlanStep> note;
+	bool queriesOnly = false; ///< the reply made lookups or map queries and nothing else that runs
+};
+
+/// Sorts a reply's calls. lookup, get_map and find_path each take one of the day's queries (queriesUsed out of
+/// maxQueries) when accepted; once none is left they are refused.
+AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const ChatObservation & observation, int & queriesUsed, int maxQueries);
+
+/// Whether the reply after this one counts against maxRepliesPerDay: not after a reply that only made queries,
+/// or the day's first note-only reply, unless the plan was interrupted (then a new summary goes out)
+bool nextReplyCounts(bool queriesOnly, bool noteOnly, const std::string & interruption);
+
+/// Drops the steps not run yet; returns how many queries they had reserved
+int dropSteps(std::deque<PlanStep> & steps);
+
+/// The result sent back for a call of the last reply: its own, or why it did not run
+std::string callResult(const std::map<std::string, std::string> & results, const std::string & callId, const std::string & interruption);
+
+/// Why a move is skipped without accept_battle, or empty: the army on its destination, or the strongest of
+/// the monsters that attack the hero on the way (ids of state objects), is stronger than ratio times the hero's
+std::string battleSkipReason(const JsonNode & state, const PlanStep & step, const std::set<int64_t> & attackers, double ratio);
 
 /// The messages to send for a day's next call: every user message but the last is replaced by a
 /// short line, so only the newest summary is sent in full (replies and tool results are kept)

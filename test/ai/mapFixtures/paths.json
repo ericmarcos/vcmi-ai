@@ -1,0 +1,852 @@
+{
+  "format": "map format 1",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 heroes-bench contributors",
+  "license_text": "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+  "description": "Conversion of an engine route to a find_path result, and request validation.",
+  "cases": [
+    {
+      "name": "stationary",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 5, "y": 5, "z": 0},
+      "note": "The current tile is answered before the route is read: the route given here must be ignored.",
+      "routes": [
+        [
+          {"kind": "walk", "to": [6, 5, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [5, 5, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 5, "y": 5, "z": 0, "reachable": true, "movement": 0, "days": 0, "tiles": []}
+    },
+    {
+      "name": "stationary_null_route",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 5, "y": 5, "z": 0},
+      "routes": [null],
+      "expected": {"x": 5, "y": 5, "z": 0, "reachable": true, "movement": 0, "days": 0, "tiles": []}
+    },
+    {
+      "name": "walk_today",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 8, "y": 6, "z": 0},
+      "routes": [
+        [
+          {"kind": "walk", "to": [6, 5, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [7, 6, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [8, 6, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 8, "y": 6, "z": 0, "reachable": true, "movement": 341, "days": 0, "tiles": [[6, 5, 0], [7, 6, 0], [8, 6, 0]]}
+    },
+    {
+      "name": "z_omitted_one_level",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 8, "y": 6},
+      "routes": [
+        [
+          {"kind": "walk", "to": [6, 5, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [7, 6, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [8, 6, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 8, "y": 6, "z": 0, "reachable": true, "movement": 341, "days": 0, "tiles": [[6, 5, 0], [7, 6, 0], [8, 6, 0]]}
+    },
+    {
+      "name": "day_boundary",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 5, "y": 9, "z": 0},
+      "note": "Steps on day 0 and day 1: days is the day of the last step. The new day's allowance is not movement.",
+      "routes": [
+        [
+          {"kind": "walk", "to": [5, 6, 0], "cost": 150, "day": 0},
+          {"kind": "walk", "to": [5, 7, 0], "cost": 150, "day": 0},
+          {"kind": "walk", "to": [5, 8, 0], "cost": 175, "day": 1},
+          {"kind": "walk", "to": [5, 9, 0], "cost": 175, "day": 1}
+        ]
+      ],
+      "expected": {"x": 5, "y": 9, "z": 0, "reachable": true, "movement": 650, "days": 1, "tiles": [[5, 6, 0], [5, 7, 0], [5, 8, 0], [5, 9, 0]]}
+    },
+    {
+      "name": "arrival_day_2",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 7, "y": 5, "z": 0},
+      "routes": [
+        [
+          {"kind": "walk", "to": [6, 5, 0], "cost": 200, "day": 1},
+          {"kind": "walk", "to": [7, 5, 0], "cost": 200, "day": 2}
+        ]
+      ],
+      "expected": {"x": 7, "y": 5, "z": 0, "reachable": true, "movement": 400, "days": 2, "tiles": [[6, 5, 0], [7, 5, 0]]}
+    },
+    {
+      "name": "unreachable",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 30, "y": 30, "z": 0},
+      "routes": [null],
+      "expected": {"x": 30, "y": 30, "z": 0, "reachable": false}
+    },
+    {
+      "name": "unexplored",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "unexplored": [[0,0,0]],
+      "request": {"x": 0, "y": 0, "z": 0},
+      "routes": [
+        [
+          {"kind": "walk", "to": [4, 4, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [3, 3, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [2, 2, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [1, 1, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [0, 0, 0], "cost": 141, "day": 0}
+        ]
+      ],
+      "note": "An unexplored target gives the unreachable result; the route given here must be ignored.",
+      "expected": {"x": 0, "y": 0, "z": 0, "reachable": false}
+    },
+    {
+      "name": "paired_portal",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [0, 0, 0],
+      "request": {"x": 21, "y": 15, "z": 0},
+      "note": "The teleport step's charge is the cost of entering the entrance; the exit adds nothing.",
+      "routes": [
+        [
+          {"kind": "walk", "to": [1, 0, 0], "cost": 100, "day": 0},
+          {"kind": "teleport", "via": "portal", "entrance": [2, 0, 0], "exit": [20, 15, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [21, 15, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 21, "y": 15, "z": 0, "reachable": true, "movement": 300, "days": 0, "tiles": [[1, 0, 0], [2, 0, 0], [20, 15, 0], [21, 15, 0]]}
+    },
+    {
+      "name": "paired_portal_entrance_as_own_step",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [0, 0, 0],
+      "request": {"x": 21, "y": 15, "z": 0},
+      "note": "The same route when the engine reports the walk onto the entrance as a step of its own: same result.",
+      "routes": [
+        [
+          {"kind": "walk", "to": [1, 0, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [2, 0, 0], "cost": 100, "day": 0},
+          {"kind": "teleport", "via": "portal", "entrance": [2, 0, 0], "exit": [20, 15, 0], "cost": 0, "day": 0},
+          {"kind": "walk", "to": [21, 15, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 21, "y": 15, "z": 0, "reachable": true, "movement": 300, "days": 0, "tiles": [[1, 0, 0], [2, 0, 0], [20, 15, 0], [21, 15, 0]]}
+    },
+    {
+      "name": "one_way_portal",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [10, 10, 0],
+      "request": {"x": 30, "y": 4, "z": 0},
+      "routes": [
+        [
+          {"kind": "walk", "to": [11, 11, 0], "cost": 141, "day": 0},
+          {"kind": "teleport", "via": "one_way_portal", "entrance": [12, 12, 0], "exit": [30, 3, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [30, 4, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 30, "y": 4, "z": 0, "reachable": true, "movement": 382, "days": 0, "tiles": [[11, 11, 0], [12, 12, 0], [30, 3, 0], [30, 4, 0]]}
+    },
+    {
+      "name": "gate_between_levels",
+      "map": {"width": 36, "height": 36, "levels": 2},
+      "start": [0, 0, 0],
+      "request": {"x": 9, "y": 0, "z": 1},
+      "note": "The example of the plan: [[1,0,0],[8,0,1],[9,0,1]].",
+      "routes": [
+        [
+          {"kind": "teleport", "via": "gate", "entrance": [1, 0, 0], "exit": [8, 0, 1], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [9, 0, 1], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 9, "y": 0, "z": 1, "reachable": true, "movement": 200, "days": 0, "tiles": [[1, 0, 0], [8, 0, 1], [9, 0, 1]]}
+    },
+    {
+      "name": "portal_entrance_is_start",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [2, 0, 0],
+      "request": {"x": 21, "y": 15, "z": 0},
+      "note": "The hero stands on the entrance: it is not listed.",
+      "routes": [
+        [
+          {"kind": "teleport", "via": "portal", "entrance": [2, 0, 0], "exit": [20, 15, 0], "cost": 0, "day": 0},
+          {"kind": "walk", "to": [21, 15, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 21, "y": 15, "z": 0, "reachable": true, "movement": 100, "days": 0, "tiles": [[20, 15, 0], [21, 15, 0]]}
+    },
+    {
+      "name": "sea_vortex",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [3, 20, 0],
+      "request": {"x": 15, "y": 21, "z": 0},
+      "routes": [
+        [
+          {"kind": "teleport", "via": "sea_vortex", "entrance": [4, 20, 0], "exit": [14, 21, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [15, 21, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 15, "y": 21, "z": 0, "reachable": true, "movement": 200, "days": 0, "tiles": [[4, 20, 0], [14, 21, 0], [15, 21, 0]]}
+    },
+    {
+      "name": "boarding",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [3, 3, 0],
+      "request": {"x": 6, "y": 3, "z": 0},
+      "note": "The boat tile is listed once; the charge of the boarding step includes any boarding penalty.",
+      "routes": [
+        [
+          {"kind": "board", "to": [4, 3, 0], "cost": 300, "day": 0},
+          {"kind": "walk", "to": [5, 3, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [6, 3, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 6, "y": 3, "z": 0, "reachable": true, "movement": 500, "days": 0, "tiles": [[4, 3, 0], [5, 3, 0], [6, 3, 0]]}
+    },
+    {
+      "name": "boarding_tile_reported_twice",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [3, 3, 0],
+      "request": {"x": 6, "y": 3, "z": 0},
+      "note": "An engine that reports the boat tile as two route nodes: the tile is still listed once and both charges count.",
+      "routes": [
+        [
+          {"kind": "walk", "to": [4, 3, 0], "cost": 100, "day": 0},
+          {"kind": "board", "to": [4, 3, 0], "cost": 200, "day": 0},
+          {"kind": "walk", "to": [5, 3, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [6, 3, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 6, "y": 3, "z": 0, "reachable": true, "movement": 500, "days": 0, "tiles": [[4, 3, 0], [5, 3, 0], [6, 3, 0]]}
+    },
+    {
+      "name": "landing",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [6, 3, 0],
+      "request": {"x": 9, "y": 3, "z": 0},
+      "routes": [
+        [
+          {"kind": "walk", "to": [7, 3, 0], "cost": 100, "day": 0},
+          {"kind": "land", "to": [8, 3, 0], "cost": 250, "day": 0},
+          {"kind": "walk", "to": [9, 3, 0], "cost": 100, "day": 1}
+        ]
+      ],
+      "expected": {"x": 9, "y": 3, "z": 0, "reachable": true, "movement": 450, "days": 1, "tiles": [[7, 3, 0], [8, 3, 0], [9, 3, 0]]}
+    },
+    {
+      "name": "batch_mixed",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "unexplored": [[0,0,0]],
+      "request": {
+        "targets": [
+          {"x": 8, "y": 6, "z": 0},
+          {"x": 30, "y": 30, "z": 0},
+          {"x": 5, "y": 5},
+          {"x": 0, "y": 0, "z": 0},
+          {"x": 5, "y": 9, "z": 0}
+        ]
+      },
+      "note": "Results in request order: reachable, unreachable, current tile, unexplored, reachable tomorrow.",
+      "routes": [
+        [
+          {"kind": "walk", "to": [6, 5, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [7, 6, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [8, 6, 0], "cost": 100, "day": 0}
+        ],
+        null,
+        [
+          {"kind": "walk", "to": [5, 4, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [5, 5, 0], "cost": 100, "day": 0}
+        ],
+        [
+          {"kind": "walk", "to": [4, 4, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [3, 3, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [2, 2, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [1, 1, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [0, 0, 0], "cost": 141, "day": 0}
+        ],
+        [
+          {"kind": "walk", "to": [5, 6, 0], "cost": 150, "day": 0},
+          {"kind": "walk", "to": [5, 7, 0], "cost": 150, "day": 0},
+          {"kind": "walk", "to": [5, 8, 0], "cost": 175, "day": 1},
+          {"kind": "walk", "to": [5, 9, 0], "cost": 175, "day": 1}
+        ]
+      ],
+      "expected": {
+        "paths": [
+          {"x": 8, "y": 6, "z": 0, "reachable": true, "movement": 341, "days": 0, "tiles": [[6, 5, 0], [7, 6, 0], [8, 6, 0]]},
+          {"x": 30, "y": 30, "z": 0, "reachable": false},
+          {"x": 5, "y": 5, "z": 0, "reachable": true, "movement": 0, "days": 0, "tiles": []},
+          {"x": 0, "y": 0, "z": 0, "reachable": false},
+          {"x": 5, "y": 9, "z": 0, "reachable": true, "movement": 650, "days": 1, "tiles": [[5, 6, 0], [5, 7, 0], [5, 8, 0], [5, 9, 0]]}
+        ]
+      }
+    },
+    {
+      "name": "board_sail_land_walk",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [3, 3, 0],
+      "request": {"x": 10, "y": 3, "z": 0},
+      "note": "Conversion of a given route that passes through boarding and landing, as an engine whose pathfinder routes through them returns it. It tests the conversion only and is valid for any engine.",
+      "routes": [
+        [
+          {"kind": "board", "to": [4, 3, 0], "cost": 300, "day": 0},
+          {"kind": "walk", "to": [5, 3, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [6, 3, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [7, 3, 0], "cost": 100, "day": 0},
+          {"kind": "land", "to": [8, 3, 0], "cost": 1200, "day": 0},
+          {"kind": "walk", "to": [9, 3, 0], "cost": 100, "day": 1},
+          {"kind": "walk", "to": [10, 3, 0], "cost": 100, "day": 1}
+        ]
+      ],
+      "expected": {
+        "x": 10,
+        "y": 3,
+        "z": 0,
+        "reachable": true,
+        "movement": 2000,
+        "days": 1,
+        "tiles": [[4,3,0],[5,3,0],[6,3,0],[7,3,0],[8,3,0],[9,3,0],[10,3,0]]
+      }
+    },
+    {
+      "name": "three_levels",
+      "map": {"width": 36, "height": 36, "levels": 3},
+      "start": [0, 0, 1],
+      "request": {"x": 4, "y": 0, "z": 2},
+      "routes": [
+        [
+          {"kind": "teleport", "via": "gate", "entrance": [1, 0, 1], "exit": [3, 0, 2], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [4, 0, 2], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 4, "y": 0, "z": 2, "reachable": true, "movement": 200, "days": 0, "tiles": [[1, 0, 1], [3, 0, 2], [4, 0, 2]]}
+    },
+    {
+      "name": "null_is_absent",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 8, "y": 6, "z": null, "targets": null},
+      "routes": [
+        [
+          {"kind": "walk", "to": [6, 5, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [7, 6, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [8, 6, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {"x": 8, "y": 6, "z": 0, "reachable": true, "movement": 341, "days": 0, "tiles": [[6, 5, 0], [7, 6, 0], [8, 6, 0]]}
+    },
+    {
+      "name": "batch_null_z_one_level",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {
+        "x": null,
+        "targets": [
+          {"x": 8, "y": 6, "z": null}
+        ]
+      },
+      "routes": [
+        [
+          {"kind": "walk", "to": [6, 5, 0], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [7, 6, 0], "cost": 141, "day": 0},
+          {"kind": "walk", "to": [8, 6, 0], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {
+        "paths": [
+          {"x": 8, "y": 6, "z": 0, "reachable": true, "movement": 341, "days": 0, "tiles": [[6, 5, 0], [7, 6, 0], [8, 6, 0]]}
+        ]
+      }
+    },
+    {
+      "name": "batch_single_target",
+      "map": {"width": 36, "height": 36, "levels": 2},
+      "start": [0, 0, 0],
+      "request": {
+        "targets": [
+          {"x": 9, "y": 0, "z": 1}
+        ]
+      },
+      "routes": [
+        [
+          {"kind": "teleport", "via": "gate", "entrance": [1, 0, 0], "exit": [8, 0, 1], "cost": 100, "day": 0},
+          {"kind": "walk", "to": [9, 0, 1], "cost": 100, "day": 0}
+        ]
+      ],
+      "expected": {
+        "paths": [
+          {"x": 9, "y": 0, "z": 1, "reachable": true, "movement": 200, "days": 0, "tiles": [[1, 0, 0], [8, 0, 1], [9, 0, 1]]}
+        ]
+      }
+    },
+    {
+      "name": "batch_of_20",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [0, 0, 0],
+      "request": {
+        "targets": [
+          {"x": 35, "y": 0, "z": 0},
+          {"x": 35, "y": 1, "z": 0},
+          {"x": 35, "y": 2, "z": 0},
+          {"x": 35, "y": 3, "z": 0},
+          {"x": 35, "y": 4, "z": 0},
+          {"x": 35, "y": 5, "z": 0},
+          {"x": 35, "y": 6, "z": 0},
+          {"x": 35, "y": 7, "z": 0},
+          {"x": 35, "y": 8, "z": 0},
+          {"x": 35, "y": 9, "z": 0},
+          {"x": 35, "y": 10, "z": 0},
+          {"x": 35, "y": 11, "z": 0},
+          {"x": 35, "y": 12, "z": 0},
+          {"x": 35, "y": 13, "z": 0},
+          {"x": 35, "y": 14, "z": 0},
+          {"x": 35, "y": 15, "z": 0},
+          {"x": 35, "y": 16, "z": 0},
+          {"x": 35, "y": 17, "z": 0},
+          {"x": 35, "y": 18, "z": 0},
+          {"x": 35, "y": 19, "z": 0}
+        ]
+      },
+      "routes": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null],
+      "expected": {
+        "paths": [
+          {"x": 35, "y": 0, "z": 0, "reachable": false},
+          {"x": 35, "y": 1, "z": 0, "reachable": false},
+          {"x": 35, "y": 2, "z": 0, "reachable": false},
+          {"x": 35, "y": 3, "z": 0, "reachable": false},
+          {"x": 35, "y": 4, "z": 0, "reachable": false},
+          {"x": 35, "y": 5, "z": 0, "reachable": false},
+          {"x": 35, "y": 6, "z": 0, "reachable": false},
+          {"x": 35, "y": 7, "z": 0, "reachable": false},
+          {"x": 35, "y": 8, "z": 0, "reachable": false},
+          {"x": 35, "y": 9, "z": 0, "reachable": false},
+          {"x": 35, "y": 10, "z": 0, "reachable": false},
+          {"x": 35, "y": 11, "z": 0, "reachable": false},
+          {"x": 35, "y": 12, "z": 0, "reachable": false},
+          {"x": 35, "y": 13, "z": 0, "reachable": false},
+          {"x": 35, "y": 14, "z": 0, "reachable": false},
+          {"x": 35, "y": 15, "z": 0, "reachable": false},
+          {"x": 35, "y": 16, "z": 0, "reachable": false},
+          {"x": 35, "y": 17, "z": 0, "reachable": false},
+          {"x": 35, "y": 18, "z": 0, "reachable": false},
+          {"x": 35, "y": 19, "z": 0, "reachable": false}
+        ]
+      }
+    },
+    {
+      "name": "error_fraction",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 2.5, "y": 3},
+      "expected_error": "x must be an integer"
+    },
+    {
+      "name": "error_string",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 3, "y": "4"},
+      "expected_error": "y must be an integer"
+    },
+    {
+      "name": "error_boolean",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": true, "y": 4},
+      "expected_error": "x must be an integer"
+    },
+    {
+      "name": "error_missing_y",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 3},
+      "expected_error": "y is required"
+    },
+    {
+      "name": "error_x_too_large",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 36, "y": 0},
+      "expected_error": "x=36 is outside the map (0..35)"
+    },
+    {
+      "name": "error_x_negative",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": -1, "y": 0},
+      "expected_error": "x=-1 is outside the map (0..35)"
+    },
+    {
+      "name": "error_y_too_large",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 0, "y": 36},
+      "expected_error": "y=36 is outside the map (0..35)"
+    },
+    {
+      "name": "error_y_negative",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 0, "y": -1},
+      "expected_error": "y=-1 is outside the map (0..35)"
+    },
+    {
+      "name": "error_z_one_level",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 0, "y": 0, "z": 1},
+      "expected_error": "z=1 is outside the map (0..0)"
+    },
+    {
+      "name": "error_z_too_large",
+      "map": {"width": 36, "height": 36, "levels": 2},
+      "start": [5, 5, 0],
+      "request": {"x": 0, "y": 0, "z": 2},
+      "expected_error": "z=2 is outside the map (0..1)"
+    },
+    {
+      "name": "error_z_negative",
+      "map": {"width": 36, "height": 36, "levels": 2},
+      "start": [5, 5, 0],
+      "request": {"x": 0, "y": 0, "z": -1},
+      "expected_error": "z=-1 is outside the map (0..1)"
+    },
+    {
+      "name": "error_z_null_two_levels",
+      "map": {"width": 36, "height": 36, "levels": 2},
+      "start": [5, 5, 0],
+      "request": {"x": 1, "y": 1, "z": null},
+      "expected_error": "z is required on a map with more than one level"
+    },
+    {
+      "name": "error_z_missing_three_levels",
+      "map": {"width": 36, "height": 36, "levels": 3},
+      "start": [5, 5, 0],
+      "request": {
+        "targets": [
+          {"x": 1, "y": 1}
+        ]
+      },
+      "expected_error": "targets[0].z is required on a map with more than one level"
+    },
+    {
+      "name": "error_z_three_levels_too_large",
+      "map": {"width": 36, "height": 36, "levels": 3},
+      "start": [5, 5, 0],
+      "request": {"x": 1, "y": 1, "z": 3},
+      "expected_error": "z=3 is outside the map (0..2)"
+    },
+    {
+      "name": "error_huge_integer",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 1000000000000000000000000000000, "y": 0},
+      "note": "Outside the signed 32-bit range: the value is not echoed.",
+      "expected_error": "x is outside the map (0..35)"
+    },
+    {
+      "name": "error_huge_integer_in_batch",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {
+        "targets": [
+          {"x": 1, "y": 1},
+          {"x": 1, "y": -1000000000000000000000000000000}
+        ]
+      },
+      "expected_error": "targets[1].y is outside the map (0..35)"
+    },
+    {
+      "name": "error_integer_2_64_plus_1",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 1, "y": 18446744073709551617},
+      "note": "A parser that wraps 64-bit integers would read 1.",
+      "expected_error": "y is outside the map (0..35)"
+    },
+    {
+      "name": "error_integer_2_64_plus_1_in_batch",
+      "map": {"width": 36, "height": 36, "levels": 2},
+      "start": [5, 5, 0],
+      "request": {
+        "targets": [
+          {"x": 18446744073709551617, "y": 1, "z": 0}
+        ]
+      },
+      "expected_error": "targets[0].x is outside the map (0..35)"
+    },
+    {
+      "name": "error_int32_limit_is_echoed",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 2147483647, "y": 0},
+      "expected_error": "x=2147483647 is outside the map (0..35)"
+    },
+    {
+      "name": "error_unknown_argument",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 1, "y": 1, "w": 0, "v": 0},
+      "note": "The first unknown argument in code-point order is named.",
+      "expected_error": "unexpected argument v"
+    },
+    {
+      "name": "unknown_argument_null_is_absent",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"x": 5, "y": 5, "w": null},
+      "routes": [null],
+      "expected": {"x": 5, "y": 5, "z": 0, "reachable": true, "movement": 0, "days": 0, "tiles": []}
+    },
+    {
+      "name": "error_unknown_argument_in_target",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {
+        "targets": [
+          {"x": 1, "y": 1, "z": 0},
+          {"x": 1, "y": 1, "z": 0, "q": 1}
+        ]
+      },
+      "expected_error": "unexpected argument targets[1].q"
+    },
+    {
+      "name": "error_unknown_before_form",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {
+        "target": [
+          {"x": 1, "y": 1}
+        ]
+      },
+      "expected_error": "unexpected argument target"
+    },
+    {
+      "name": "error_z_missing_two_levels",
+      "map": {"width": 36, "height": 36, "levels": 2},
+      "start": [5, 5, 0],
+      "request": {"x": 1, "y": 1},
+      "expected_error": "z is required on a map with more than one level"
+    },
+    {
+      "name": "error_batch_one_invalid",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {
+        "targets": [
+          {"x": 8, "y": 6, "z": 0},
+          {"x": 99, "y": 1, "z": 0},
+          {"x": 1, "y": 1, "z": 0}
+        ]
+      },
+      "expected_error": "targets[1].x=99 is outside the map (0..35)"
+    },
+    {
+      "name": "error_batch_missing_z",
+      "map": {"width": 36, "height": 36, "levels": 2},
+      "start": [5, 5, 0],
+      "request": {
+        "targets": [
+          {"x": 1, "y": 1, "z": 0},
+          {"x": 2, "y": 2}
+        ]
+      },
+      "expected_error": "targets[1].z is required on a map with more than one level"
+    },
+    {
+      "name": "error_batch_item_not_object",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"targets": [[1, 1, 0]]},
+      "expected_error": "targets[0] must be an object"
+    },
+    {
+      "name": "error_batch_empty",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {"targets": []},
+      "expected_error": "targets must be a list of 1 to 20 targets"
+    },
+    {
+      "name": "error_batch_21",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {
+        "targets": [
+          {"x": 1, "y": 0, "z": 0},
+          {"x": 1, "y": 1, "z": 0},
+          {"x": 1, "y": 2, "z": 0},
+          {"x": 1, "y": 3, "z": 0},
+          {"x": 1, "y": 4, "z": 0},
+          {"x": 1, "y": 5, "z": 0},
+          {"x": 1, "y": 6, "z": 0},
+          {"x": 1, "y": 7, "z": 0},
+          {"x": 1, "y": 8, "z": 0},
+          {"x": 1, "y": 9, "z": 0},
+          {"x": 1, "y": 10, "z": 0},
+          {"x": 1, "y": 11, "z": 0},
+          {"x": 1, "y": 12, "z": 0},
+          {"x": 1, "y": 13, "z": 0},
+          {"x": 1, "y": 14, "z": 0},
+          {"x": 1, "y": 15, "z": 0},
+          {"x": 1, "y": 16, "z": 0},
+          {"x": 1, "y": 17, "z": 0},
+          {"x": 1, "y": 18, "z": 0},
+          {"x": 1, "y": 19, "z": 0},
+          {"x": 1, "y": 20, "z": 0}
+        ]
+      },
+      "expected_error": "targets must be a list of 1 to 20 targets"
+    },
+    {
+      "name": "error_batch_not_list",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {
+        "targets": {"x": 1, "y": 1}
+      },
+      "expected_error": "targets must be a list of 1 to 20 targets"
+    },
+    {
+      "name": "error_both_forms",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {
+        "x": 1,
+        "y": 1,
+        "targets": [
+          {"x": 2, "y": 2}
+        ]
+      },
+      "expected_error": "pass either x and y, or targets"
+    },
+    {
+      "name": "error_no_target",
+      "map": {"width": 36, "height": 36, "levels": 1},
+      "start": [5, 5, 0],
+      "request": {},
+      "expected_error": "pass either x and y, or targets"
+    },
+    {
+      "name": "refused_oversized_batch",
+      "map": {"width": 140, "height": 140, "levels": 1},
+      "start": [0, 0, 0],
+      "request": {
+        "targets": [
+          {"x": 139, "y": 0, "z": 0},
+          {"x": 139, "y": 1, "z": 0},
+          {"x": 139, "y": 2, "z": 0},
+          {"x": 139, "y": 3, "z": 0},
+          {"x": 139, "y": 4, "z": 0},
+          {"x": 139, "y": 5, "z": 0},
+          {"x": 139, "y": 6, "z": 0},
+          {"x": 139, "y": 7, "z": 0},
+          {"x": 139, "y": 8, "z": 0},
+          {"x": 139, "y": 9, "z": 0},
+          {"x": 139, "y": 10, "z": 0},
+          {"x": 139, "y": 11, "z": 0},
+          {"x": 139, "y": 12, "z": 0},
+          {"x": 139, "y": 13, "z": 0},
+          {"x": 139, "y": 14, "z": 0},
+          {"x": 139, "y": 15, "z": 0},
+          {"x": 139, "y": 16, "z": 0},
+          {"x": 139, "y": 17, "z": 0},
+          {"x": 139, "y": 18, "z": 0},
+          {"x": 139, "y": 19, "z": 0}
+        ]
+      },
+      "note": "Target i is reached by i steps south, then 139 steps east. The reply would pass 20000 characters.",
+      "routes": [
+        [
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 1, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 2, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 3, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 4, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 5, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 6, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 7, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 8, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 9, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 10, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 11, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 12, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 13, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 14, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 15, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 16, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 17, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 18, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ],
+        [
+          {"kind": "walk_run", "dx": 0, "dy": 1, "count": 19, "cost": 100, "day": 0},
+          {"kind": "walk_run", "dx": 1, "dy": 0, "count": 139, "cost": 100, "day": 9}
+        ]
+      ],
+      "expected_error": "refused: the path reply is 30126 characters, over the limit of 20000 characters"
+    }
+  ]
+}

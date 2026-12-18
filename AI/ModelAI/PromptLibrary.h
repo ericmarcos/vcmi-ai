@@ -23,6 +23,8 @@ public:
 	/// Loads config/ai/chat.json and its prompts from the game's file system. Missing files are
 	/// reported in `problems` and leave empty prompts (the game still runs, on the fallback).
 	static PromptLibrary load(std::vector<std::string> & problems);
+	/// Removes the map limits of settings that are out of range, adding a problem for each
+	static void checkLimits(JsonNode & settings, std::vector<std::string> & problems);
 	/// For tests: settings as in chat.json, prompts by name
 	static PromptLibrary fromData(const JsonNode & settings, const std::map<std::string, std::string> & prompts);
 
@@ -36,6 +38,10 @@ public:
 	/// A description from "tools"
 	std::string toolDescription(const std::string & name) const;
 	bool chatMessages() const;
+	/// limits.autoMaps: automatic maps in chat summaries and the adventure map in decision requests
+	bool autoMaps() const;
+	/// Writes template_version and auto_maps (0 or 1) into a transcript entry, saved memory or results
+	void stampSettings(JsonNode & entry) const;
 
 	/// Replaces {{name}} with values[name]
 	static std::string render(const std::string & text, const std::map<std::string, std::string> & values);

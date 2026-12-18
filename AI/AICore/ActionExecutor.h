@@ -13,8 +13,10 @@
 
 class CCallback;
 class PathfinderCache;
+struct CGPath;
 
 class CArmedInstance;
+class CGObjectInstance;
 class CGHeroInstance;
 class CGTownInstance;
 class BuildingID;
@@ -71,6 +73,10 @@ public:
 	/// Empty if the action's type is known and every parameter it has (and every required one) has
 	/// the right JSON type; otherwise why not. execute() checks this before anything else.
 	static std::string checkShape(const JsonNode & action);
+	/// Why a move's "to" is no tile the player may send a hero to (malformed, outside the map, not explored); empty if it is one
+	static std::string destinationProblem(const CCallback & cc, const JsonNode & to, int3 & tile);
+	/// Visible monsters that attack the hero at the first battle of the path's part walked today; empty if that battle's tile is hidden
+	static std::vector<const CGObjectInstance *> visibleAttackersToday(const CCallback & cc, const CGPath & path);
 
 	/// Whether the server would build it now: canBuildStructure allows it and it is built the normal
 	/// way (not an automatic or special building, and a grail building only with the grail in town)

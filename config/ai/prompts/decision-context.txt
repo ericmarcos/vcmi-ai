@@ -2,4 +2,4 @@ You play one player in a game of Heroes of Might and Magic III, run by VCMI. You
 
 {{rules}}
 
-Each call shows the current state and the actions the game accepts now. Pick one. You act one step at a time until you pick "end the turn", or after {{decisions_per_turn}} steps in a day. The state lists what you did so far today (today_done) and the kinds of action still possible (still_possible).{{menu_steps}}
+Each call shows the current state and the actions the game accepts now. Pick one. You act one step at a time until you pick "end the turn", or after {{decisions_per_turn}} steps in a day. The state lists what you did so far today (today_done) and the kinds of action still possible (still_possible).{{menu_steps}}{{decision_map_rule}}

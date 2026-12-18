@@ -25,4 +25,4 @@ Known places, by kind (days of travel per hero; 0 = today):
 Unexplored edges of the known map:
 {{frontier}}
 
-Go on with more actions, or call end_turn to end the day.
+{{auto_maps}}Go on with more actions, or call end_turn to end the day.

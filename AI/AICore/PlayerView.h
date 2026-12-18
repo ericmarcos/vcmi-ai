@@ -10,6 +10,7 @@
 #pragma once
 
 #include "../../lib/json/JsonNode.h"
+#include "../../lib/bonuses/BonusCustomTypes.h"
 
 class CCallback;
 class PathfinderCache;
@@ -28,9 +29,12 @@ class PlayerView
 {
 	CCallback & cc;
 	PathfinderCache & paths;
+	int minimapCells = 24; ///< minimap cells across the longer side of the map, as map format 1 defaults it
 
 public:
 	PlayerView(CCallback & cc, PathfinderCache & paths);
+
+	void setMinimapCells(int cells) { minimapCells = cells; }
 
 	/// lastResult: outcome of the previous action, added as "last_result" when not null
 	JsonNode describeState(const JsonNode & lastResult) const;
@@ -40,5 +44,7 @@ public:
 	JsonNode describeTown(const CGTownInstance * town) const;
 	/// Adds "army" (and "strength" from it) of a hero, town, garrison or monster we don't own, as far as we can see it
 	void describeOtherArmy(const CGObjectInstance * obj, JsonNode & entry, const std::vector<const CGHeroInstance *> & heroes) const;
+	/// The first of the heroes whose Visions show the object's details, as the game's windows choose it
+	static const CGHeroInstance * visionsViewer(const CGObjectInstance * obj, BonusSubtypeID subtype, const std::vector<const CGHeroInstance *> & heroes);
 };
 }

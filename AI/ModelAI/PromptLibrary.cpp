@@ -61,6 +61,7 @@ PromptLibrary PromptLibrary::load(std::vector<std::string> & problems)
 		return result;
 	}
 	result.settings = JsonNode(settingsPath);
+	checkLimits(result.settings, problems);
 	for(const auto & [name, file] : result.settings["prompts"].Struct())
 	{
 		const TextPath path = TextPath::builtin(file.String());
@@ -73,6 +74,30 @@ PromptLibrary PromptLibrary::load(std::vector<std::string> & problems)
 		result.prompts[name] = std::string(reinterpret_cast<const char *>(data.get()), size);
 	}
 	return result;
+}
+
+void PromptLibrary::checkLimits(JsonNode & settings, std::vector<std::string> & problems)
+{
+	// Map limits: name, smallest and largest value; a bad value falls back to the default of its reader
+	const std::vector<std::tuple<std::string, int64_t, int64_t>> ranges = {
+		{"minimapCells", 1, std::numeric_limits<int32_t>::max()},
+		{"mapMaxChars", 1, std::numeric_limits<int32_t>::max()},
+		{"autoMaps", 0, 1},
+		{"mapRadius", 0, std::numeric_limits<int16_t>::max()},
+		{"mapMergeMax", 1, std::numeric_limits<int16_t>::max()},
+		{"decisionMapMaxTiles", 0, std::numeric_limits<int32_t>::max()}};
+	for(const auto & [name, lowest, highest] : ranges)
+	{
+		const JsonNode & value = settings["limits"][name];
+		if(value.isNull())
+			continue;
+		if(value.getType() != JsonNode::JsonType::DATA_INTEGER || value.Integer() < lowest || value.Integer() > highest)
+		{
+			problems.push_back("config/ai/chat.json: limits." + name + " is " + value.toCompactString() + ", not an integer from "
+				+ std::to_string(lowest) + " to " + std::to_string(highest) + "; the default is used");
+			settings["limits"].Struct().erase(name);
+		}
+	}
 }
 
 PromptLibrary PromptLibrary::fromData(const JsonNode & settings, const std::map<std::string, std::string> & prompts)
@@ -109,6 +134,17 @@ std::string PromptLibrary::line(const std::string & name) const
 std::string PromptLibrary::toolDescription(const std::string & name) const
 {
 	return settings["tools"][name].String();
+}
+
+bool PromptLibrary::autoMaps() const
+{
+	return limit("autoMaps", 1) != 0;
+}
+
+void PromptLibrary::stampSettings(JsonNode & entry) const
+{
+	entry["template_version"].String() = version();
+	entry["auto_maps"].Integer() = autoMaps() ? 1 : 0;
 }
 
 bool PromptLibrary::chatMessages() const

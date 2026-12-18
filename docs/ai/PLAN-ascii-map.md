@@ -1,6 +1,6 @@
 # Shared ASCII map for model players: VCMI and heroes-bench
 
-Reviewed 2026-12-17. Implementation has not started. Written 2026-12-16 against VCMI `develop` at `461a5db41` (template `chat-v13`) and heroes-bench-core `main` at `197fbf3` (heroes-bench 0.8.3, heroes-engine 0.45.2, protocol 30).
+Reviewed 2026-12-17. Implementation started 2026-12-17; decisions taken while implementing are at the end. Written 2026-12-16 against VCMI `develop` at `461a5db41` (template `chat-v13`) and heroes-bench-core `main` at `197fbf3` (heroes-bench 0.8.3, heroes-engine 0.45.2, protocol 30).
 
 ## Goal
 
@@ -34,8 +34,8 @@ The specification goes into heroes-bench as `docs/map_format.md` with a machine-
 
 ### 1.1 Coordinates
 
-- A tile is `(x, y, z)`. `x` grows to the right, `y` downwards, from `(0, 0)` at the top left. `z` is the level: 0 the surface, 1 the underground.
-- Every shared map/path tool argument and result — and heroes-bench protocol 31 — uses integer `x`, `y` and `z`. In tool inputs, `z` may be omitted on single-level maps and defaults to 0. On two-level maps, `find_path` (every target) and explicit-bounds `get_map` require `z` and reject calls that omit it; bare `get_map {}` (no bounds, no `z`) remains valid and uses the default center's level (the player's first hero, else first town, else `z = 0`). In structured results (such as `find_path` tiles `[x, y, z]` and heroes-bench object/hero coordinates), `z` is always present so parsers do not branch on map depth. (VCMI's existing action tools `move` and `cast_adventure_spell` keep their `"x,y,z"` string parameter, and `hero` ids remain integers in VCMI and strings in heroes-bench.)
+- A tile is `(x, y, z)`. `x` grows to the right, `y` downwards, from `(0, 0)` at the top left. `z` is the level, from 0 to `levels - 1`: usually 0 the surface and 1 the underground. The format allows any number of levels, because VCMI maps can have more than two.
+- Every shared map/path tool argument and result — and heroes-bench protocol 31 — uses integer `x`, `y` and `z`. In tool inputs, `z` may be omitted on single-level maps and defaults to 0, and a `null` argument counts as omitted. On maps with more than one level, `find_path` (every target) and explicit-bounds `get_map` require `z` and reject calls that omit it; bare `get_map {}` (no bounds, no `z`) remains valid and uses the default center's level (the player's first hero, else first town, else `z = 0`). In structured results (such as `find_path` tiles `[x, y, z]` and heroes-bench object/hero coordinates), `z` is always present so parsers do not branch on map depth. (VCMI's existing action tools `move` and `cast_adventure_spell` keep their `"x,y,z"` string parameter, and `hero` ids remain integers in VCMI and strings in heroes-bench.)
 - heroes-bench change: protocol 31 moves the underground from `x > level_width` to `z = 1`. Drawing both levels side by side stays available as a rendering choice for people (CLI, web), not as a coordinate system.
 
 Why not keep heroes-bench's offset: every VCMI action, spell target and save already uses `z`, and with an offset every coordinate in a ported game, transcript or tool argument would need converting. With `z` in both, coordinates are copied as they are.
@@ -57,7 +57,7 @@ Terrain:
 | `~` | water | |
 | `-` | subterranean | |
 | `!` | lava | new; VCMI only for now |
-| `+` | other terrain | new; a mod's terrain. The legend lists the terrains of the current map by name |
+| `+` | other terrain | new; a mod's terrain. The legend lists by English name the terrains the game's loaded rules draw as `+` |
 | `^` | rock | VCMI's impassable rock terrain, mostly underground. Shares `^` with impassable obstacles |
 
 Obstacles and roads: `^` mountain or any other impassable obstacle, including the non-visitable blocking footprint tiles of multi-tile objects such as towns, mines, banks and garrisons (the legend line for `^` says "impassable: mountain, rock or the body of an object"); `#` trees of any kind (`OAK_TREES`, `PINE_TREES`, `TREES`, `WILLOW_TREES`, `YUCCA_TREES`, etc.); `=` road of any type.
@@ -121,7 +121,7 @@ The legend is sent once per game so it is cached: either static in the system pr
 
 - Column numbers above, one row per digit, after a `   |` prefix: units on every column, tens on every tenth column and on the first column of a window that starts at `x >= 10`, hundreds likewise from 100. This is heroes-bench's `_format_x_header` from 0.8.3. For minimaps (`step > 1`), tens and hundreds print on the first column with `x >= unit` and whenever `x // 10` changes from the previous column (which matches `_format_x_header` when `step == 1`).
 - Each map row starts with its `y` right-aligned in three characters and `|`: `  9|..#^^`.
-- One row per line. A window on the underground is headed `z=1`. `docs/map_format.md` fixes the exact header lines (window bounds, `z=1` placement, and separator between merged windows) so conformance fixtures match byte for byte.
+- One row per line. A window on level `z >= 1` is headed `z=<z>`. `docs/map_format.md` fixes the exact header lines (window bounds, `z=1` placement, and separator between merged windows) so conformance fixtures match byte for byte.
 - heroes-bench change: the CLI's `  9 ` prefix becomes `  9|`, so people and models see one layout.
 
 ### 1.4 Map replies and decision states as text
@@ -149,7 +149,7 @@ Both projects offer the same two map tools, with the same names and arguments.
 
 ### 2.1 Path results
 
-Validate the hero's ownership and every target's integer coordinates and level against the map dimensions before indexing the grid or pathfinder; reject a missing `z` on a two-level map (§1.1). Reject malformed or out-of-bounds requests, including a batch containing an invalid target. For an in-bounds unexplored target, return the same result as for an unreachable tile without looking up hidden objects.
+Validate the hero's ownership and every target's integer coordinates and level against the map dimensions before indexing the grid or pathfinder; reject a missing `z` on a map with more than one level (§1.1). Reject malformed or out-of-bounds requests, including unknown arguments, integers outside the signed 32-bit range and a batch containing an invalid target. Batch items hold only the result fields; envelope fields such as `ok` or `hero` are allowed at the top level only. For an in-bounds unexplored target, return the same result as for an unreachable tile without looking up hidden objects.
 
 Each result includes `x`, `y`, `z` and `reachable`. Routes use explored tiles and known portal connections.
 
@@ -160,7 +160,7 @@ Each result includes `x`, `y`, `z` and `reachable`. Routes use explored tiles an
 | Unreachable or unexplored | `false` | omitted | omitted | omitted |
 
 - Include a portal's entrance and exit in traversal order. Omit the entrance if it is the starting tile. A route from `[0,0,0]` through a gate at `[1,0,0]` to its exit at `[8,0,1]`, then one step east, yields `[[1,0,0],[8,0,1],[9,0,1]]`. Expanding a portal step adds no movement charge. In heroes-bench, recover the entrance from the paired portal or the directed edge. Keep the internal portal marker separate from `z`.
-- Include each boarding or landing tile once. Count each step's movement cost once under the engine's rules, including any boarding or landing penalty. A new day's allowance and conversions between land and sailing movement pools do not count as points spent. If the engine ends its route at a transition, a destination beyond it requires a new query after the transition.
+- Include each boarding or landing tile once. Count each step's movement cost once under the engine's rules, including any boarding or landing penalty. A new day's allowance and conversions between land and sailing movement pools do not count as points spent. If the engine's rules end a move at a boarding or landing tile (heroes-bench today), its routes stop there: a destination beyond it is reported `reachable: false` until the hero has made the transition, and the engine's `find_path` description says so. VCMI routes through both.
 - In VCMI, handle the current tile before calling `CPathsInfo::getPath`, which returns false for a node without a predecessor. Reverse `CGPath::nodes` and drop the start. Use the arrival node's `turns` for `days`. Path nodes store no per-step cost: treat `node.isTeleportAction()` steps as 0 cost without calling `getMovementCost`; otherwise take each step's cost from `CPathfinderHelper::getMovementCost`, or from the previous node's `moveRemains` minus this node's within one day and layer. Fractional `cost` measures turns. Simply subtracting `moveRemains` across a day or layer change gives the wrong total.
 
 ### 2.2 VCMI query execution
@@ -190,13 +190,14 @@ When automatic maps are enabled, include the following in each VCMI chat summary
   - Use the first visible symbol present in the order `H > E > T > t`. Leave a block blank if every tile is unexplored. Otherwise use the most common underlying terrain among explored tiles, rock included, breaking ties by the terrain table's fixed order in 1.2.
   - Compute the minimap from the explored terrain and visible overlays before rendering rows. Roads, obstacles and objects hide terrain in the final ASCII grid. Both engines must keep the underlying terrain available until aggregation is complete.
   - Axes carry tile-scale coordinate labels (each block's starting `x` in the column header using the §1.3 `step > 1` rule, and starting `y` in the `  y|` row prefix) so models can translate minimap features directly into `get_map` bounds.
-  - With an underground, a second minimap headed `z=1`.
+  - One minimap per level in `z` order; those for `z >= 1` are headed `z=<z>`.
+  - Terrain is counted per symbol, so all `+` terrains count together.
 
 heroes-bench change: the windows and minimap are a turn-message option, off by default until measured, so existing results stay comparable; turning it on bumps the bench version.
 
 Decision models (VCMI's decision state, heroes-bench's `decision_menu` agent): the whole explored map, every level, when the map has at most 10,368 tiles (72×72 with an underground); larger maps get the chat models' windows and minimap. Sent as raw multiline text alongside the compact JSON state (1.4).
 
-Size estimates, to be replaced by measurements (character and token counts from the request logs on s2p_seed1 and on a 72×72 map with an underground) before the Part 5 batches:
+Size estimates made before implementation; the measured sizes are in the table after decision 37 under "Decisions during implementation". VCMI's "compact" JSON state is not one line: `JsonNode::toCompactString` keeps line breaks inside objects of more than one key.
 
 - A 21×21 window with labels is about 600 characters and a minimap about 750, twice that with an underground. Three windows and a minimap are about 2,500 characters.
 - A whole 72×72 level is about 5,700 characters, so the largest map in scope (72×72 with an underground, 10,368 tiles) is about 11,500.
@@ -251,6 +252,8 @@ Run gpt-6.3-astra against Nullkiller2 in VCMI with the same seeds, opponents and
 
 Compare tools only with full to isolate the effect of automatic maps. The baseline comparison also includes the change in query budget. For Jev, compare the same decision setup with and without the adventure map. In heroes-bench, toggle the turn-message option for chat and the decision map for Jev independently, keeping the tool and query settings fixed.
 
+The commands for these batches are in [`ascii-map-batches.md`](ascii-map-batches.md).
+
 Compare days acted, tiles explored, towns and mines taken, buildings, hero levels, calls per query type and cost per game. Existing heroes-bench logs recorded 1,453 `find_path` calls and 288 `get_map` calls across three models.
 
 ## Later
@@ -264,3 +267,74 @@ Moving whole games between the projects needs more than the map: a converter fro
 3. **VCMI objects vs `?`:** anchored on `docs/engine_gaps_for_homm3_transfer.md` Gap 13 — mapped Refugee Camp → `c`, Pandora's Box → `C`, Border Guard & Anti-Magic Garrison → `I` (not `|`, which separates the row number from the row), Mystical Garden → `W`, Pyramid → `B`; reserved `x` for map markets (Trading Post; Black Market sells artifacts instead of trading resources, so it stays `?`); kept out-of-scope or rarer sites (Seer Hut, Keymaster's Tent, University, School of War, Star Axis, Garden of Revelation, Obelisk, Cartographer) as `?` to keep the symbol table compact.
 4. **VCMI protocol v2** keeps sparse `reach` entries and the `turns` alias for existing clients. Section 2.4 defines the additive fields.
 5. **Automatic maps** remain off by default in heroes-bench until the same-seed comparisons in Part 5. VCMI measures tools alone and tools with automatic maps at the same query cap.
+
+## Decisions during implementation
+
+Phase 1 (format, 2026-12-17). The exact strings are in heroes-bench `docs/map_format.md`, which is normative; these are the choices the plan left open or had wrong.
+
+1. **Any number of levels.** VCMI keeps map layers in a vector, so the format uses `z=<z>` headers for every `z >= 1`, "more than one level" in errors and one minimap per level. Reason: the plan's "two levels" could not describe every VCMI map.
+2. **Headers.** A window is headed `[z=<z> ]x=X0..X1 y=Y0..Y1 of WxH`, a minimap `minimap [z=<z> ]step=S of WxH`. Blocks are separated by one empty line, text has no trailing newline and no line is right-trimmed. A fully unexplored window or level is its header plus `: all unexplored`, with no rows. Reason: the map size tells the model the bounds for later requests, and blank grids cost tokens.
+3. **Column header at x = 0.** The tens row prints `0` above `x = 0` at both scales, as `_format_x_header` does today. Reason: §1.3's minimap wording ("first column with x >= unit") contradicted its own claim to match `_format_x_header` at step 1.
+4. **Clamping.** Automatic windows are intersected with the map; the default 41x41 `get_map` window is shifted to fit, as today. Reason: the plan used "clamped" for both.
+5. **Arguments.** `null` means absent, because strict tool schemas send unused optional parameters as `null`. Unknown arguments are rejected (`unexpected argument <name>`), as heroes-bench does today. Integers outside the signed 32-bit range are rejected without echoing the value, so C++ and Python print the same error. Booleans and numbers with a fraction are not integers.
+6. **Refusals** state the reply size and the 20000 limit, measured on the block text without the legend (maps) or on the compact JSON result (paths).
+7. **Path results** hold exactly `x, y, z, reachable, movement, days, tiles`, in batch items too. A tile equal to the last listed tile is never appended again, which covers a portal entrance on the start tile and a boarding tile reported twice. A portal step's charge is counted once, on the step.
+8. **Boarding and landing.** heroes-bench ends a move there and keeps doing so; targets beyond are `reachable: false` until the transition is made. Reason: continuing the search through transitions would change engine behaviour and benchmark results, which the plan does not ask for.
+9. **Legend.** One line per symbol, fixed for a whole game and filtered only by the game's rules and public options. `+` lists the English names of the terrains the loaded rules draw as `+`. `#` says trees are impassable. `?` is "other visitable object" with no promise of an object list, because VCMI's summary does not list every object.
+10. **Minimap.** Cells are read from drawn hero and town marks, so a town under a visible hero does not count. Terrain is counted per symbol. An engine without rock underground shows `-` where VCMI shows `^`.
+11. **Footprints.** Only blocking non-visitable tiles draw `^`; VCMI objects also have passable non-visitable tiles.
+12. **Two objects on a tile.** A boat wins; otherwise the object earlier in the symbol table.
+13. **Licence.** MIT. Each JSON file carries the full permission notice in `license_text`, so VCMI's copy of `map_symbols.json` is compliant alone.
+14. **Fixtures** live in heroes-bench `docs/map_fixtures/*.json` and are copied to VCMI `test/ai/mapFixtures/` unchanged. Worlds are layers of character rows plus object lists; path cases supply the route the pathfinder is assumed to have found, so they test conversion and validation, not route selection.
+
+Phase 2 (2026-12-17).
+
+15. **Legend placement.** Both projects put the legend in the static system prompt (heroes-bench `system.md`, VCMI `chat-system.txt` through `{{map_legend}}`), not in map replies. Reason: it is cached and survives context compaction. heroes-bench `system.md` grew from about 8,000 to 9,953 characters.
+16. **No note line above a map reply.** The window header carries the bounds and the map size, so the old "Showing window ..." note is dropped.
+17. **heroes-bench renderer.** `heroes.mapformat` in heroes-engine is the one implementation; the live `get_map`, the CLI, protocol rows and arena drawings all go through one terrain-keeping grid. The in-code symbol table is tested equal to `docs/map_symbols.json`.
+18. **heroes-bench `get_map` accounting.** Arguments are validated once, before the engine query, so a rejected call costs no query. `get_map` `format_errors` are not comparable with 0.8.3 (null is absent, 32-bit range, no `format error:` prefix); the README says so. The schema's `minimum: 0` is dropped because negative bounds are clamped.
+19. **No protocol bump in Phase 2.** heroes-bench `map` rows now draw `t` and carry the format legend, with `PROTOCOL_VERSION` 30, following the precedent of c7f8796. heroes-engine 0.45.3, heroes-bench 0.8.4.
+20. **VCMI query budget.** A queued `get_map` or `find_path` takes its budget when queued and gets it back if it never runs. `lookup` is still answered at once.
+21. **VCMI JSON integers.** `JsonParser` saturated nothing before and overflow was undefined behaviour; integers beyond int64 now saturate at the int64 limits of their sign, so out-of-range tool arguments are detected. Tool arguments from models go through this parser.
+22. **`+` names** in VCMI are the terrain identifiers (for example `highlands`), not translated names. Reason: the system prompt must not depend on the game language, and VCMI does not keep base-language text once a translation loads; identifiers are English.
+23. **`find_path` for a garrisoned hero** returns the route from the town tile, with no extra error. Reason: the route is correct once the hero leaves the garrison, and the format has no such error.
+
+Phase 3 (2026-12-18).
+
+24. **No VCMI work in Phase 3.** VCMI already computed the minimap in the engine snapshot and ran the path fixtures in Phase 2.
+25. **heroes-bench keeps its internal layout.** The engine still stores the underground at `x > level_width` with a rock column, and converts at every external boundary (protocol, tools, agents, exports, web, saves) through `WorldMap.to_public`/`to_internal`. Reason: internal coordinates feed RNG keys (battle dice, guard split, field seed); converting them would change games. Same-seed games are identical before and after.
+26. **heroes-bench versions.** Protocol 31, save format 18 (formats 14–17 load through `savelayout.upgrade_layout`), heroes-engine 0.46.0, heroes-bench 0.9.0. Each `find_path` target still costs one query; a batch that hits the cap returns the cap error with no partial paths.
+27. **Suite baselines.** Protocol 31 changes every task revision, so the committed filter reports and pre-flight reports were regenerated offline with scripted bots (approved by the owner). FogHonestBot days in them differ from the 0.45.1 reports because of engine changes made before this work, not Phase 3. The suite TOMLs and `dev_single_v2.candidate_manifest.json` are unchanged: the manifest records how the frozen suite was selected, and regenerating it would select different probes. Its test now requires the installed protocol to be no older than the recorded one, instead of equal.
+28. **Web and arena** keep side-by-side board coordinates for display and stored intents, converting at the server and export boundary; arena `world_hash` digests the internal layout, so locked hashes still hold.
+29. **Explored counts unchanged.** heroes-bench still explores its internal rock column, so `explored_tiles` and related metrics match 0.8.x; save format 18 stores those tiles as `rock_explored`, and public outputs leave the column blank.
+30. **Path queries cost one query per target in every interface**, charged in `PlayerView.query`, so Harbor raw `path` batches pay the same as the bench tool. A batch that would pass the cap is refused whole and charged nothing.
+31. **Small heroes-bench behaviour changes kept.** FogHonestBot's fog frontier scan now runs per level, so its frontier order can differ on two-level maps (outcomes were identical in every sampled game; the approved baselines use this version). A route containing a step that costs more than a whole day is now unreachable instead of reachable with `days: null`, because §2.1 requires `days` on reachable results. Casting at a target on the other level reports the level before the distance.
+32. **Calibration test exposed by regenerated pre-flight.** `test_ladder_tasks.py::test_l1_deadlines_and_replay_evidence_match_calibration` fails: FogHonestBot wins `lad_geo_l1` on day 31 on clean `main` as well, so the frozen suite's 40-day deadline no longer matches its 1.3x rule. It is engine drift from before this work; the frozen experiment suite is left unchanged.
+
+Phase 4 (2026-12-18).
+
+33. **One `autoMaps` switch for chat and decisions.** `limits.autoMaps` 0 removes the automatic maps from chat summaries and the adventure map from adventure decision requests, so the Jev comparison of Part 5 needs no second setting. Battle decisions never get a map.
+34. **Prompt text is data.** The rule lines for the automatic maps (`auto-maps.txt`, in the chat system prompt) and for the decision map with its legend (`decision-map.txt`, in the decision context) are separate prompt files, inserted only when `autoMaps` is 1, so both prompts are correct for both values. The summary section is `{{auto_maps}}` in `chat-turn.txt` and `chat-continue.txt`, with its heading line, and empty when off.
+35. **No version bump beyond `chat-v14`.** Decision requests use the same `version` as chat prompts; `chat-v14` is not shipped yet, so it covers the decision map and the prompt texts added here.
+36. **Decision transport.** OpenAI's Decisions API (and LiteLLM's route, which Jev uses here) gets the map as a third `input_text` part after the state; the direct OpenRouter client, whose alpha API takes one JSON state, gets it as the string `state.map` next to `state.situation`. There the map is a JSON string with escaped line breaks, so the model sees them as line breaks only if the API decodes strings before showing them to it. Decision transcript entries record `map_chars`, not the map.
+37. **Limits validation.** `minimapCells`, `mapMaxChars`, `autoMaps` (0..1), `mapRadius` (0..32767), `mapMergeMax` (1..32767) and `decisionMapMaxTiles` (0..2147483647) must be integers in range; another value is logged with the file and field and the default is used.
+38. **`: all unexplored` line in `chat-system.txt`.** The window rule now says that a window with no explored tile is only its first line followed by `: all unexplored`. It is not part of the `autoMaps` rule, so the tools-only and full `chat-v14` conditions share it.
+39. **Summary heading is prompt data.** The heading before the automatic maps is `lines.autoMaps` in `chat.json`, with `{maps}` for the map text.
+40. **Every transcript entry is stamped.** `ModelAI::writeTranscript` writes `template_version` and `auto_maps` on every entry kind (`start`, `load`, `models_stopped`, `turn`, `plan`, `call`, `decision`, `credits_wait`, `credits_back`); saved memory and `results.json` carry both too.
+
+Measured sizes (mock router `--request-log`, 10-day mock games, `chat-v14`, `autoMaps` 1; tokens with tiktoken `o200k_base`; median / max):
+
+| | s2p_seed1 (36x36, one level) | Dwarven Tunnels (72x72, two levels) |
+| --- | --- | --- |
+| 21x21 window with labels | none: windows are clamped or merged on this map | 623 chars, 199 tokens |
+| Minimap per level | 483 chars, 123 to 130 tokens | 777 chars, 154 to 159 tokens; level 1 never explored: 43 chars |
+| Automatic map text per summary | 951 / 1,030 chars; 309 / 422 tokens | 1,549 / 1,773 chars; 387 / 459 tokens |
+| Summary without the maps (median / max) | 2,304 / 3,603 chars; 802 / 1,293 tokens | 2,541 / 2,901 chars; 925 / 1,049 tokens |
+| Summary with the maps (median / max) | 3,370 / 4,697 chars; 1,135 / 1,723 tokens | 4,148 / 4,549 chars; 1,343 / 1,502 tokens |
+| Decision state (compact JSON, with line breaks inside objects) | 1,295 / 1,985 chars; 567 / 785 tokens | 806 / 1,138 chars; 369 / 494 tokens |
+| Decision map (whole map) | 1,582 chars; 272 / 277 tokens | 5,768 chars (level 1 unexplored); 527 tokens |
+
+A whole 72x72 two-level map has a fixed size once both levels hold an explored tile: 11,450 chars. Fully explored rows measured 2.9 chars per token, which puts it at about 4,300 tokens; few fully explored rows were seen, so that figure is rough.
+41. **heroes-bench map options.** `[harness] auto_maps` (turn messages) and `[harness] decision_map` (decision_menu states) are separate options, both off by default, so the Jev map can be compared on its own. Both feed `harness_revision`, are recorded as `harness_maps` in run.json, game.json and reports, and fetch the map through `harness_query`, so they cost no model query. With both off, prompts and states are byte-identical to 0.9.0. heroes-bench is 0.9.1. Turning an option on changes `harness_revision` instead of needing its own version bump.
+42. **Legend with the decision map.** Decision models have no system prompt, so the legend follows the map in each heroes-bench decision state, as it is in VCMI's decision context. Decision call logs keep the JSON state and `map_chars`, not the map.
+43. **heroes-bench measured sizes** (FogHonestBot capture-towns games, tiktoken `o200k_base`, median / max): automatic map text added to a turn message 2,069 / 3,038 chars and 790 / 1,317 tokens on 36x36, 2,828 / 3,670 chars and 976 / 1,570 tokens on 72x72 with an underground, about 10–12% of a turn message. The whole decision map is 3,053 chars (954 / 1,303 tokens) on 36x36 and 7,239 chars (1,263 / 1,814 tokens) on 72x72x2, legend included; it roughly triples a Jev decision input. The prepared batches are in heroes-bench `docs/ascii_map_batches.md`.

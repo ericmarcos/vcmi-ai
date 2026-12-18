@@ -1,0 +1,185 @@
+{
+  "format": "map format 1",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 heroes-bench contributors",
+  "license_text": "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+  "description": "A world with one level: z may be omitted and only z=0 is valid.",
+  "world": {
+    "width": 8,
+    "height": 5,
+    "levels": [
+      {
+        "terrain": [
+          "........",
+          "...::...",
+          "...::...",
+          "%%......",
+          "%%~~~..."
+        ],
+        "explored": [
+          "11111110",
+          "11111110",
+          "11111100",
+          "11111100",
+          "00000000"
+        ]
+      }
+    ],
+    "objects": [
+      {"name": "own_town", "x": 2, "y": 2, "z": 0},
+      {"name": "mine", "x": 5, "y": 0, "z": 0}
+    ],
+    "heroes": [
+      {"owner": "other", "x": 6, "y": 1, "z": 0}
+    ]
+  },
+  "cases": [
+    {
+      "name": "default_whole_level",
+      "kind": "get_map",
+      "args": {},
+      "expected_lines": [
+        "x=0..7 y=0..4 of 8x5",
+        "   |01234567",
+        "  0|.....M. ",
+        "  1|...::.E ",
+        "  2|..T::.  ",
+        "  3|%%....  ",
+        "  4|        "
+      ]
+    },
+    {
+      "name": "bounds_without_z",
+      "kind": "get_map",
+      "args": {"x0": 1, "y0": 1, "x1": 4, "y1": 3},
+      "note": "On a map with one level z may be omitted: it is 0.",
+      "expected_lines": [
+        "x=1..4 y=1..3 of 8x5",
+        "   |1234",
+        "  1|..::",
+        "  2|.T::",
+        "  3|%..."
+      ]
+    },
+    {
+      "name": "bounds_with_z_0",
+      "kind": "get_map",
+      "args": {"x0": 5, "z": 0},
+      "expected_lines": [
+        "x=5..7 y=0..4 of 8x5",
+        "   |567",
+        "  0|M. ",
+        "  1|.E ",
+        "  2|.  ",
+        "  3|.  ",
+        "  4|   "
+      ]
+    },
+    {
+      "name": "error_z_1",
+      "kind": "get_map",
+      "args": {"z": 1},
+      "expected_error": "z=1 is outside the map (0..0)"
+    },
+    {
+      "name": "minimap",
+      "kind": "minimap",
+      "expected_lines": [
+        "minimap step=1 of 8x5",
+        "   |01234567",
+        "  0|....... ",
+        "  1|...::.E ",
+        "  2|..T::.  ",
+        "  3|%%....  ",
+        "  4|        "
+      ]
+    },
+    {
+      "name": "legend",
+      "kind": "legend",
+      "note": "The game's rules have no terrain drawn as +.",
+      "expected_lines": [
+        "(space) unexplored",
+        ". grass",
+        ": dirt",
+        "; rough",
+        ", sand",
+        "' snow",
+        "% swamp",
+        "~ water",
+        "- subterranean",
+        "! lava",
+        "+ other terrain",
+        "^ impassable: mountain, rock or the body of an object",
+        "# trees: impassable",
+        "= road",
+        "T your town",
+        "t town that is not yours: neutral or another player's",
+        "M mine",
+        "$ resource pile",
+        "& treasure chest",
+        "C cache",
+        "F campfire",
+        "L learning stone",
+        "S shrine: teaches a secondary skill",
+        "W windmill",
+        "U water wheel",
+        "A arena",
+        "K war camp",
+        "D watchtower",
+        "Y training tree",
+        "P temple",
+        "R luck grove",
+        "Q rally flag",
+        "* artifact",
+        "B bank: guarded once-only site whose reward includes no troops",
+        "k troop bank: guarded once-only site whose reward includes troops",
+        "O two-way portal",
+        "> one-way portal entrance",
+        "< one-way portal exit",
+        "@ sea vortex",
+        "Z subterranean gate",
+        "G guard: wandering monster",
+        "V shipyard",
+        "J flotsam",
+        "X sea chest",
+        "m mana spring",
+        "s stables",
+        "l lookout",
+        "a spell altar: teaches one spell",
+        "e creature dwelling",
+        "c rotating camp",
+        "u upgrade post",
+        "p prison",
+        "b boat",
+        "x map market: trades resources",
+        "I passage that a key, a quest or a battle opens",
+        "? other visitable object",
+        "H your hero",
+        "E another player's hero"
+      ]
+    },
+    {
+      "name": "auto_maps",
+      "kind": "auto_maps",
+      "note": "No own hero: one window around the own town (2,2,0), clamped to the map, then the minimap.",
+      "expected_lines": [
+        "x=0..7 y=0..4 of 8x5",
+        "   |01234567",
+        "  0|.....M. ",
+        "  1|...::.E ",
+        "  2|..T::.  ",
+        "  3|%%....  ",
+        "  4|        ",
+        "",
+        "minimap step=1 of 8x5",
+        "   |01234567",
+        "  0|....... ",
+        "  1|...::.E ",
+        "  2|..T::.  ",
+        "  3|%%....  ",
+        "  4|        "
+      ]
+    }
+  ]
+}
