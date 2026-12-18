@@ -115,6 +115,8 @@ public:
 
 	/// Override terrain for one tile. Tiles not specified here remain grass.
 	TinyH3MBuilder & terrain(const int3 & pos, TerrainId type);
+	/// Dirt road on a tile
+	TinyH3MBuilder & road(const int3 & pos);
 
 	/// Plain-text Lua script for the built map. Not part of the H3M bytes (H3M cannot embed Lua) -
 	/// retrieve via script() and hand it to the loader/service to set as CMap::scriptSource.
@@ -202,6 +204,13 @@ public:
 
 	/// Resource pile. amount=0 means "use default".
 	TinyH3MBuilder & resource(const int3 & pos, GameResID resource, uint32_t amount = 0);
+
+	/// Mine of one resource (subID 0..6) with an owner.
+	TinyH3MBuilder & mine(const int3 & pos, MapObjectSubID resource, PlayerColor owner);
+
+	/// Object whose map entry has no body in the ROE/SOD formats: obstacles such as trees, boats,
+	/// subterranean gates, two-way monoliths, creature banks.
+	TinyH3MBuilder & plainObject(const int3 & pos, MapObjectID id, MapObjectSubID subid = MapObjectSubID(0));
 
 	/// Abandoned mine producing gold; custom guards need HOTA v5+, NONE keeps the default guards.
 	TinyH3MBuilder & abandonedMine(const int3 & pos, CreatureID guard = CreatureID::NONE, int32_t minAmount = 0, int32_t maxAmount = 0);
@@ -334,6 +343,8 @@ private:
 		uint8_t        townAlignment = 0xff;
 		std::vector<uint8_t> townSpecialBuildings;
 
+		bool           plain = false; ///< plainObject(): no body is written
+
 		// MINE subID 7 (abandoned mine)
 		CreatureID     mineGuard = CreatureID::NONE;
 		int32_t        mineGuardMin = 0;
@@ -427,6 +438,7 @@ private:
 	};
 	std::array<std::optional<MainTown>, 8> playerMainTowns{};
 	std::map<int3, TerrainId> terrainOverrides;
+	std::set<int3> roads;
 	std::vector<std::pair<MapObjectID, MapObjectSubID>> templates;
 	std::vector<ObjectSpec>                              objects;
 	uint32_t                                             nextWireIdentifier = 1;

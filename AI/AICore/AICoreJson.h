@@ -24,7 +24,7 @@ namespace AICore
 constexpr int PROTOCOL_VERSION = 2;
 
 JsonNode tileToJson(const int3 & tile);
-/// Reads [x, y, z]; returns false if the node is not a 3-element array
+/// Reads [x, y, z]; returns false unless the node holds three whole numbers in the 32-bit range
 bool tileFromJson(const JsonNode & node, int3 & tile);
 JsonNode resourcesToJson(const ResourceSet & resources);
 JsonNode armyToJson(const CCreatureSet & army);

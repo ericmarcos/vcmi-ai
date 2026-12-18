@@ -1,0 +1,626 @@
+/*
+ * ModelAiGameTests.cpp, part of VCMI engine
+ *
+ * Authors: listed in file AUTHORS in main folder
+ *
+ * License: GNU General Public License v2.0 or later
+ * Full text of license available in license.txt file, in main folder
+ *
+ */
+#include "StdInc.h"
+
+#include "../mock/GameHandlerTestServer.h"
+#include "../mock/TinyMapGameTest.h"
+
+#include "../../AI/AICore/ActionExecutor.h"
+#include "../../AI/AICore/MapGrid.h"
+#include "../../AI/AICore/OptionEnumerator.h"
+#include "../../AI/AICore/PlayerView.h"
+#include "../../AI/AICore/ServerStatus.h"
+#include "../../AI/ModelAI/ChatObservation.h"
+#include "../../AI/ModelAI/PromptLibrary.h"
+#include "../../lib/CPlayerState.h"
+#include "../../lib/GameLibrary.h"
+#include "../../lib/bonuses/Bonus.h"
+#include "../../lib/bonuses/BonusCustomTypes.h"
+#include "../../lib/callback/CCallback.h"
+#include "../../lib/mapObjects/CGHeroInstance.h"
+#include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/networkPacks/PacksForClient.h"
+#include "../../lib/pathfinder/CGPathNode.h"
+#include "../../lib/pathfinder/PathfinderCache.h"
+#include "../../lib/pathfinder/PathfinderOptions.h"
+#include "../../server/CGameHandler.h"
+
+// The shared map and the move checks of model opponents and ExternalAI, on a live game state
+using namespace AICore;
+
+namespace
+{
+const PlayerColor red(0);
+const PlayerColor blue(1);
+
+JsonNode tileJson(const int3 & tile)
+{
+	JsonNode result;
+	for(int value : {tile.x, tile.y, tile.z})
+		result.Vector().emplace_back(JsonNode(static_cast<int64_t>(value)));
+	return result;
+}
+
+char drawnAt(const MapGrid & grid, const int3 & tile)
+{
+	return grid.drawnRows().at(tile.z).at(tile.y).at(tile.x);
+}
+
+char minimapAt(const MapGrid & grid, const int3 & tile)
+{
+	const int step = minimapStep(grid.width, grid.height, 24);
+	return grid.minimapCells(step, MapSymbols::shipped()).at(tile.z).at(tile.y / step).at(tile.x / step);
+}
+}
+
+class ModelAiGameTest : public TinyMapGameTest
+{
+protected:
+	const Services * gameServices() override { return LIBRARY; }
+
+	void hideTile(PlayerColor player, const int3 & tile)
+	{
+		gameState()->getPlayerTeam(player)->fogOfWarMap[tile] = 0;
+	}
+
+	CGHeroInstance * heroAt(const int3 & visitable) const
+	{
+		for(auto * hero : findAll<CGHeroInstance>())
+			if(hero->visitablePos() == visitable)
+				return hero;
+		return nullptr;
+	}
+
+	void garrison(CGTownInstance * town, CGHeroInstance * hero)
+	{
+		SetHeroesInTown pack;
+		pack.tid = town->id;
+		pack.garrison = hero->id;
+		apply(pack);
+	}
+
+	/// Walks a route with the server's moves, a new day giving the hero its full movement; returns what each step cost
+	std::vector<int> walk(CGHeroInstance * hero, const std::vector<RouteStep> & steps)
+	{
+		GameHandlerTestServer server(gameState(), red);
+		CGameHandler gameHandler(server, gameState());
+		std::vector<int> charges;
+		int day = 0;
+		for(size_t i = 0; i < steps.size(); ++i)
+		{
+			const RouteStep & step = steps[i];
+			if(step.day != day)
+			{
+				day = step.day;
+				hero->setMovementPoints(hero->movementPointsLimit());
+			}
+			const int before = hero->movementPointsRemaining();
+			// Stepping onto a teleport the route uses next passes over it, without the visit that asks for an exit
+			const bool intoTeleport = i + 1 < steps.size() && steps[i + 1].teleport && steps[i + 1].entrance == step.tile;
+			const auto layer = gameState()->getMap().getTile(step.tile).isWater() ? EPathfindingLayer::SAIL : EPathfindingLayer::LAND;
+			// The server teleports a hero itself, as the neutral asker
+			EXPECT_TRUE(gameHandler.moveHero(hero->id, hero->convertFromVisitablePos(step.tile), step.teleport ? EMovementMode::MONOLITH : EMovementMode::STANDARD,
+				intoTeleport, step.teleport ? PlayerColor::NEUTRAL : red, layer)) << "step to " << step.tile.toString();
+			EXPECT_EQ(hero->visitablePos(), step.tile);
+			charges.push_back(before - hero->movementPointsRemaining());
+		}
+		return charges;
+	}
+
+	/// Checks the route find_path reports to a tile against the tiles it should pass and the moves the server makes along it
+	void checkRoute(CGHeroInstance * hero, const int3 & target, const std::vector<int3> & tiles, int days)
+	{
+		auto cc = makeCallback(red);
+		PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+		const Route route = HeroRoutes(*cc, hero, *cache.getPathsInfo(hero)).to(target);
+		ASSERT_TRUE(route.has_value());
+		JsonParsingSettings settings;
+		const std::string text = pathResultJson(hero->visitablePos(), target, route);
+		const JsonNode result(text.data(), text.size(), settings, "find_path");
+		JsonNode expectedTiles;
+		for(const auto & tile : tiles)
+			expectedTiles.Vector().push_back(tileJson(tile));
+		EXPECT_EQ(result["tiles"].toCompactString(), expectedTiles.toCompactString());
+		EXPECT_EQ(result["days"].Integer(), days);
+
+		const std::vector<int> charges = walk(hero, *route);
+		ASSERT_EQ(charges.size(), route->size());
+		for(size_t i = 0; i < charges.size(); ++i)
+			EXPECT_EQ(route->at(i).charge, charges[i]) << "step " << i << " to " << route->at(i).tile.toString();
+		EXPECT_EQ(result["movement"].Integer(), std::accumulate(charges.begin(), charges.end(), 0));
+		EXPECT_EQ(hero->visitablePos(), target);
+	}
+
+	/// The path the player's pathfinder finds to a tile; fails the test if there is none
+	CGPath pathTo(CCallback & cc, const CGHeroInstance * hero, const int3 & tile)
+	{
+		PathfinderCache cache(&cc, PathfinderOptions(cc));
+		CGPath path;
+		EXPECT_TRUE(cache.getPathsInfo(hero)->getPath(path, tile)) << "no path to " << tile.toString();
+		return path;
+	}
+};
+
+TEST_F(ModelAiGameTest, movesToBadTilesAreRejectedBeforeTheHeroWalks)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	const int3 start = hero->visitablePos();
+	const int movement = hero->movementPointsRemaining();
+	const int3 hidden(20, 20, 0);
+	hideTile(red, hidden);
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	ServerStatus status;
+	ActionExecutor executor(*cc, cache, status);
+
+	auto moveTo = [&](const JsonNode & to)
+	{
+		JsonNode action;
+		action["type"].String() = "move";
+		action["hero"].Integer() = hero->id.getNum();
+		action["to"] = to;
+		bool endTurn = false;
+		return executor.execute(action, endTurn);
+	};
+	auto expectError = [&](const JsonNode & to, const std::string & expected)
+	{
+		const JsonNode result = moveTo(to);
+		EXPECT_FALSE(result["ok"].Bool()) << to.toCompactString();
+		EXPECT_NE(result["error"].String().find(expected), std::string::npos) << to.toCompactString() << ": " << result["error"].String();
+	};
+
+	expectError(tileJson(int3(36, 10, 0)), "outside the map");
+	expectError(tileJson(int3(10, -1, 0)), "outside the map");
+	expectError(tileJson(int3(10, 10, 1)), "outside the map");
+	expectError(tileJson(hidden), "not explored");
+
+	JsonNode fractional = tileJson(int3(12, 10, 0));
+	fractional.Vector()[0] = JsonNode(12.5);
+	expectError(fractional, "[x, y, z]");
+	JsonNode huge = tileJson(int3(12, 10, 0));
+	huge.Vector()[1] = JsonNode(static_cast<int64_t>(1) << 40);
+	expectError(huge, "[x, y, z]");
+
+	EXPECT_EQ(hero->visitablePos(), start);
+	EXPECT_EQ(hero->movementPointsRemaining(), movement);
+
+	// Any explored tile is a destination, listed or not
+	int3 tile;
+	EXPECT_EQ(ActionExecutor::destinationProblem(*cc, tileJson(int3(25, 3, 0)), tile), "");
+	EXPECT_EQ(tile, int3(25, 3, 0));
+}
+
+TEST_F(ModelAiGameTest, onlyVisibleMonstersThatStartTodaysBattleAttack)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.monster(int3(14, 11, 0), CreatureID(12), 20) // guards (13..15, 10..12)
+		.monster(int3(14, 20, 0), CreatureID(12), 20);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	ASSERT_EQ(hero->visitablePos(), int3(10, 10, 0));
+	auto cc = makeCallback(red);
+
+	// The destination lies next to the monster: the move ends in a battle with it
+	const auto attackers = ActionExecutor::visibleAttackersToday(*cc, pathTo(*cc, hero, int3(13, 10, 0)));
+	ASSERT_EQ(attackers.size(), 1);
+	EXPECT_EQ(attackers.front()->visitablePos(), int3(14, 11, 0));
+
+	// A route that passes the guarded tiles by starts no battle
+	EXPECT_TRUE(ActionExecutor::visibleAttackersToday(*cc, pathTo(*cc, hero, int3(18, 8, 0))).empty());
+
+	// A monster the player can't see is not reported
+	hideTile(red, int3(14, 11, 0));
+	EXPECT_TRUE(ActionExecutor::visibleAttackersToday(*cc, pathTo(*cc, hero, int3(13, 10, 0))).empty());
+}
+
+TEST_F(ModelAiGameTest, movesPastStrongerVisibleMonstersNeedAcceptBattle)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.monster(int3(14, 11, 0), CreatureID(12), 20) // guards (13..15, 10..12)
+		.monster(int3(11, 14, 0), CreatureID(12), 20); // guards (10..12, 13..15)
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	const auto * strong = findObjectAt(int3(14, 11, 0));
+	const auto * weak = findObjectAt(int3(11, 14, 0));
+	ASSERT_TRUE(strong && weak);
+	auto cc = makeCallback(red);
+
+	// The state as the plan sees it: strengths are set here, the ids and tiles are the game's
+	JsonNode state;
+	state["player"].String() = "red";
+	JsonNode heroEntry;
+	heroEntry["id"].Integer() = hero->id.getNum();
+	heroEntry["strength"].Integer() = 1000;
+	state["heroes"].Vector().push_back(heroEntry);
+	for(const auto & [monster, strength] : {std::pair(strong, 5000), std::pair(weak, 500)})
+	{
+		JsonNode entry;
+		entry["id"].Integer() = monster->id.getNum();
+		entry["pos"] = tileJson(monster->visitablePos());
+		entry["owner"].String() = "neutral";
+		entry["strength"].Integer() = strength;
+		state["objects"].Vector().push_back(entry);
+	}
+
+	auto skipReason = [&](const int3 & to, bool acceptBattle)
+	{
+		PlanStep step;
+		step.tool = "move";
+		step.action["hero"].Integer() = hero->id.getNum();
+		step.action["to"] = tileJson(to);
+		step.acceptBattle = acceptBattle;
+		std::set<int64_t> attackers;
+		for(const auto * monster : ActionExecutor::visibleAttackersToday(*cc, pathTo(*cc, hero, to)))
+			attackers.insert(monster->id.getNum());
+		return battleSkipReason(state, step, attackers, 1.0);
+	};
+
+	EXPECT_EQ(skipReason(int3(13, 10, 0), false), "the monster at 14,11,0 attacks the hero on the way, strength 5000 against the hero's 1000");
+	EXPECT_EQ(skipReason(int3(13, 10, 0), true), "");
+	EXPECT_EQ(skipReason(int3(10, 13, 0), false), "") << "the weaker monster";
+	EXPECT_EQ(skipReason(int3(18, 8, 0), false), "") << "the route passes the guarded tiles by";
+	hideTile(red, strong->visitablePos());
+	EXPECT_EQ(skipReason(int3(13, 10, 0), false), "") << "a monster the player can't see";
+}
+
+TEST_F(ModelAiGameTest, heroesInTownsAreDrawnAsTheirOwnersMaySeeThem)
+{
+	const int3 visitedTown(10, 10, 0); // entrance (8, 10, 0)
+	const int3 ownGarrisonTown(20, 10, 0); // entrance (18, 10, 0)
+	const int3 enemyTown(10, 25, 0); // entrance (8, 25, 0)
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue)
+		.town(visitedTown, FactionID::CASTLE, red)
+		.town(ownGarrisonTown, FactionID::CASTLE, red)
+		.town(enemyTown, FactionID::CASTLE, blue)
+		.hero(int3(9, 10, 0), HeroTypeID(0), red)
+		.hero(int3(19, 10, 0), HeroTypeID(1), red)
+		.hero(int3(11, 27, 0), HeroTypeID(2), red)
+		.hero(int3(9, 25, 0), HeroTypeID(3), blue);
+	startWithMap(std::move(builder));
+	revealMap(red);
+
+	auto * ownGarrisonHero = heroAt(int3(18, 10, 0));
+	auto * enemyGarrisonHero = heroAt(int3(8, 25, 0));
+	auto * scout = heroAt(int3(10, 27, 0));
+	ASSERT_NE(heroAt(int3(8, 10, 0)), nullptr);
+	ASSERT_NE(ownGarrisonHero, nullptr);
+	ASSERT_NE(enemyGarrisonHero, nullptr);
+	ASSERT_NE(scout, nullptr);
+	garrison(expectAt<CGTownInstance>(ownGarrisonTown), ownGarrisonHero);
+	garrison(expectAt<CGTownInstance>(enemyTown), enemyGarrisonHero);
+	ASSERT_TRUE(ownGarrisonHero->isGarrisoned());
+	ASSERT_TRUE(enemyGarrisonHero->isGarrisoned());
+
+	auto cc = makeCallback(red);
+	const auto & symbols = MapSymbols::shipped();
+	const MapGrid before = buildMapGrid(*cc, symbols);
+	EXPECT_EQ(drawnAt(before, int3(8, 10, 0)), symbols.ownHero());
+	EXPECT_EQ(minimapAt(before, int3(8, 10, 0)), symbols.ownHero());
+	EXPECT_EQ(drawnAt(before, int3(18, 10, 0)), symbols.ownHero());
+	EXPECT_EQ(minimapAt(before, int3(18, 10, 0)), symbols.ownHero());
+	EXPECT_EQ(drawnAt(before, int3(8, 25, 0)), symbols.object("other_town"));
+	EXPECT_EQ(minimapAt(before, int3(8, 25, 0)), symbols.object("other_town"));
+
+	// Visions show the enemy town's details, and with them its garrison hero
+	scout->addNewBonus(std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::VISIONS, BonusSource::OTHER, 1, BonusSourceID(), BonusCustomSubtype::visionsTowns));
+	const MapGrid after = buildMapGrid(*cc, symbols);
+	EXPECT_EQ(drawnAt(after, int3(8, 25, 0)), symbols.otherHero());
+	EXPECT_EQ(minimapAt(after, int3(8, 25, 0)), symbols.otherHero());
+}
+
+TEST_F(ModelAiGameTest, reachEntriesListOnlyReachableObjects)
+{
+	const int3 townAnchor(12, 10, 0); // entrance (10, 10, 0), occupied by the hero
+	const int3 occupied(10, 10, 0);
+	const int3 near(14, 10, 0);
+	const int3 island(25, 20, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.town(townAnchor, FactionID::CASTLE, red)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.resource(near, GameResID::WOOD, 5)
+		.resource(island, GameResID::ORE, 5);
+	for(int x = island.x - 2; x <= island.x + 2; ++x)
+		for(int y = island.y - 2; y <= island.y + 2; ++y)
+			if(int3(x, y, 0) != island)
+				builder.terrain(int3(x, y, 0), TerrainId::WATER);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	ASSERT_EQ(hero->visitablePos(), occupied);
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode state = view.describeState(JsonNode());
+	const std::string heroKey = std::to_string(hero->id.getNum());
+
+	auto objectAt = [&](const int3 & tile, const std::string & type) -> const JsonNode &
+	{
+		for(const auto & object : state["objects"].Vector())
+			if(object["pos"].toCompactString() == tileJson(tile).toCompactString() && object["type"].String() == type)
+				return object;
+		throw std::runtime_error("no " + type + " at " + tile.toString());
+	};
+	const JsonNode & nearObj = objectAt(near, "resource");
+	const JsonNode & islandObj = objectAt(island, "resource");
+	const JsonNode & occupiedObj = objectAt(occupied, "town");
+	const JsonNode & reach = nearObj["reach"][heroKey];
+	EXPECT_TRUE(reach["reachable"].Bool());
+	EXPECT_EQ(reach["days"].Integer(), reach["turns"].Integer());
+	EXPECT_EQ(reach["days"].Integer(), 0);
+	EXPECT_GT(reach["movement"].Integer(), 0);
+	EXPECT_EQ(reach["movement"].Integer(), hero->movementPointsRemaining() - reach["movement_left"].Integer());
+	EXPECT_TRUE(islandObj["reach"][heroKey].isNull());
+	EXPECT_TRUE(occupiedObj["reach"][heroKey].isNull()) << "already occupied object stays omitted";
+
+	const JsonNode options = enumerateAdventureOptions(*cc, state);
+	std::set<int64_t> moveTargets;
+	for(const auto & option : options.Vector())
+		if(option["type"].String() == "move" && !option["target"].isNull())
+			moveTargets.insert(option["target"].Integer());
+	EXPECT_TRUE(moveTargets.count(nearObj["id"].Integer()));
+	EXPECT_FALSE(moveTargets.count(islandObj["id"].Integer()));
+	EXPECT_FALSE(moveTargets.count(occupiedObj["id"].Integer()));
+
+	EXPECT_EQ(state["map"]["width"].Integer(), 36);
+	EXPECT_EQ(state["map"]["minimap"]["step"].Integer(), 2);
+}
+
+TEST_F(ModelAiGameTest, pathsAndMapFollowAPartialMove)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	const int3 start = hero->visitablePos();
+	const int3 stop = start + int3(3, 0, 0);
+	const int3 newlyRevealed = start + int3(7, 0, 0); // outside initial sight radius (5), inside sight from stop (distance 4)
+	const int3 stillHidden = start + int3(15, 0, 0);
+
+	auto cc = makeCallback(red);
+	const auto & symbols = MapSymbols::shipped();
+	ASSERT_FALSE(cc->isVisible(newlyRevealed));
+	EXPECT_EQ(drawnAt(buildMapGrid(*cc, symbols), newlyRevealed), ' ');
+
+	GameHandlerTestServer server(gameState(), red);
+	CGameHandler gameHandler(server, gameState());
+	// The server moves a hero one tile per request
+	for(int step = 1; step <= 3; ++step)
+		ASSERT_TRUE(gameHandler.moveHero(hero->id, hero->convertFromVisitablePos(start + int3(step, 0, 0)), EMovementMode::STANDARD, false, red, EPathfindingLayer::LAND));
+	ASSERT_EQ(hero->visitablePos(), stop);
+
+	const MapGrid grid = buildMapGrid(*cc, symbols);
+	EXPECT_EQ(drawnAt(grid, stop), symbols.ownHero());
+	EXPECT_NE(drawnAt(grid, start), symbols.ownHero());
+	EXPECT_TRUE(cc->isVisible(newlyRevealed));
+	EXPECT_EQ(drawnAt(grid, newlyRevealed), symbols.terrain("grass"));
+	EXPECT_EQ(drawnAt(grid, stillHidden), ' ');
+
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	HeroRoutes routes(*cc, hero, *cache.getPathsInfo(hero));
+	JsonNode args;
+	args["hero"].Integer() = hero->id.getNum();
+	args["x"].Integer() = stop.x + 2;
+	args["y"].Integer() = stop.y;
+	const MapReply reply = findPath(36, 36, 1, args, 20000,
+		[&](const JsonNode & id) -> std::optional<int3> { return id.Integer() == hero->id.getNum() ? std::optional(hero->visitablePos()) : std::nullopt; },
+		[&](const int3 & tile) { return cc->isVisible(tile); },
+		[&](const int3 & tile) { return routes.to(tile); });
+	ASSERT_FALSE(reply.error) << reply.text;
+	JsonParsingSettings settings;
+	const JsonNode result(reply.text.data(), reply.text.size(), settings, "find_path");
+	EXPECT_TRUE(result["reachable"].Bool());
+	EXPECT_EQ(result["days"].Integer(), 0);
+	ASSERT_EQ(result["tiles"].Vector().size(), 2);
+	EXPECT_EQ(result["tiles"].Vector()[0].toCompactString(), tileJson(stop + int3(1, 0, 0)).toCompactString());
+	EXPECT_GT(result["movement"].Integer(), 0);
+	EXPECT_LE(result["movement"].Integer(), hero->movementPointsRemaining());
+}
+
+TEST_F(ModelAiGameTest, routesThatCrossIntoTheNextDayChargeWhatTheMovesCost)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	ASSERT_EQ(hero->visitablePos(), int3(10, 10, 0));
+	// Two steps today; the 50 points left don't pay for the third, which waits for day 1
+	hero->setMovementPoints(250);
+	checkRoute(hero, int3(14, 10, 0), {int3(11, 10, 0), int3(12, 10, 0), int3(13, 10, 0), int3(14, 10, 0)}, 1);
+}
+
+TEST_F(ModelAiGameTest, routesThroughATwoWayMonolithChargeWhatTheMovesCost)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.plainObject(int3(13, 10, 0), Obj::MONOLITH_TWO_WAY)
+		.plainObject(int3(30, 30, 0), Obj::MONOLITH_TWO_WAY);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	const int3 entrance = findObjectAt(int3(13, 10, 0))->visitablePos();
+	const int3 exit = findObjectAt(int3(30, 30, 0))->visitablePos();
+	const int3 beyond = exit + int3(0, 1, 0);
+	ASSERT_EQ(hero->visitablePos() + int3(3, 0, 0), entrance);
+	checkRoute(hero, beyond, {int3(11, 10, 0), int3(12, 10, 0), entrance, exit, beyond}, 0);
+
+	// From the exit, standing on a monolith: back through it and one step on
+	const int3 back = entrance + int3(0, 1, 0);
+	checkRoute(hero, exit, {exit}, 0);
+	checkRoute(hero, back, {entrance, back}, 0);
+}
+
+TEST_F(ModelAiGameTest, routesThroughASubterraneanGateChargeWhatTheMovesCost)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, true).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.plainObject(int3(14, 10, 0), Obj::SUBTERRANEAN_GATE)
+		.plainObject(int3(14, 10, 1), Obj::SUBTERRANEAN_GATE);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	const int3 entrance = findObjectAt(int3(14, 10, 0))->visitablePos();
+	const int3 exit = findObjectAt(int3(14, 10, 1))->visitablePos();
+	ASSERT_EQ(entrance, int3(13, 10, 0));
+	ASSERT_EQ(exit, int3(13, 10, 1));
+	// The gate's body blocks the tile west of its entrance
+	ASSERT_FALSE(gameState()->getMap().getTile(int3(12, 10, 0)).blockingObjects.empty());
+	checkRoute(hero, int3(13, 11, 1), {int3(11, 10, 0), int3(12, 11, 0), entrance, exit, int3(13, 11, 1)}, 0);
+}
+
+TEST_F(ModelAiGameTest, routesThatBoardAndLandChargeWhatTheMovesCost)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red);
+	// A strait across the whole map, so the only way over is by boat
+	for(int y = 0; y < 36; ++y)
+		for(int x = 13; x <= 16; ++x)
+			builder.terrain(int3(x, y, 0), TerrainId::WATER);
+	builder.plainObject(int3(14, 10, 0), Obj::BOAT);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	ASSERT_EQ(hero->visitablePos(), int3(10, 10, 0));
+	const auto * boat = findObjectAt(int3(14, 10, 0));
+	ASSERT_NE(boat, nullptr);
+	ASSERT_EQ(boat->visitablePos(), int3(13, 10, 0));
+	// Boarding takes the day's movement, sailing is on day 1 and landing takes the rest of it. Landing costs the same
+	// from any tile, and the pathfinder reaches the shore through (16,11)
+	checkRoute(hero, int3(18, 10, 0),
+		{int3(11, 10, 0), int3(12, 10, 0), int3(13, 10, 0), int3(14, 10, 0), int3(15, 10, 0), int3(16, 11, 0), int3(17, 10, 0), int3(18, 10, 0)}, 2);
+	EXPECT_FALSE(hero->inBoat());
+}
+
+TEST_F(ModelAiGameTest, mapSymbolsFollowTheLiveObjects)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.mine(int3(20, 10, 0), MapObjectSubID(0), PlayerColor::NEUTRAL)
+		.plainObject(int3(25, 10, 0), Obj::OAK_TREES)
+		.plainObject(int3(20, 20, 0), Obj::CREATURE_BANK, MapObjectSubID(0)) // cyclops stockpile: resources only
+		.plainObject(int3(28, 20, 0), Obj::CREATURE_BANK, MapObjectSubID(2)) // griffin conservatory: angels
+		.road(int3(5, 5, 0))
+		.terrain(int3(6, 5, 0), TerrainId::ROCK)
+		.terrain(int3(7, 5, 0), TerrainId::LAVA);
+	for(int y = 25; y < 36; ++y)
+		for(int x = 0; x < 36; ++x)
+			builder.terrain(int3(x, y, 0), TerrainId::WATER);
+	builder.plainObject(int3(10, 30, 0), Obj::BOAT);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto cc = makeCallback(red);
+	const auto & symbols = MapSymbols::shipped();
+	const MapGrid grid = buildMapGrid(*cc, symbols);
+
+	auto expectFootprint = [&](const CGObjectInstance * object, char visitable, char body) -> bool
+	{
+		EXPECT_NE(object, nullptr);
+		if(!object)
+			return false;
+		EXPECT_EQ(drawnAt(grid, object->visitablePos()), visitable) << object->getTypeName();
+		bool sawBody = false;
+		bool sawPassable = false;
+		for(int dy = 0; dy < object->getHeight(); ++dy)
+			for(int dx = 0; dx < object->getWidth(); ++dx)
+			{
+				const int3 tile = object->anchorPos() - int3(dx, dy, 0);
+				if(tile == object->visitablePos())
+					continue;
+				if(object->blockingAt(tile))
+				{
+					sawBody = true;
+					EXPECT_EQ(drawnAt(grid, tile), body) << object->getTypeName() << " at " << tile.toString();
+				}
+				else if(cc->getBlockingObjs(tile).empty() && cc->getVisitableObjs(tile).empty())
+				{
+					sawPassable = true;
+					EXPECT_EQ(drawnAt(grid, tile), symbols.terrain("grass")) << object->getTypeName() << " at " << tile.toString();
+				}
+			}
+		EXPECT_TRUE(sawBody) << object->getTypeName();
+		return sawPassable;
+	};
+
+	const char body = symbols.obstacle("o");
+	const bool minePassable = expectFootprint(findObjectAt(int3(20, 10, 0)), symbols.object("mine"), body);
+	const bool bankPassable = expectFootprint(findObjectAt(int3(20, 20, 0)), symbols.object("bank"), body);
+	expectFootprint(findObjectAt(int3(28, 20, 0)), symbols.object("creature_bank"), body);
+	EXPECT_TRUE(minePassable || bankPassable) << "no footprint with a passable tile";
+	EXPECT_EQ(body, '^');
+	EXPECT_EQ(symbols.object("mine"), 'M');
+
+	const auto * trees = findObjectAt(int3(25, 10, 0));
+	ASSERT_NE(trees, nullptr);
+	for(const auto & tile : trees->getBlockedPos())
+		EXPECT_EQ(drawnAt(grid, tile), '#') << tile.toString();
+
+	EXPECT_EQ(drawnAt(grid, int3(5, 5, 0)), symbols.road());
+	EXPECT_EQ(drawnAt(grid, int3(6, 5, 0)), symbols.terrain("rock"));
+	EXPECT_EQ(drawnAt(grid, int3(7, 5, 0)), symbols.terrain("lava"));
+	EXPECT_EQ(drawnAt(grid, int3(8, 5, 0)), symbols.terrain("grass"));
+
+	const auto * boat = findObjectAt(int3(10, 30, 0));
+	ASSERT_NE(boat, nullptr);
+	EXPECT_EQ(drawnAt(grid, boat->visitablePos()), symbols.object("boat"));
+	EXPECT_EQ(drawnAt(grid, boat->visitablePos() + int3(1, 0, 0)), symbols.terrain("water"));
+}
+
+TEST_F(ModelAiGameTest, automaticMapsComeFromTheStateThatGetMapReads)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	hideTile(red, int3(3, 4, 0));
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode state = view.describeState(JsonNode());
+
+	JsonNode settings;
+	settings["limits"]["autoMaps"].Integer() = 1;
+	settings["lines"]["autoMaps"].String() = "Map:\n{maps}";
+	const ChatObservation observation = ChatObservation::build(state, PromptLibrary::fromData(settings, {}));
+	JsonNode args;
+	args["x0"].Integer() = 0;
+	args["y0"].Integer() = 0;
+	args["x1"].Integer() = 20;
+	args["y1"].Integer() = 20;
+	const MapRows rows = mapRowsFromState(state);
+	const MapReply window = getMap(rows, args, 20000);
+	ASSERT_FALSE(window.error) << window.text;
+	EXPECT_NE(window.text.find("\n  4|... ."), std::string::npos) << "the hidden tile is blank: " << window.text;
+	ASSERT_EQ(rows.minimap.size(), 1);
+	const std::string minimap = minimapBlock(rows.width, rows.height, 0, rows.minimapStep, rows.minimap.at(0));
+	EXPECT_EQ(observation.values.at("auto_maps"), "Map:\n" + window.text + "\n\n" + minimap + "\n\n");
+}

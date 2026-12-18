@@ -2,7 +2,7 @@
 // Edit and restart the game to tune them; no rebuild needed. See docs/ai/PLAN-ai-opponents.md (W6, D10).
 // "version" goes into every transcript line, so change it whenever a prompt or template changes.
 {
-	"version" : "chat-v13",
+	"version" : "chat-v14",
 
 	"prompts" : {
 		"rules" : "config/ai/prompts/rules.txt",
@@ -13,7 +13,10 @@
 		"dialog" : "config/ai/prompts/chat-dialog.txt",
 		"battle" : "config/ai/prompts/chat-battle.txt",
 		"decisionContext" : "config/ai/prompts/decision-context.txt",
-		"decisionBattleContext" : "config/ai/prompts/decision-battle-context.txt"
+		"decisionBattleContext" : "config/ai/prompts/decision-battle-context.txt",
+		// With limits.autoMaps 1 only: the automatic maps in "system", and the adventure map of decision models in "decisionContext"
+		"autoMapsRule" : "config/ai/prompts/auto-maps.txt",
+		"decisionMapRule" : "config/ai/prompts/decision-map.txt"
 	},
 
 	"limits" : {
@@ -27,8 +30,15 @@
 		"dialogMaxTokens" : 300,
 		"battleMaxTokens" : 300,
 		"notesMaxChars" : 800,      // memory kept between turns (and in the save)
-		"maxLookupsPerDay" : 12,    // lookup calls a day; replies that only look things up don't count against maxRepliesPerDay
+		"maxLookupsPerDay" : 24,    // lookup, get_map and find_path calls a day; replies that only make them don't count against maxRepliesPerDay
 		"lookupMaxChars" : 1500,    // a longer lookup result is cut
+		"mapMaxChars" : 20000,      // a longer get_map or find_path reply is refused whole (map format 1)
+		"minimapCells" : 24,        // minimap cells across the longer side of the map, in every state's "map"
+		// Automatic maps of map format 1 (docs/ai/PLAN-ascii-map.md, Part 3)
+		"autoMaps" : 1,             // 1 = windows around the heroes and towns and a minimap in each chat summary, and the adventure map in each adventure decision request; 0 = neither
+		"mapRadius" : 10,           // tiles around each hero and town in an automatic window
+		"mapMergeMax" : 31,         // overlapping windows merge while the merged one fits in this many tiles across
+		"decisionMapMaxTiles" : 10368, // decision models get the whole map up to this many tiles (all levels), else windows and minimaps
 		"intentMaxChars" : 240,     // the intent shown in the in-game chat
 		"battleOptions" : 32,       // battle options offered per unit turn, after pruning
 		"battleRatioToEngage" : 1.0, // chat models: a move onto an army stronger than this times the hero's needs accept_battle
@@ -58,14 +68,17 @@
 		"object" : "{place} at {pos}{strength}: {reach}",
 		"explore" : "{direction}: towards {pos}, {unexplored} unexplored tiles around it: {reach}",
 		"threat" : "{what} at {pos}: {army}, strength {strength}: {distance}",
-		"lastTurn" : "- {text}"
+		"lastTurn" : "- {text}",
+		"autoMaps" : "Your map around your heroes and towns, then a minimap of each level:\n{maps}" // with limits.autoMaps 1
 	},
 
 	// Descriptions of the tools chat models call; the parameters come from the game's action definitions
 	"tools" : {
 		"note" : "The intent of this day in one plain sentence (shown to the other players) and your notes for later days. Notes replace the previous ones; only they carry over to the next day. Takes no action.",
-		"move_accept_battle" : "true to let this move start a battle against an army stronger than the hero's (a monster, an enemy hero or a town); without it such a move is skipped. A guard against mistakes, not a rule of the game",
+		"move_accept_battle" : "true to let this move start a battle against an army stronger than the hero's: a monster, an enemy hero or a town on the destination, or a visible monster that attacks the hero from a neighbouring tile on the way. Without it such a move is skipped. A guard against mistakes, not a rule of the game",
 		"lookup" : "The game's data on a creature, spell, skill, artifact or building: a creature's stats, abilities, cost and upgrades; a spell's mana cost and effect at each school level; a skill's or artifact's effects; a building's cost, effects, whether it is built, its unbuilt requirements and their costs, and what requires it. Use it when you need more information about something the summary names, such as the creatures of an army you might fight, a spell you might cast or a building you might build. Takes no action.",
+		"get_map" : "A window of your map as text, one character per tile (the symbols are in the system message). With x0, y0, x1, y1 (inclusive, clamped to the map) and z, that rectangle; without bounds, the area around your first hero, or the whole level on maps of at most 60x60. z is required with bounds on maps with more than one level. Shows what you have explored, as it is now. Takes no action.",
+		"find_path" : "The route of one of your heroes to explored tiles, as the game's pathfinder finds it now: whether each is reachable, the movement points it costs, the day it arrives on (0 = today) and the tiles it steps on, portal entrances and exits included. Give x, y (and z on maps with more than one level), or targets: a list of 1 to 20 tiles. Takes no action.",
 		"answer" : "Answer the question with one of the listed values.",
 		"battle_action" : "Choose what the active unit does now."
 	}

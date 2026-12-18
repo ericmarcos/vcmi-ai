@@ -61,6 +61,8 @@ set(test_SRCS
 		ai/DirectChatClientTests.cpp
 		ai/GameReferenceTests.cpp
 		ai/HttpClientTests.cpp
+		ai/MapFixtureTests.cpp
+		ai/ModelAiGameTests.cpp
 		ai/ModelAiTests.cpp
 
 		json/JsonTests.cpp
@@ -341,6 +343,7 @@ endif()
 # Model opponent tests use ModelAI and AI core internals the same way
 if(TARGET ModelAI AND TARGET AICore)
 	target_sources(vcmitest PRIVATE $<TARGET_OBJECTS:ModelAI> $<TARGET_OBJECTS:AICore>)
+	target_compile_definitions(vcmitest PRIVATE VCMI_AI_MAP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/ai/mapFixtures" VCMI_AI_MAP_SYMBOLS="${CMAKE_CURRENT_SOURCE_DIR}/../config/ai/map-symbols.json")
 endif()
 
 set(vcmitest_LIBS gtest gmock vcmiMain vcmiservercommon ${SYSTEM_LIBS})

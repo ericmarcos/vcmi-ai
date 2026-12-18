@@ -1,0 +1,111 @@
+{
+  "format": "map format 1",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 heroes-bench contributors",
+  "license_text": "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+  "description": "Terrains of the game's rules drawn as +: the minimap counts them together.",
+  "world": {
+    "width": 6,
+    "height": 3,
+    "other_terrains": {"w": "wasteland", "h": "highlands"},
+    "levels": [
+      {
+        "terrain": [
+          "..h.hw",
+          "..w.wh",
+          "....::"
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "whole_level",
+      "kind": "get_map",
+      "args": {},
+      "expected_lines": [
+        "x=0..5 y=0..2 of 6x3",
+        "   |012345",
+        "  0|..+.++",
+        "  1|..+.++",
+        "  2|....::"
+      ]
+    },
+    {
+      "name": "minimap_counts_per_symbol",
+      "kind": "minimap",
+      "cells": 2,
+      "note": "step 3. Block x=3..5 has 3 grass, 2 highlands, 2 wasteland and 2 dirt: + counts 4, so the cell is +. Counting each terrain on its own would give grass.",
+      "expected_lines": [
+        "minimap step=3 of 6x3",
+        "   |03",
+        "  0|.+"
+      ]
+    },
+    {
+      "name": "legend",
+      "kind": "legend",
+      "note": "Names sorted by code point.",
+      "expected_lines": [
+        "(space) unexplored",
+        ". grass",
+        ": dirt",
+        "; rough",
+        ", sand",
+        "' snow",
+        "% swamp",
+        "~ water",
+        "- subterranean",
+        "! lava",
+        "+ other terrain: highlands, wasteland",
+        "^ impassable: mountain, rock or the body of an object",
+        "# trees: impassable",
+        "= road",
+        "T your town",
+        "t town that is not yours: neutral or another player's",
+        "M mine",
+        "$ resource pile",
+        "& treasure chest",
+        "C cache",
+        "F campfire",
+        "L learning stone",
+        "S shrine: teaches a secondary skill",
+        "W windmill",
+        "U water wheel",
+        "A arena",
+        "K war camp",
+        "D watchtower",
+        "Y training tree",
+        "P temple",
+        "R luck grove",
+        "Q rally flag",
+        "* artifact",
+        "B bank: guarded once-only site whose reward includes no troops",
+        "k troop bank: guarded once-only site whose reward includes troops",
+        "O two-way portal",
+        "> one-way portal entrance",
+        "< one-way portal exit",
+        "@ sea vortex",
+        "Z subterranean gate",
+        "G guard: wandering monster",
+        "V shipyard",
+        "J flotsam",
+        "X sea chest",
+        "m mana spring",
+        "s stables",
+        "l lookout",
+        "a spell altar: teaches one spell",
+        "e creature dwelling",
+        "c rotating camp",
+        "u upgrade post",
+        "p prison",
+        "b boat",
+        "x map market: trades resources",
+        "I passage that a key, a quest or a battle opens",
+        "? other visitable object",
+        "H your hero",
+        "E another player's hero"
+      ]
+    }
+  ]
+}

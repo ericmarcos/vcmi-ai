@@ -170,6 +170,11 @@ void CoreAdventureAI::initGameInterface(std::shared_ptr<Environment> ENV, std::s
 	onGameStart();
 }
 
+void CoreAdventureAI::setMinimapCells(int cells)
+{
+	view->setMinimapCells(cells);
+}
+
 JsonNode CoreAdventureAI::describeGame() const
 {
 	return view->describeGame();

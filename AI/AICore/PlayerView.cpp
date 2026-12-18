@@ -13,6 +13,7 @@
 #include "AICoreJson.h"
 #include "ActionExecutor.h"
 #include "GameReference.h"
+#include "MapGrid.h"
 
 #include "../../lib/CCreatureHandler.h"
 #include "../../lib/CPlayerState.h"
@@ -189,10 +190,16 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 	for(const auto * town : cc.getTownsInfo())
 		state["towns"].Vector().push_back(describeTown(town));
 
+	state["map"] = mapToJson(buildMapGrid(cc, MapSymbols::shipped()), MapSymbols::shipped(), minimapCells);
+
 	// Paths are computed once per hero and reused for every object below
 	std::vector<std::pair<const CGHeroInstance *, std::shared_ptr<const CPathsInfo>>> heroPaths;
+	std::vector<std::unique_ptr<HeroRoutes>> heroRoutes;
 	for(const auto * hero : heroes)
+	{
 		heroPaths.emplace_back(hero, paths.getPathsInfo(hero));
+		heroRoutes.push_back(std::make_unique<HeroRoutes>(cc, hero, *heroPaths.back().second));
+	}
 
 	// Exploration hints: per hero and per compass direction, the cheapest tile within 3 days that borders
 	// unexplored fog, with how many unexplored tiles lie around it
@@ -286,12 +293,19 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 
 			JsonNode reach;
 			reach.Struct();
-			for(const auto & [hero, heroPathsInfo] : heroPaths)
+			for(size_t i = 0; i < heroPaths.size(); ++i)
 			{
+				const auto & [hero, heroPathsInfo] = heroPaths[i];
 				const CGPathNode * node = heroPathsInfo->getPathInfo(tile);
 				if(!node || !node->reachable() || hero->visitablePos() == tile)
 					continue;
+				const Route route = heroRoutes[i]->to(tile);
+				if(!route)
+					continue;
 				JsonNode heroReach;
+				heroReach["reachable"].Bool() = true;
+				heroReach["days"].Integer() = node->turns;
+				heroReach["movement"].Integer() = routeMovement(*route);
 				heroReach["turns"].Integer() = node->turns;
 				heroReach["cost"].Float() = node->cost;
 				heroReach["movement_left"].Integer() = node->moveRemains; // on arrival, in the day the hero arrives
@@ -305,15 +319,20 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 	return state;
 }
 
+const CGHeroInstance * PlayerView::visionsViewer(const CGObjectInstance * obj, BonusSubtypeID subtype, const std::vector<const CGHeroInstance *> & heroes)
+{
+	for(const auto * hero : heroes)
+		if(hero->hasVisions(obj, subtype))
+			return hero;
+	return nullptr;
+}
+
 void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entry, const std::vector<const CGHeroInstance *> & heroes) const
 {
 	// What a player sees of the army in the game's windows; its strength is estimated from the same view
-	auto viewer = [&](BonusSubtypeID subtype) -> const CGHeroInstance *
+	auto viewer = [&](BonusSubtypeID subtype)
 	{
-		for(const auto * hero : heroes)
-			if(hero->hasVisions(obj, subtype))
-				return hero;
-		return nullptr;
+		return visionsViewer(obj, subtype, heroes);
 	};
 	std::optional<ArmyDescriptor> army;
 	if(obj->ID == Obj::HERO)

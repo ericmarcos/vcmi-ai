@@ -525,13 +525,31 @@ bool JsonParser::extractFloat(JsonNode & node)
 	}
 
 	//Extract integer part
+	// an integer beyond si64 saturates at the bound of its sign; as a float it keeps every digit
+	const ui64 limit = negative ? static_cast<ui64>(std::numeric_limits<si64>::max()) + 1 : static_cast<ui64>(std::numeric_limits<si64>::max());
+	ui64 magnitude = 0;
+	bool overflow = false;
+	double integerValue = 0;
 	while(input[pos] >= '0' && input[pos] <= '9')
 	{
-		integerPart = integerPart * 10 + (input[pos] - '0');
+		const int digit = input[pos] - '0';
+		integerValue = integerValue * 10 + digit;
+		if(overflow || magnitude > (limit - digit) / 10)
+			overflow = true;
+		else
+			magnitude = magnitude * 10 + digit;
 		pos++;
 	}
+	if(overflow)
+		magnitude = limit;
+	if(!negative)
+		integerPart = static_cast<si64>(magnitude);
+	else if(magnitude == limit)
+		integerPart = std::numeric_limits<si64>::min(); // its magnitude does not fit in si64
+	else
+		integerPart = -static_cast<si64>(magnitude);
 
-	result = static_cast<double>(integerPart);
+	result = overflow ? integerValue : static_cast<double>(magnitude);
 
 	if(input[pos] == '.')
 	{
@@ -543,9 +561,9 @@ bool JsonParser::extractFloat(JsonNode & node)
 			return error("Decimal part expected!");
 
 		// largest integer a double still holds exactly
-		static constexpr si64 maxExactMantissa = 1LL << 53;
+		static constexpr ui64 maxExactMantissa = 1ULL << 53;
 
-		si64 mantissa = integerPart;
+		ui64 mantissa = magnitude;
 		int fractionDigits = 0;
 
 		while(input[pos] >= '0' && input[pos] <= '9')
@@ -561,7 +579,8 @@ bool JsonParser::extractFloat(JsonNode & node)
 
 		// scaling the digits back down in one step keeps the single rounding that gives the double
 		// nearest to the written number - adding digit by digit lands an ULP off for values like 0.7
-		result = static_cast<double>(mantissa) / std::pow(10, fractionDigits);
+		if(!overflow)
+			result = static_cast<double>(mantissa) / std::pow(10, fractionDigits);
 	}
 
 	if(input[pos] == 'e')
@@ -607,9 +626,6 @@ bool JsonParser::extractFloat(JsonNode & node)
 	}
 	else
 	{
-		if(negative)
-			integerPart = -integerPart;
-
 		node.setType(JsonNode::JsonType::DATA_INTEGER);
 		node.Integer() = integerPart;
 	}

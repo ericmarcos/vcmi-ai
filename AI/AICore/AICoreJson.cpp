@@ -32,8 +32,20 @@ bool tileFromJson(const JsonNode & node, int3 & tile)
 {
 	if(!node.isVector() || node.Vector().size() != 3)
 		return false;
-	const auto & v = node.Vector();
-	tile = int3(static_cast<int>(v[0].Integer()), static_cast<int>(v[1].Integer()), static_cast<int>(v[2].Integer()));
+	std::array<int, 3> coordinates{};
+	for(size_t i = 0; i < 3; ++i)
+	{
+		const JsonNode & value = node.Vector()[i];
+		constexpr auto low = static_cast<double>(std::numeric_limits<int32_t>::min());
+		constexpr auto high = static_cast<double>(std::numeric_limits<int32_t>::max());
+		if(value.getType() == JsonNode::JsonType::DATA_FLOAT
+			&& (!(value.Float() >= low && value.Float() <= high) || value.Float() != std::floor(value.Float())))
+			return false;
+		if(!value.isNumber() || value.Integer() < std::numeric_limits<int32_t>::min() || value.Integer() > std::numeric_limits<int32_t>::max())
+			return false;
+		coordinates[i] = static_cast<int>(value.Integer());
+	}
+	tile = int3(coordinates[0], coordinates[1], coordinates[2]);
 	return true;
 }
 

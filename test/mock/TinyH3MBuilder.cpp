@@ -207,6 +207,12 @@ TinyH3MBuilder & TinyH3MBuilder::terrain(const int3 & pos, TerrainId type)
 	return *this;
 }
 
+TinyH3MBuilder & TinyH3MBuilder::road(const int3 & pos)
+{
+	roads.insert(pos);
+	return *this;
+}
+
 TinyH3MBuilder & TinyH3MBuilder::hotaVersion(uint32_t version)
 {
 	hotaFormatVersion = version;
@@ -448,6 +454,30 @@ TinyH3MBuilder & TinyH3MBuilder::artifact(const int3 & pos, ArtifactID artifact)
 	spec.id            = Obj::ARTIFACT;
 	spec.subid         = MapObjectSubID(artifact.getNum());
 	spec.position      = pos;
+	spec.templateIndex = registerTemplate(spec.id, spec.subid);
+	registerObject(std::move(spec));
+	return *this;
+}
+
+TinyH3MBuilder & TinyH3MBuilder::mine(const int3 & pos, MapObjectSubID resource, PlayerColor owner)
+{
+	ObjectSpec spec;
+	spec.id            = Obj::MINE;
+	spec.subid         = resource;
+	spec.position      = pos;
+	spec.owner         = owner;
+	spec.templateIndex = registerTemplate(spec.id, spec.subid);
+	registerObject(std::move(spec));
+	return *this;
+}
+
+TinyH3MBuilder & TinyH3MBuilder::plainObject(const int3 & pos, MapObjectID id, MapObjectSubID subid)
+{
+	ObjectSpec spec;
+	spec.id            = id;
+	spec.subid         = subid;
+	spec.position      = pos;
+	spec.plain         = true;
 	spec.templateIndex = registerTemplate(spec.id, spec.subid);
 	registerObject(std::move(spec));
 	return *this;
@@ -1077,7 +1107,7 @@ void TinyH3MBuilder::writeTerrain(TinyH3MWriter & w) const
 				w.writeUInt8(type == TerrainId::GRASS ? 0x31 : 0);
 				w.writeUInt8(0); // river type
 				w.writeUInt8(0); // river dir
-				w.writeUInt8(0); // road type
+				w.writeUInt8(roads.count(int3(x, y, z)) ? 1 : 0); // road type, 1 is dirt
 				w.writeUInt8(0); // road dir
 				w.writeUInt8(0); // extTileFlags
 			}
@@ -1119,6 +1149,8 @@ void TinyH3MBuilder::writeObjects(TinyH3MWriter & w) const
 		w.writeInt3(obj.position);
 		w.writeUInt32(obj.templateIndex);
 		w.skipZero(5);
+		if(obj.plain)
+			continue;
 
 		// Minimum-viable body per type: empty / "use defaults" wherever possible.
 		// Mirror of CMapLoaderH3M::read{Town,Monster,Resource,Artifact,...}.
@@ -1179,8 +1211,13 @@ void TinyH3MBuilder::writeObjects(TinyH3MWriter & w) const
 				break;
 
 			case Obj::MINE:
+				if(obj.subid.getNum() < 7)
+				{
+					// Mirror of readMine
+					w.writePlayer32(obj.owner);
+					break;
+				}
 				// Mirror of readAbandonedMine
-				assert(obj.subid.getNum() == 7 && "only abandoned mines are supported");
 				w.writeUInt32(1 << GameResID::GOLD);                   // allowed resources
 				if(features.levelHOTA5)
 				{

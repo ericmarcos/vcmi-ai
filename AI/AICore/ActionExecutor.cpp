@@ -130,9 +130,9 @@ ActionExecutor::ActionExecutor(CCallback & cc, PathfinderCache & paths, ServerSt
 const std::vector<ActionDefinition> & ActionExecutor::definitions()
 {
 	static const std::vector<ActionDefinition> result = {
-		{"move", "Walk a hero towards a tile; it stops when out of movement points and continues on later turns only if asked again. "
-			"Stepping onto an object visits it (monsters and enemy heroes or towns mean a battle).",
-			{{"hero", "hero", true, "id of one of our heroes"}, {"to", "tile", true, "destination tile [x, y, z]"}}},
+		{"move", "Walk a hero towards an explored tile; it stops when out of movement points and continues on later turns only if asked again. "
+			"Stepping onto an object visits it (monsters and enemy heroes or towns mean a battle), and so does stepping next to a monster that guards the tile.",
+			{{"hero", "hero", true, "id of one of our heroes"}, {"to", "tile", true, "destination tile [x, y, z], explored"}}},
 		{"cast_adventure_spell", "Cast a listed adventure spell. Use its own targets, independent of walkability. Guarded landings may start battles. Check the next summary before planning from a new position.",
 			{{"hero", "hero", true, "caster id"}, {"spell", "spell", true, "numeric adventure spell id for this hero"},
 			 {"to", "tile", false, "spell target x,y,z from the caster's list; omit for automatic or untargeted spells"}}},
@@ -198,6 +198,43 @@ std::string ActionExecutor::checkShape(const JsonNode & action)
 			return "'" + parameter.name + "' must be an integer";
 	}
 	return {};
+}
+
+std::string ActionExecutor::destinationProblem(const CCallback & cc, const JsonNode & to, int3 & tile)
+{
+	if(!tileFromJson(to, tile))
+		return "'to' must be [x, y, z] with whole numbers";
+	const std::string text = std::to_string(tile.x) + "," + std::to_string(tile.y) + "," + std::to_string(tile.z);
+	if(!cc.isInTheMap(tile))
+	{
+		const int3 size = cc.getMapSize();
+		return "'to' " + text + " is outside the map (x 0.." + std::to_string(size.x - 1) + ", y 0.." + std::to_string(size.y - 1)
+			+ ", z 0.." + std::to_string(size.z - 1) + ")";
+	}
+	if(!cc.isVisible(tile))
+		return "'to' " + text + " is not explored";
+	return {};
+}
+
+std::vector<const CGObjectInstance *> ActionExecutor::visibleAttackersToday(const CCallback & cc, const CGPath & path)
+{
+	// Path nodes run from the destination back to the start; a step that starts no battle is safe whatever is near it
+	std::vector<const CGObjectInstance *> attackers;
+	for(size_t i = path.nodes.size(); i > 1; --i)
+	{
+		const CGPathNode & next = path.nodes[i - 2];
+		if(next.turns > 0)
+			break;
+		if(next.action != EPathNodeAction::BATTLE && next.action != EPathNodeAction::TELEPORT_BATTLE)
+			continue;
+		if(!cc.isVisible(next.coord))
+			break;
+		for(const auto * monster : cc.getGuardingCreatures(next.coord))
+			if(monster && cc.isVisible(monster->visitablePos()))
+				attackers.push_back(monster);
+		break;
+	}
+	return attackers;
 }
 
 bool ActionExecutor::canBuildNow(const CCallback & cc, const CGTownInstance * town, const BuildingID & building)
@@ -432,8 +469,9 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		if(!hero || hero->getOwner() != playerID)
 			return errorResult("no such hero");
 		int3 destination;
-		if(!tileFromJson(action["to"], destination))
-			return errorResult("'to' must be [x, y, z]");
+		const std::string problem = destinationProblem(cc, action["to"], destination);
+		if(!problem.empty())
+			return errorResult(problem);
 		if(inGarrison(hero))
 			return errorResult("the hero is in a town's garrison and can't walk; swap_garrison first");
 		return moveHero(hero, destination);

@@ -1,0 +1,158 @@
+{
+  "format": "map format 1",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 heroes-bench contributors",
+  "license_text": "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+  "description": "A player with no hero or town on a map larger than 60x60, and a level with no explored tile.",
+  "world": {
+    "width": 70,
+    "height": 62,
+    "levels": [
+      {
+        "terrain": ".",
+        "explored": "0",
+        "patches": [
+          {"layer": "explored", "x0": 30, "y0": 20, "x1": 45, "y1": 40, "value": "1"},
+          {"layer": "terrain", "x0": 30, "y0": 33, "x1": 45, "y1": 40, "value": ";"},
+          {"layer": "roads", "x0": 30, "y0": 31, "x1": 45, "y1": 31, "value": "="}
+        ]
+      },
+      {"terrain": "-", "explored": "0"}
+    ],
+    "objects": [
+      {"name": "other_town", "x": 35, "y": 30, "z": 0}
+    ],
+    "heroes": [
+      {"owner": "other", "x": 40, "y": 25, "z": 0}
+    ]
+  },
+  "cases": [
+    {
+      "name": "default_window_map_centre",
+      "kind": "get_map",
+      "args": {},
+      "note": "70x62 is larger than 60x60 and the player has no hero or town: a 41x41 window around the centre (35,31,0): x=15..55, y=11..51.",
+      "expected_lines": [
+        "x=15..55 y=11..51 of 70x62",
+        "   |1    2         3         4         5     ",
+        "   |56789012345678901234567890123456789012345",
+        " 11|                                         ",
+        " 12|                                         ",
+        " 13|                                         ",
+        " 14|                                         ",
+        " 15|                                         ",
+        " 16|                                         ",
+        " 17|                                         ",
+        " 18|                                         ",
+        " 19|                                         ",
+        " 20|               ................          ",
+        " 21|               ................          ",
+        " 22|               ................          ",
+        " 23|               ................          ",
+        " 24|               ................          ",
+        " 25|               ..........E.....          ",
+        " 26|               ................          ",
+        " 27|               ................          ",
+        " 28|               ................          ",
+        " 29|               ................          ",
+        " 30|               .....t..........          ",
+        " 31|               ================          ",
+        " 32|               ................          ",
+        " 33|               ;;;;;;;;;;;;;;;;          ",
+        " 34|               ;;;;;;;;;;;;;;;;          ",
+        " 35|               ;;;;;;;;;;;;;;;;          ",
+        " 36|               ;;;;;;;;;;;;;;;;          ",
+        " 37|               ;;;;;;;;;;;;;;;;          ",
+        " 38|               ;;;;;;;;;;;;;;;;          ",
+        " 39|               ;;;;;;;;;;;;;;;;          ",
+        " 40|               ;;;;;;;;;;;;;;;;          ",
+        " 41|                                         ",
+        " 42|                                         ",
+        " 43|                                         ",
+        " 44|                                         ",
+        " 45|                                         ",
+        " 46|                                         ",
+        " 47|                                         ",
+        " 48|                                         ",
+        " 49|                                         ",
+        " 50|                                         ",
+        " 51|                                         "
+      ]
+    },
+    {
+      "name": "default_window_level_1",
+      "kind": "get_map",
+      "args": {"z": 1},
+      "note": "Centre of level 1; every tile is unexplored.",
+      "expected_lines": [
+        "z=1 x=15..55 y=11..51 of 70x62: all unexplored"
+      ]
+    },
+    {
+      "name": "minimap",
+      "kind": "minimap",
+      "note": "step = ceil(70 / 24) = 3. Level 1 has no explored tile.",
+      "expected_lines": [
+        "minimap step=3 of 70x62",
+        "   |0   1  2  3   4  5  6   ",
+        "   |036925814703692581470369",
+        "  0|                        ",
+        "  3|                        ",
+        "  6|                        ",
+        "  9|                        ",
+        " 12|                        ",
+        " 15|                        ",
+        " 18|          ......        ",
+        " 21|          ......        ",
+        " 24|          ...E..        ",
+        " 27|          ......        ",
+        " 30|          .t....        ",
+        " 33|          ;;;;;;        ",
+        " 36|          ;;;;;;        ",
+        " 39|          ;;;;;;        ",
+        " 42|                        ",
+        " 45|                        ",
+        " 48|                        ",
+        " 51|                        ",
+        " 54|                        ",
+        " 57|                        ",
+        " 60|                        ",
+        "",
+        "minimap z=1 step=3 of 70x62: all unexplored"
+      ]
+    },
+    {
+      "name": "auto_maps_without_windows",
+      "kind": "auto_maps",
+      "note": "No own hero or town: no windows, only the minimaps.",
+      "expected_lines": [
+        "minimap step=3 of 70x62",
+        "   |0   1  2  3   4  5  6   ",
+        "   |036925814703692581470369",
+        "  0|                        ",
+        "  3|                        ",
+        "  6|                        ",
+        "  9|                        ",
+        " 12|                        ",
+        " 15|                        ",
+        " 18|          ......        ",
+        " 21|          ......        ",
+        " 24|          ...E..        ",
+        " 27|          ......        ",
+        " 30|          .t....        ",
+        " 33|          ;;;;;;        ",
+        " 36|          ;;;;;;        ",
+        " 39|          ;;;;;;        ",
+        " 42|                        ",
+        " 45|                        ",
+        " 48|                        ",
+        " 51|                        ",
+        " 54|                        ",
+        " 57|                        ",
+        " 60|                        ",
+        "",
+        "minimap z=1 step=3 of 70x62: all unexplored"
+      ]
+    }
+  ]
+}

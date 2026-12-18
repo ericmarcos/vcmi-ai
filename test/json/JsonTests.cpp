@@ -234,3 +234,42 @@ TEST(JsonTest, floatsWithMoreDigitsThanADoubleHoldsDoNotOverflow)
 	EXPECT_NEAR(json["a"].Float() / 0.12345678901234567890123456789, 1.0, 1e-15);
 	EXPECT_NEAR(json["b"].Float() / 9007199254740993.5, 1.0, 1e-15);
 }
+
+namespace
+{
+JsonNode parseNumber(const std::string & text)
+{
+	JsonParsingSettings settings;
+	settings.mode = JsonParsingSettings::JsonFormatMode::JSON;
+	settings.strict = true;
+	return JsonNode(text.data(), text.size(), settings, "number");
+}
+}
+
+TEST(JsonTest, integerLimitsRoundTrip)
+{
+	for(const std::string text : {"9223372036854775807", "-9223372036854775808"})
+	{
+		const JsonNode node = parseNumber(text);
+		ASSERT_EQ(node.getType(), JsonNode::JsonType::DATA_INTEGER) << text;
+		EXPECT_EQ(node.toCompactString(), text);
+	}
+	EXPECT_EQ(parseNumber("-9223372036854775808").Integer(), std::numeric_limits<si64>::min());
+}
+
+TEST(JsonTest, integersBeyondLimitsSaturate)
+{
+	const JsonNode positive = parseNumber("18446744073709551617");
+	ASSERT_EQ(positive.getType(), JsonNode::JsonType::DATA_INTEGER);
+	EXPECT_EQ(positive.Integer(), std::numeric_limits<si64>::max());
+	const JsonNode negative = parseNumber("-18446744073709551617");
+	ASSERT_EQ(negative.getType(), JsonNode::JsonType::DATA_INTEGER);
+	EXPECT_EQ(negative.Integer(), std::numeric_limits<si64>::min());
+}
+
+TEST(JsonTest, hugeNumberWithFractionKeepsItsMagnitude)
+{
+	const JsonNode node = parseNumber("123456789012345678901234567890.5");
+	ASSERT_EQ(node.getType(), JsonNode::JsonType::DATA_FLOAT);
+	EXPECT_DOUBLE_EQ(node.Float(), 1.2345678901234568e29);
+}

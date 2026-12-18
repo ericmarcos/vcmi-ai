@@ -117,6 +117,7 @@ struct DLL_LINKAGE DecisionRequest
 	std::string model;
 	std::string context; ///< stable instructions (rules); sent before the state
 	JsonNode state; ///< the situation, as JSON
+	std::string map; ///< the adventure map as multiline text, sent apart from the state; empty for none
 	std::string question; ///< what to decide, e.g. "Which action should the player take now?"
 	std::vector<DecisionOption> options; ///< 2..255 options; values must be unique
 	std::chrono::milliseconds timeout{60000};

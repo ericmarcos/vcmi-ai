@@ -22,7 +22,7 @@ Known places, by kind (days of travel per hero; 0 = today):
 Unexplored edges of the known map:
 {{frontier}}
 
-Yesterday:
+{{auto_maps}}Yesterday:
 {{last_turn}}
 
 Your notes:
