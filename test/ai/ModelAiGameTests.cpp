@@ -844,6 +844,53 @@ TEST_F(ModelAiGameTest, specialConditionsNameTheTargetsThePlayerSees)
 		EXPECT_EQ(game["defeat"].String(), MetaString::createFromTextID("core.lcdesc.0").toString(LIBRARY->staticTexts())) << "the map's special defeat text does not apply";
 }
 
+TEST_F(ModelAiGameTest, rulesAndTargetsAgreeForPlayerSpecificObjectives)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	auto & map = gameState()->getMap();
+	map.defeatMessage = MetaString::createFromRawString("Lose on day 30");
+	map.victoryMessage = MetaString::createFromRawString("Collect 2000 gold");
+	EventExpression::OperatorAny victory;
+	for(int human : {1, 0})
+	{
+		EventCondition kind(EventCondition::IS_HUMAN);
+		kind.value = human;
+		EventCondition deadline(EventCondition::DAYS_PASSED);
+		deadline.value = human ? 30 : 60;
+		EventExpression::OperatorAll all;
+		all.expressions.emplace_back(kind);
+		all.expressions.emplace_back(deadline);
+		TriggeredEvent loss;
+		loss.effect.type = EventEffect::DEFEAT;
+		loss.trigger = EventExpression(all);
+		map.triggeredEvents.push_back(loss);
+		all.expressions.back() = EventCondition(EventCondition::HAVE_RESOURCES, human ? 2000 : 5000, GameResID(GameResID::GOLD));
+		victory.expressions.emplace_back(all);
+	}
+	TriggeredEvent win;
+	win.effect.type = EventEffect::VICTORY;
+	win.trigger = EventExpression(victory);
+	map.triggeredEvents.push_back(win);
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	for(bool human : {false, true})
+	{
+		gameState()->players.at(red).human = human;
+		const auto game = view.describeGame();
+		ASSERT_EQ(game["targets"].Vector().size(), 2);
+		EXPECT_EQ(game["targets"][0]["text"].String(), human ? "day 30 has passed" : "day 60 has passed");
+		EXPECT_EQ(game["targets"][1]["text"].String(), human ? "you have 2000 gold" : "you have 5000 gold");
+		EXPECT_NE(game["defeat"].String().find(human ? "30" : "60"), std::string::npos);
+		EXPECT_EQ(game["defeat"].String().find(human ? "60" : "30"), std::string::npos);
+		EXPECT_NE(game["victory"].String().find(human ? "2000" : "5000"), std::string::npos);
+		EXPECT_EQ(game["victory"].String().find(human ? "5000" : "2000"), std::string::npos);
+		EXPECT_EQ(game["days_without_town_limit"].Integer(), 7);
+	}
+}
+
 TEST_F(ModelAiGameTest, townLinesShowTheTavernHeroesTheMageGuildAndGrowth)
 {
 	const int3 townAnchor(12, 10, 0);

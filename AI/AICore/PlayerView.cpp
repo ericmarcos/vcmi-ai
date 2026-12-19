@@ -960,24 +960,15 @@ JsonNode PlayerView::describeGame() const
 	game["map_size"].String() = std::to_string(header->width) + "x" + std::to_string(header->height) + (header->levels() > 1 ? ", " + std::to_string(header->levels()) + " levels" : "");
 	game["victory"].String() = header->victoryMessage.toString(&translator);
 	game["defeat"].String() = header->defeatMessage.toString(&translator);
-	for(const auto & event : header->triggeredEvents)
-	{
-		if(event.effect.type != EventEffect::DEFEAT)
-			continue;
-		event.trigger.morph([&](const EventCondition & condition) -> EventExpression::Variant
-		{
-			if(condition.condition == EventCondition::DAYS_WITHOUT_TOWN)
-				game["days_without_town_limit"].Integer() = condition.value;
-			return condition;
-		});
-	}
-
 	if(const std::string description = GameReference::plainText(header->description.toString(&translator)); !description.empty())
 		game["description"].String() = description;
 
 	// Special victory and defeat conditions, besides the standard ones the rules state; a branch that holds
 	// only for human (or only for AI) players is left out for the other kind
 	const bool human = cc.getPlayerState(playerID)->isHuman();
+	bool filtered = false;
+	bool standardWin = false;
+	std::optional<int> daysWithoutTown;
 	std::function<std::optional<std::string>(const EventExpression::Variant &, bool)> words;
 	words = [&](const EventExpression::Variant & expression, bool negated) -> std::optional<std::string>
 	{
@@ -1004,8 +995,18 @@ JsonNode PlayerView::describeGame() const
 		};
 		if(const auto * value = std::get_if<EventCondition>(&expression))
 		{
-			if(value->condition == EventCondition::IS_HUMAN)
-				return (human == (value->value == 1)) != negated ? std::optional<std::string>("") : std::nullopt;
+			if(value->condition == EventCondition::IS_HUMAN || value->condition == EventCondition::CONST_VALUE)
+			{
+				const bool matches = value->condition == EventCondition::IS_HUMAN ? human == (value->value == 1) : value->value != 0;
+				if(matches != negated)
+					return std::string();
+				filtered = true;
+				return std::nullopt;
+			}
+			if(value->condition == EventCondition::STANDARD_WIN && !negated)
+				standardWin = true;
+			if(value->condition == EventCondition::DAYS_WITHOUT_TOWN && !negated)
+				daysWithoutTown = value->value;
 			return conditionWords(cc, *value, negated, translator);
 		}
 		// Negated parts swap "and" and "or"
@@ -1018,35 +1019,41 @@ JsonNode PlayerView::describeGame() const
 		return std::string();
 	};
 	game["targets"].Vector();
-	bool skippedVictory = false;
-	bool skippedDefeat = false;
-	bool hasVictoryTarget = false;
-	bool hasDefeatTarget = false;
+	// Map headers have one description per outcome, shared by all players.
+	struct Outcome
+	{
+		bool filtered = false;
+		std::vector<std::string> conditions;
+	};
+	Outcome win, loss;
 	for(const auto & event : header->triggeredEvents)
 	{
+		const bool victory = event.effect.type == EventEffect::VICTORY;
+		auto & outcome = victory ? win : loss;
+		filtered = false;
+		standardWin = false;
+		daysWithoutTown.reset();
 		const auto text = words(event.trigger.get(), false);
+		outcome.filtered |= filtered;
 		if(!text)
-		{
-			if(event.effect.type == EventEffect::VICTORY)
-				skippedVictory = true;
-			else
-				skippedDefeat = true;
 			continue;
-		}
+		if(victory && standardWin)
+			outcome.conditions.push_back(MetaString::createFromTextID("core.vcdesc.0").toString(&translator));
+		if(!victory && daysWithoutTown)
+			game["days_without_town_limit"].Integer() = *daysWithoutTown;
 		if(text->empty())
 			continue;
-		const bool victory = event.effect.type == EventEffect::VICTORY;
-		(victory ? hasVictoryTarget : hasDefeatTarget) = true;
+		outcome.conditions.push_back(*text);
 		JsonNode target;
 		target["effect"].String() = victory ? "victory" : "defeat";
 		target["text"].String() = *text;
 		game["targets"].Vector().push_back(target);
 	}
-	// Reset to the standard text only when a special condition was skipped for this player kind and no other applies
-	if(skippedVictory && !hasVictoryTarget)
-		game["victory"].String() = MetaString::createFromTextID("core.vcdesc.0").toString(&translator);
-	if(skippedDefeat && !hasDefeatTarget)
-		game["defeat"].String() = MetaString::createFromTextID("core.lcdesc.0").toString(&translator);
+	if(win.filtered)
+		game["victory"].String() = boost::algorithm::join(win.conditions, " or ");
+	if(loss.filtered)
+		game["defeat"].String() = loss.conditions.empty() ? MetaString::createFromTextID("core.lcdesc.0").toString(&translator)
+			: boost::algorithm::join(loss.conditions, " or ");
 
 	game["enemies"].Vector();
 	game["allies"].Vector();
