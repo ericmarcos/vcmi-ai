@@ -106,6 +106,8 @@ public:
 	/// Markets where the player can trade resources now: our towns with a marketplace, and market objects
 	/// one of our heroes stands on; each with the hero that trades there (null for our towns)
 	static std::vector<std::pair<const IMarket *, const CGHeroInstance *>> resourceMarkets(const CCallback & cc);
+	/// Resolve an artifact against the items for one action. Empty if absent, nullopt if the short key is ambiguous.
+	static std::optional<std::string> resolveArtifactKey(const std::string & key, const std::vector<std::string> & items);
 	/// Legal destinations for a backpack artifact, free slots before swaps.
 	static std::vector<ArtifactPosition> equipSlots(const CGHeroInstance * hero, const ArtifactID & artifact);
 	/// Whether the artifact worn in that slot can be moved into the hero's backpack

@@ -504,6 +504,28 @@ TEST(ModelAiTest, exchangeIsOfferedForEveryHeroThatReachesAnotherToday)
 	EXPECT_FALSE(tool(buildPlanTools(state, prompts, false), "exchange")) << "not today";
 }
 
+TEST(ModelAiTest, artifactActionsRequireScopeOnlyForAmbiguousKeys)
+{
+	const std::vector<std::string> items = {"core:ring", "mod:ring", "mod:boots", "mod:boots"};
+	EXPECT_FALSE(AICore::ActionExecutor::resolveArtifactKey("ring", items));
+	EXPECT_EQ(AICore::ActionExecutor::resolveArtifactKey("core:ring", items), "core:ring");
+	EXPECT_EQ(AICore::ActionExecutor::resolveArtifactKey("mod:ring", items), "mod:ring");
+	EXPECT_EQ(AICore::ActionExecutor::resolveArtifactKey("boots", items), "mod:boots");
+	EXPECT_EQ(AICore::ActionExecutor::resolveArtifactKey("other:ring", items), "");
+
+	JsonNode state = sampleState();
+	auto & hero = state["heroes"].Vector().front();
+	hero["backpack"] = parse(R"(["core:ring","mod:ring","mod:boots"])");
+	hero["equippable"] = hero["backpack"];
+	const auto prompts = shippedPrompts();
+	const auto observation = ChatObservation::build(state, prompts);
+	EXPECT_NE(observation.values.at("heroes").find("backpack: core:ring, mod:ring, boots"), std::string::npos);
+	const auto tools = buildPlanTools(state, prompts, false);
+	const auto * equip = tool(tools, "equip_artifact");
+	ASSERT_TRUE(equip);
+	EXPECT_EQ((*equip)["function"]["parameters"]["properties"]["artifact"]["enum"], parse(R"(["core:ring","mod:boots","mod:ring"])"));
+}
+
 TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 {
 	PromptLibrary prompts = shippedPrompts();

@@ -290,6 +290,12 @@ std::string skillsText(const JsonNode & skills)
 	return names.empty() ? "none" : boost::algorithm::join(names, ", ");
 }
 
+std::string artifactName(const std::string & key, const std::vector<std::string> & items)
+{
+	const auto name = shortKey(key);
+	return AICore::ActionExecutor::resolveArtifactKey(name, items) ? name : key;
+}
+
 std::string keysText(const JsonNode & keys)
 {
 	std::vector<std::string> names;
@@ -366,26 +372,28 @@ std::vector<std::string> heroSummaryLines(const JsonNode & hero, const PromptLib
 	details["specialty"] = hero["specialty"].String();
 	details["skills"] = skillsText(hero["skills"]);
 	details["spells"] = keysText(hero["spells"]);
-	details["artifacts"] = keysText(hero["artifacts"]);
+	std::vector<std::string> items;
+	for(const auto & key : hero["artifacts"].Vector())
+		items.push_back(key.String());
+	for(const auto & key : hero["backpack"].Vector())
+		items.push_back(key.String());
+	std::vector<std::string> worn;
+	const auto & slots = hero["worn_slots"].Vector();
+	const auto & artifacts = hero["artifacts"].Vector();
+	const bool showSlots = !hero["backpack"].Vector().empty() && slots.size() == artifacts.size();
+	for(size_t i = 0; i < artifacts.size(); ++i)
+		worn.push_back((showSlots ? "[" + std::to_string(slots[i].Integer()) + "] " : "") + artifactName(artifacts[i].String(), items));
+	details["artifacts"] = worn.empty() ? "none" : boost::algorithm::join(worn, ", ");
 	details["backpack"] = "";
 	if(!hero["backpack"].Vector().empty())
 	{
-		std::vector<std::string> worn;
-		const auto & slots = hero["worn_slots"].Vector();
-		const auto & artifacts = hero["artifacts"].Vector();
-		if(!slots.empty() && slots.size() == artifacts.size())
-		{
-			for(size_t i = 0; i < slots.size(); ++i)
-				worn.push_back("[" + std::to_string(slots[i].Integer()) + "] " + shortKey(artifacts[i].String()));
-			details["artifacts"] = boost::algorithm::join(worn, ", ");
-		}
 		std::vector<std::string> backpack;
 		for(const auto & key : hero["backpack"].Vector())
 		{
 			std::vector<std::string> targets;
 			for(const auto & slot : hero["equip_slots"][key.String()].Vector())
 				targets.push_back(std::to_string(slot.Integer()));
-			backpack.push_back(shortKey(key.String()) + (targets.empty() ? "" : " slots [" + boost::algorithm::join(targets, ",") + "]"));
+			backpack.push_back(artifactName(key.String(), items) + (targets.empty() ? "" : " slots [" + boost::algorithm::join(targets, ",") + "]"));
 		}
 		details["backpack"] = "; backpack: " + boost::algorithm::join(backpack, ", ");
 	}
@@ -582,11 +590,13 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 			townLines.push_back(PromptLibrary::fill(prompts.line("townRecruit"), {{"creatures", boost::algorithm::join(creatures, ", ")}}));
 		if(!town["upgrades"].Vector().empty())
 			townLines.push_back(PromptLibrary::fill(prompts.line("upgrades"), {{"upgrades", upgradesText(town["upgrades"])}}));
-		std::vector<std::string> sale;
+		std::vector<std::string> sale, saleKeys;
+		for(const auto & item : town["for_sale"].Vector())
+			saleKeys.push_back(item["artifact"].String());
 		for(const auto & item : town["for_sale"].Vector())
 		{
 			const int64_t buyer = item["hero"].Integer();
-			sale.push_back(shortKey(item["artifact"].String()) + " for " + (result.heroNames.count(buyer) ? result.heroNames[buyer] : "#" + std::to_string(buyer))
+			sale.push_back(artifactName(item["artifact"].String(), saleKeys) + " for " + (result.heroNames.count(buyer) ? result.heroNames[buyer] : "#" + std::to_string(buyer))
 				+ " (" + std::to_string(item["cost"].Integer()) + " gold)");
 		}
 		if(!sale.empty())

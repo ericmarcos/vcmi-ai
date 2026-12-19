@@ -449,6 +449,23 @@ std::vector<ArtifactID> ActionExecutor::artifactsForSale(const CCallback & cc, c
 	return result;
 }
 
+std::optional<std::string> ActionExecutor::resolveArtifactKey(const std::string & key, const std::vector<std::string> & items)
+{
+	std::string match;
+	for(const auto & item : items)
+	{
+		if(item == key)
+			return item;
+		const auto colon = item.rfind(':');
+		if(colon == std::string::npos || item.substr(colon + 1) != key)
+			continue;
+		if(!match.empty() && match != item)
+			return std::nullopt;
+		match = item;
+	}
+	return match;
+}
+
 int ActionExecutor::artifactPrice(const ArtifactID & artifact)
 {
 	return artifact == ArtifactID::SPELLBOOK ? GameConstants::SPELLBOOK_GOLD_COST : artifact.toArtifact()->getPrice();
@@ -480,19 +497,6 @@ std::optional<GameResID> resourceByKey(const std::string & key)
 		if(GameResID::encode(resource.getNum()) == key)
 			return resource;
 	return std::nullopt;
-}
-
-std::string artifactKey(const ArtifactID & artifact)
-{
-	return artifact.toArtifact()->getJsonKey();
-}
-
-/// Whether a key names the artifact, with or without the mod prefix the summary text drops
-bool namesArtifact(const ArtifactID & artifact, const std::string & key)
-{
-	const std::string full = artifactKey(artifact);
-	const auto colon = full.rfind(':');
-	return full == key || (colon != std::string::npos && full.substr(colon + 1) == key);
 }
 
 /// Moves count creatures from a slot of one army into another army, or into another slot of the same one,
@@ -1032,13 +1036,28 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		const auto * hero = cc.getHero(ObjectInstanceID(static_cast<int32_t>(action["hero"].Integer())));
 		if(!hero || hero->getOwner() != playerID)
 			return errorResult("no such hero");
-		const std::string & key = action["artifact"].String();
+		std::vector<std::string> items;
+		if(type == "equip_artifact")
+		{
+			for(const auto & info : hero->artifactsInBackpack)
+				if(info.getArt())
+					items.push_back(info.getArt()->getType()->getJsonKey());
+		}
+		else
+		{
+			for(const auto & [slot, info] : hero->artifactsWorn)
+				if(!info.locked && info.getArt())
+					items.push_back(info.getArt()->getType()->getJsonKey());
+		}
+		const auto key = resolveArtifactKey(action["artifact"].String(), items);
+		if(!key)
+			return errorResult("ambiguous artifact name; use the full mod:artifact key");
 		if(type == "equip_artifact")
 		{
 			for(size_t i = 0; i < hero->artifactsInBackpack.size(); ++i)
 			{
 				const auto * artifact = hero->artifactsInBackpack[i].getArt();
-				if(!artifact || !namesArtifact(artifact->getTypeId(), key))
+				if(!artifact || artifact->getType()->getJsonKey() != *key)
 					continue;
 				const auto slots = equipSlots(hero, artifact->getTypeId());
 				if(slots.empty())
@@ -1059,7 +1078,7 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		bool worn = false;
 		for(const auto & [slot, info] : hero->artifactsWorn)
 		{
-			if(info.locked || !info.getArt() || !namesArtifact(info.getArt()->getTypeId(), key))
+			if(info.locked || !info.getArt() || info.getArt()->getType()->getJsonKey() != *key)
 				continue;
 			worn = true;
 			if(!canUnequip(hero, slot))
@@ -1075,9 +1094,16 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		const auto * hero = cc.getHero(ObjectInstanceID(static_cast<int32_t>(action["hero"].Integer())));
 		if(!hero || hero->getOwner() != playerID)
 			return errorResult("no such hero");
-		for(const auto & artifact : artifactsForSale(cc, hero))
+		const auto sale = artifactsForSale(cc, hero);
+		std::vector<std::string> items;
+		for(const auto & artifact : sale)
+			items.push_back(artifact.toArtifact()->getJsonKey());
+		const auto key = resolveArtifactKey(action["artifact"].String(), items);
+		if(!key)
+			return errorResult("ambiguous artifact name; use the full mod:artifact key");
+		for(const auto & artifact : sale)
 		{
-			if(!namesArtifact(artifact, action["artifact"].String()))
+			if(artifact.toArtifact()->getJsonKey() != *key)
 				continue;
 			const int price = artifactPrice(artifact);
 			if(cc.getResourceAmount()[EGameResID::GOLD] < price)
