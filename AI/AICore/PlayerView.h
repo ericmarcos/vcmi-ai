@@ -13,6 +13,8 @@
 #include "../../lib/bonuses/BonusCustomTypes.h"
 #include "../../lib/int3.h"
 
+#include "MapGrid.h"
+
 class CCallback;
 class PathfinderCache;
 
@@ -51,5 +53,10 @@ public:
 	void describeOtherArmy(const CGObjectInstance * obj, JsonNode & entry, const std::vector<const CGHeroInstance *> & heroes) const;
 	/// The first of the heroes whose Visions show the object's details, as the game's windows choose it
 	static const CGHeroInstance * visionsViewer(const CGObjectInstance * obj, BonusSubtypeID subtype, const std::vector<const CGHeroInstance *> & heroes);
+	/// The battles a route starts that the player can foresee: per battle step on an explored tile, its tile, day and the
+	/// visible monsters, heroes and towns it is fought against, each fought once, with id, type, pos and strength as seen
+	JsonNode routeBattles(const std::vector<RouteStep> & route) const;
+	/// The rankings of the Thieves' Guild window of our towns' taverns, as far as the number of taverns we own opens it
+	JsonNode describeThievesGuild() const;
 };
 }

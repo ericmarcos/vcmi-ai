@@ -318,6 +318,44 @@ std::string describeBuilding(const CGTownInstance & town, const BuildingID & bui
 	return text;
 }
 
+std::string describeUnbuiltBuildings(const CGTownInstance & town)
+{
+	const auto & buildings = town.getTown()->buildings;
+	std::vector<std::string> lines;
+	// The boxes of the town hall window: in each, the first building of its chain that is not built yet
+	for(const auto & row : town.getTown()->clientInfo.hallSlots)
+	{
+		for(const auto & box : row)
+		{
+			for(const auto & id : box)
+			{
+				if(!id.hasValue() || !buildings.count(id) || town.hasBuilt(id))
+					continue;
+				const auto & building = buildings.at(id);
+				if(building->mode != CBuilding::BUILD_NORMAL)
+					continue;
+				if(town.forbiddenBuildings.count(id))
+					break;
+				std::string line = "#" + std::to_string(id.getNum()) + " " + shortKey(building->getJsonKey()) + " " + resourcesText(building->resources);
+				// Direct requirements only: the line of each requirement lists its own
+				std::vector<BuildingID> required = building->requirements.getFulfillmentCandidates([&](const BuildingID & other){ return town.hasBuilt(other); });
+				if(building->upgrade != BuildingID::NONE && !town.hasBuilt(building->upgrade))
+					required.insert(required.begin(), building->upgrade);
+				std::vector<std::string> needs;
+				for(const auto & other : required)
+					if(buildings.count(other) && !vstd::contains(needs, shortKey(buildings.at(other)->getJsonKey())))
+						needs.push_back(shortKey(buildings.at(other)->getJsonKey()));
+				if(!needs.empty())
+					line += "; needs " + joined(needs);
+				lines.push_back(line);
+				break;
+			}
+		}
+	}
+	return "next buildings of " + town.getObjectName().toString(LIBRARY->staticTexts()) + " as its town hall shows them (id, key, cost; the unbuilt buildings each needs directly):\n"
+		+ (lines.empty() ? std::string("none") : boost::algorithm::join(lines, "\n"));
+}
+
 std::string lookup(const std::string & kind, const std::string & name, const CGTownInstance * town)
 {
 	Matcher matcher(name);
@@ -358,6 +396,8 @@ std::string lookup(const std::string & kind, const std::string & name, const CGT
 	{
 		if(!town)
 			return "a building lookup needs one of your towns";
+		if(boost::algorithm::iequals(name, "all"))
+			return describeUnbuiltBuildings(*town);
 		for(const auto & [id, building] : town->getTown()->buildings)
 			if(matcher.offer(building->getJsonKey(), {building->getNameTranslated(), std::to_string(id.getNum())},
 				[&](){ return describeBuilding(*town, id); }))

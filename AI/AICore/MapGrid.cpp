@@ -663,6 +663,28 @@ MapReply getMap(const MapRows & rows, const JsonNode & rawArgs, size_t maxChars)
 	return {text, false};
 }
 
+namespace
+{
+/// JSON on one line, without the spaces JsonWriter adds between tokens
+std::string compactJson(const JsonNode & node)
+{
+	std::vector<std::string> parts;
+	switch(node.getType())
+	{
+		case JsonNode::JsonType::DATA_VECTOR:
+			for(const auto & item : node.Vector())
+				parts.push_back(compactJson(item));
+			return "[" + boost::algorithm::join(parts, ",") + "]";
+		case JsonNode::JsonType::DATA_STRUCT:
+			for(const auto & [key, value] : node.Struct())
+				parts.push_back(JsonNode(key).toCompactString() + ":" + compactJson(value));
+			return "{" + boost::algorithm::join(parts, ",") + "}";
+		default:
+			return node.toCompactString();
+	}
+}
+}
+
 std::string pathResultJson(const int3 & start, const int3 & target, const Route & route)
 {
 	std::string result = "{\"x\":" + number(target.x) + ",\"y\":" + number(target.y) + ",\"z\":" + number(target.z) + ",\"reachable\":";
@@ -696,10 +718,25 @@ int routeMovement(const std::vector<RouteStep> & route)
 	return movement;
 }
 
+std::vector<int3> dayStops(const int3 & start, const std::vector<RouteStep> & route)
+{
+	std::vector<int3> stops;
+	int3 current = start;
+	int day = 0;
+	for(const auto & step : route)
+	{
+		for(; day < step.day; ++day)
+			stops.push_back(current);
+		current = step.tile;
+	}
+	return stops;
+}
+
 MapReply findPath(int width, int height, int levels, const JsonNode & rawArgs, size_t maxChars,
 	const std::function<std::optional<int3>(const JsonNode & hero)> & heroTile,
 	const std::function<bool(const int3 &)> & explored,
-	const std::function<Route(const int3 &)> & route)
+	const std::function<Route(const int3 &)> & route,
+	const std::function<JsonNode(const std::vector<RouteStep> &)> & battles)
 {
 	const JsonNode args = withoutNulls(rawArgs);
 	if(auto unknown = unexpectedArgument(args, {"hero", "x", "y", "z", "targets"}))
@@ -748,41 +785,42 @@ MapReply findPath(int width, int height, int levels, const JsonNode & rawArgs, s
 	}
 
 	std::vector<std::string> results;
+	std::vector<std::string> details; // envelope fields of each target, in the order of the format's fields
 	for(const auto & target : targets)
 	{
+		Route found;
 		if(target == *start)
-			results.push_back(pathResultJson(*start, target, std::vector<RouteStep>{}));
-		else if(!explored(target))
-			results.push_back(pathResultJson(*start, target, std::nullopt));
-		else
-			results.push_back(pathResultJson(*start, target, route(target)));
+			found = std::vector<RouteStep>{};
+		else if(explored(target))
+			found = route(target);
+		results.push_back(pathResultJson(*start, target, found));
+
+		std::string extra;
+		if(battles && found)
+		{
+			std::vector<std::string> stops;
+			for(const auto & stop : dayStops(*start, *found))
+				stops.push_back(tileJson(stop));
+			if(!stops.empty())
+				extra += ",\"day_stops\":[" + boost::algorithm::join(stops, ",") + "]";
+			const JsonNode fought = battles(*found);
+			if(!fought.Vector().empty())
+				extra += ",\"battles\":" + compactJson(fought);
+		}
+		details.push_back(extra);
 	}
 	const std::string text = single ? results.front() : "{\"paths\":[" + boost::algorithm::join(results, ",") + "]}";
 	if(text.size() > maxChars)
 		return {"refused: the path reply is " + number(static_cast<int64_t>(text.size())) + " characters, over the limit of " + number(static_cast<int64_t>(maxChars)) + " characters", true};
-	return {text, false};
-}
-
-namespace
-{
-/// JSON on one line, without the spaces JsonWriter adds between tokens
-std::string compactJson(const JsonNode & node)
-{
-	std::vector<std::string> parts;
-	switch(node.getType())
-	{
-		case JsonNode::JsonType::DATA_VECTOR:
-			for(const auto & item : node.Vector())
-				parts.push_back(compactJson(item));
-			return "[" + boost::algorithm::join(parts, ",") + "]";
-		case JsonNode::JsonType::DATA_STRUCT:
-			for(const auto & [key, value] : node.Struct())
-				parts.push_back(JsonNode(key).toCompactString() + ":" + compactJson(value));
-			return "{" + boost::algorithm::join(parts, ",") + "}";
-		default:
-			return node.toCompactString();
-	}
-}
+	if(single)
+		return {text.substr(0, text.size() - 1) + details.front() + "}", false};
+	std::vector<std::string> listed;
+	for(size_t i = 0; i < targets.size(); ++i)
+		if(!details[i].empty())
+			listed.push_back("{\"x\":" + number(targets[i].x) + ",\"y\":" + number(targets[i].y) + ",\"z\":" + number(targets[i].z) + details[i] + "}");
+	if(listed.empty())
+		return {text, false};
+	return {text.substr(0, text.size() - 1) + ",\"details\":[" + boost::algorithm::join(listed, ",") + "]}", false};
 }
 
 MapReply inspectTiles(int width, int height, int levels, const JsonNode & rawArgs, size_t maxChars,
@@ -1018,6 +1056,7 @@ Route HeroRoutes::to(const int3 & tile) const
 		RouteStep step;
 		step.tile = node.coord;
 		step.day = node.turns;
+		step.battle = node.action == EPathNodeAction::BATTLE || node.action == EPathNodeAction::TELEPORT_BATTLE;
 		if(node.isTeleportAction())
 		{
 			step.teleport = true;

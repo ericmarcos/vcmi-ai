@@ -46,24 +46,27 @@ JsonNode sampleState()
 		"income": {"gold": 1000, "wood": 2, "ore": 0, "mercury": 0, "sulfur": 0, "crystal": 0, "gems": 0},
 		"game": {"map_size": "72x72", "victory": "Defeat All Enemies", "defeat": "Lose All Your Towns and Heroes", "days_without_town_limit": 7,
 			"enemies": ["blue"], "allies": [], "day_limit": 60, "hero_cap": 8, "hero_cost": 2500, "buildings_per_day": 1},
-		"heroes": [{"id": 12, "name": "Gelu", "pos": [5, 5, 0], "movement": 1500, "mana": 10, "level": 3, "strength": 1000,
-			"army": [{"creature": "core:pikeman", "count": 20}], "in_town": -1, "in_boat": false,
+		"heroes": [{"id": 12, "name": "Gelu", "pos": [5, 5, 0], "movement": 1500, "max_movement": 1560, "mana": 10, "max_mana": 20, "morale": 1, "luck": 0,
+			"level": 3, "experience_to_next_level": 700, "specialty": "Sharpshooters", "strength": 1000,
+			"army": [{"creature": "core:pikeman", "count": 20}], "slots_used": 1, "slots": 7, "in_town": -1, "in_boat": false,
 			"primary": {"attack": 2, "defence": 1, "spellpower": 1, "knowledge": 1},
-			"skills": [{"skill": "core:leadership", "level": "basic"}], "spells": ["core:magicArrow"], "artifacts": [],
+			"skills": [{"skill": "core:leadership", "level": "basic"}], "spells": ["core:magicArrow"], "artifacts": [], "backpack": ["core:centaurAxe"],
+			"buffs": [{"source": "core:stables", "until": ["this week"]}],
 			"frontier": [{"pos": [9, 9, 0], "cost": 300, "turns": 0, "direction": "southeast", "unexplored": 20}]}],
 		"towns": [{"id": 3, "name": "Steadwick", "faction": "core:castle", "pos": [2, 2, 0], "built_today": false, "visiting_hero": -1,
 			"built": ["core:villageHall", "core:dwellingLvl1"], "hire_hero": "the town has no tavern",
 			"garrison": [], "can_build": [{"id": 7, "name": "core:fort", "cost": {"gold": 2000, "wood": 20}}, {"id": 11, "name": "core:tavern", "cost": {"gold": 500, "wood": 5}, "income_change": {"gold": 500}, "dwelling": {"creature": "core:pikeman", "growth": 14, "upgrade": false}}],
-			"recruit": [{"creature": "core:pikeman", "creature_id": 0, "available": 8, "cost": {"gold": 60}, "ai_value": 80}]}],
+			"recruit": [{"creature": "core:pikeman", "creature_id": 0, "available": 8, "growth": 14, "cost": {"gold": 60}, "ai_value": 80}]}],
 		"objects": [
 			{"id": 40, "type": "mine", "subtype": "core:sawmill", "pos": [6, 5, 0], "owner": "neutral", "reach": {"12": {"turns": 0, "cost": 100, "movement_left": 1100}}},
 			{"id": 41, "type": "monster", "subtype": "core:dragon", "pos": [7, 7, 0], "owner": "neutral", "strength": 5000, "reach": {"12": {"turns": 0, "cost": 200}},
 				"army": [{"creature": "core:blackDragon", "creature_id": 83, "count_range": "1-4"}]},
 			{"id": 42, "type": "hero", "subtype": "core:knight", "pos": [12, 12, 0], "owner": "blue", "strength": 800, "reach": {"12": {"turns": 1, "cost": 900}},
-				"hero_class": "core:knight", "army": [{"creature": "core:griffin", "creature_id": 4, "count_range": "10-19"}]},
-			{"id": 43, "type": "resource", "subtype": "core:gold", "pos": [30, 30, 0], "owner": "neutral", "reach": {"12": {"turns": 9, "cost": 9000}}},
+				"name": "Sorsha", "hero_class": "core:knight", "army": [{"creature": "core:griffin", "creature_id": 4, "count_range": "10-19"}]},
+			{"id": 43, "type": "resource", "subtype": "core:gold", "pos": [30, 30, 0], "owner": "neutral", "reach": {"12": {"turns": 9, "cost": 9000,
+				"guarded_by": [{"id": 41, "type": "monster", "pos": [7, 7, 0], "strength": 5000}]}}},
 			{"id": 44, "type": "mine", "subtype": "core:orePit", "pos": [4, 4, 0], "owner": "red", "reach": {"12": {"turns": 0, "cost": 50}}},
-			{"id": 45, "type": "town", "subtype": "core:tower", "pos": [20, 20, 0], "owner": "neutral", "strength": 900, "reach": {"12": {"turns": 2, "cost": 4000}}},
+			{"id": 45, "type": "town", "subtype": "core:tower", "pos": [20, 20, 0], "owner": "neutral", "strength": 900, "reach": {"12": {"turns": 2, "cost": 4000}}, "fort": "citadel"},
 			{"id": 46, "type": "magicWell", "subtype": "object", "pos": [5, 6, 0], "owner": "neutral", "visited": true, "reach": {"12": {"turns": 0, "cost": 50}}},
 			{"id": 47, "type": "town", "subtype": "core:castle", "pos": [60, 60, 0], "owner": "blue", "strength": 300, "reach": {}}
 		],
@@ -134,21 +137,25 @@ TEST(ModelAiTest, observationIsCompactAndListsKnownPlaces)
 	EXPECT_EQ(v.at("mines"), "1 orePit");
 	EXPECT_NE(v.at("heroes").find("#12 Gelu"), std::string::npos);
 	EXPECT_NE(v.at("heroes").find("20 pikeman"), std::string::npos);
-	EXPECT_NE(v.at("heroes").find("attack 2, defence 1, spellpower 1, knowledge 1; skills: basic leadership; spells: magicArrow; artifacts: none"),
+	EXPECT_NE(v.at("heroes").find("#12 Gelu: at 5,5,0, level 3 (700 experience to the next), movement 1500 of 1560, mana 10 of 20, morale +1, army 20 pikeman (1 of 7 slots, strength 1000)"),
 		std::string::npos) << v.at("heroes");
+	EXPECT_NE(v.at("heroes").find("attack 2, defence 1, spellpower 1, knowledge 1; specialty Sharpshooters; skills: basic leadership; spells: magicArrow; artifacts: none; "
+		"backpack: centaurAxe; temporary bonuses: stables (this week)"), std::string::npos) << v.at("heroes");
 	EXPECT_NE(v.at("towns").find("#11 tavern (500 gold 5 wood; daily income +500 gold; 14 pikeman to recruit each week)"), std::string::npos) << v.at("towns"); // affordable
-	EXPECT_NE(v.at("towns").find("not affordable yet: fort"), std::string::npos);
+	EXPECT_NE(v.at("towns").find("not affordable yet: #7 fort (2000 gold 20 wood)"), std::string::npos);
+	EXPECT_NE(v.at("towns").find("#0 pikeman x8 (60 gold each, +14 a week)"), std::string::npos) << v.at("towns");
 	EXPECT_NE(v.at("towns").find("\n  built: villageHall, dwellingLvl1; hiring a hero: the town has no tavern\n"), std::string::npos) << v.at("towns");
 	EXPECT_NE(v.at("objects").find("#41 monster (dragon)"), std::string::npos);
 	EXPECT_NE(v.at("objects").find("guarded by 1-4 blackDragon (strength 5000)"), std::string::npos) << v.at("objects");
-	EXPECT_NE(v.at("objects").find("#43 resource (gold)"), std::string::npos) << "far places are listed too";
+	EXPECT_NE(v.at("objects").find("#43 resource (gold) at 30,30,0: Gelu 9d (battle on the way with #41 monster at 7,7,0, strength 5000)"),
+		std::string::npos) << v.at("objects");
 	EXPECT_NE(v.at("objects").find("#40 mine (sawmill) at 6,5,0: Gelu 0d (uses 400 of 1500 movement)"), std::string::npos) << v.at("objects");
 	EXPECT_EQ(v.at("objects").find("#44"), std::string::npos) << "our mines are counted under Mines";
 	EXPECT_NE(v.at("objects").find("#46 magicWell (visited)"), std::string::npos);
-	EXPECT_NE(v.at("known_towns").find("#45 town (tower) at 20,20,0, defended (strength 900): Gelu 2d"), std::string::npos);
+	EXPECT_NE(v.at("known_towns").find("#45 town (tower), citadel at 20,20,0, defended (strength 900): Gelu 2d"), std::string::npos) << v.at("known_towns");
 	EXPECT_NE(v.at("known_towns").find("#47 town (castle) [blue]"), std::string::npos);
 	EXPECT_NE(v.at("known_towns").find("no hero of yours can reach it now"), std::string::npos);
-	EXPECT_NE(v.at("threats").find("#42 hero [blue] (knight) at 12,12,0: 10-19 griffin, strength 800"), std::string::npos) << v.at("threats");
+	EXPECT_NE(v.at("threats").find("#42 hero Sorsha [blue] (knight) at 12,12,0: 10-19 griffin, strength 800"), std::string::npos) << v.at("threats");
 	EXPECT_NE(v.at("frontier").find("southeast: towards 9,9,0, 20 unexplored tiles around it"), std::string::npos);
 
 	EXPECT_TRUE(observation.destinations.count("6,5,0"));
@@ -541,6 +548,32 @@ TEST(ModelAiTest, toolCallsBecomePlanSteps)
 	EXPECT_FALSE(toPlanStep(call("lookup", R"({"kind": "building", "name": "fort"})"), observation).error.empty());
 	EXPECT_FALSE(toPlanStep(call("lookup", R"({"kind": "hero", "name": "Gelu"})"), observation).error.empty());
 	EXPECT_FALSE(toPlanStep(call("lookup", R"({"kind": "spell"})"), observation).error.empty());
+}
+
+TEST(ModelAiTest, theThievesGuildIsALookupOnceATavernIsBuilt)
+{
+	PromptLibrary prompts = shippedPrompts();
+	JsonNode state = sampleState();
+	auto kinds = [&]()
+	{
+		const JsonNode tools = buildPlanTools(state, prompts, true);
+		return (*tool(tools, "lookup"))["function"]["parameters"]["properties"]["kind"]["enum"].toCompactString();
+	};
+	EXPECT_EQ(kinds().find("thieves_guild"), std::string::npos) << "no tavern";
+	state["towns"].Vector()[0]["tavern_heroes"].Vector();
+	EXPECT_NE(kinds().find("thieves_guild"), std::string::npos);
+
+	ChatObservation observation = ChatObservation::build(state, prompts);
+	PlanStep guild = toPlanStep(call("lookup", R"({"kind": "thieves_guild"})"), observation);
+	ASSERT_TRUE(guild.error.empty()) << guild.error;
+	EXPECT_EQ(guild.query["kind"].String(), "thieves_guild");
+
+	EXPECT_EQ(thievesGuildText(JsonNode()), "the Thieves' Guild needs a town of yours with a tavern");
+	const std::string text = thievesGuildText(parse(R"({"taverns": 1,
+		"rankings": {"towns": [["red", "blue"]], "heroes": [["blue"], ["red"]]},
+		"best_hero": {"blue": {"name": "Sorsha", "hero_class": "core:knight"}}})"));
+	EXPECT_NE(text.find("\ntowns: red = blue\nheroes: blue, red\nbest hero: blue Sorsha (knight)"), std::string::npos) << text;
+	EXPECT_EQ(text.find("gold"), std::string::npos) << "rows the taverns do not show are left out";
 }
 
 TEST(ModelAiTest, onlyTheNewestSummaryIsSentInFull)

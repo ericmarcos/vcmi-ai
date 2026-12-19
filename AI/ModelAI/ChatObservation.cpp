@@ -19,6 +19,7 @@
 
 namespace
 {
+const std::string THIEVES_GUILD = "thieves_guild";
 const std::vector<std::string> RESOURCE_ORDER = {"gold", "wood", "ore", "mercury", "sulfur", "crystal", "gems"};
 
 std::string shortKey(const std::string & key)
@@ -227,14 +228,92 @@ std::string daysText(int64_t turns)
 	return std::to_string(turns) + "d";
 }
 
-/// "0d (uses 420 of 1560 movement)" for today, "2d" otherwise
+/// " (battle with #41 monster at 7,7,0, strength 5000)" for the visible armies a route fights on the way
+std::string battlesText(const JsonNode & foes)
+{
+	std::vector<std::string> battles;
+	for(const auto & foe : foes.Vector())
+		battles.push_back("#" + std::to_string(foe["id"].Integer()) + " " + foe["type"].String() + " at " + tileText(foe["pos"])
+			+ (foe["strength"].isNull() ? "" : ", strength " + std::to_string(foe["strength"].Integer())));
+	return battles.empty() ? "" : " (battle on the way with " + boost::algorithm::join(battles, "; ") + ")";
+}
+
+/// "0d (uses 420 of 1560 movement)" for today, "2d" otherwise, and the battles on the way
 std::string reachText(const JsonNode & reach, int64_t heroMovement)
 {
 	const int64_t turns = reach["turns"].Integer();
+	const std::string battles = battlesText(reach["guarded_by"]);
 	if(turns != 0 || reach["movement_left"].isNull())
-		return daysText(turns);
-	return daysText(turns) + " (uses " + std::to_string(heroMovement - reach["movement_left"].Integer()) + " of " + std::to_string(heroMovement) + " movement)";
+		return daysText(turns) + battles;
+	return daysText(turns) + " (uses " + std::to_string(heroMovement - reach["movement_left"].Integer()) + " of " + std::to_string(heroMovement) + " movement)" + battles;
 }
+
+std::string signedText(int64_t value)
+{
+	return (value > 0 ? "+" : "") + std::to_string(value);
+}
+
+/// ", morale +1, luck -1" without the values that are 0
+std::string moraleLuckText(const JsonNode & entry)
+{
+	std::string text;
+	for(const std::string name : {"morale", "luck"})
+		if(entry[name].Integer() != 0)
+			text += ", " + name + " " + signedText(entry[name].Integer());
+	return text;
+}
+
+std::string skillsText(const JsonNode & skills)
+{
+	std::vector<std::string> names;
+	for(const auto & skill : skills.Vector())
+		names.push_back(skill["level"].String() + " " + shortKey(skill["skill"].String()));
+	return names.empty() ? "none" : boost::algorithm::join(names, ", ");
+}
+
+std::string keysText(const JsonNode & keys)
+{
+	std::vector<std::string> names;
+	for(const auto & key : keys.Vector())
+		names.push_back(shortKey(key.String()));
+	return names.empty() ? "none" : boost::algorithm::join(names, ", ");
+}
+}
+
+std::string thievesGuildText(const JsonNode & guild)
+{
+	if(guild.isNull())
+		return "the Thieves' Guild needs a town of yours with a tavern";
+	static const std::vector<std::pair<std::string, std::string>> rows = {
+		{"towns", "towns"}, {"heroes", "heroes"}, {"gold", "gold"}, {"wood_and_ore", "wood and ore"}, {"rare_resources", "mercury, sulfur, crystal and gems"},
+		{"obelisks", "obelisks visited"}, {"artifacts", "artifacts"}, {"army_strength", "army strength"}, {"income", "income"}};
+	std::vector<std::string> lines;
+	lines.push_back("Thieves' Guild rankings, first place first (" + std::to_string(guild["taverns"].Integer()) + " taverns; more taverns show more rows):");
+	for(const auto & [key, label] : rows)
+	{
+		if(guild["rankings"][key].isNull())
+			continue;
+		std::vector<std::string> places;
+		for(const auto & place : guild["rankings"][key].Vector())
+		{
+			std::vector<std::string> colours;
+			for(const auto & colour : place.Vector())
+				colours.push_back(colour.String());
+			places.push_back(boost::algorithm::join(colours, " = "));
+		}
+		lines.push_back(label + ": " + boost::algorithm::join(places, ", "));
+	}
+	std::vector<std::string> heroes;
+	for(const auto & [colour, hero] : guild["best_hero"].Struct())
+		heroes.push_back(colour + " " + hero["name"].String() + " (" + shortKey(hero["hero_class"].String()) + (hero["primary"].isNull() ? "" : "; " + primaryText(hero["primary"])) + ")");
+	if(!heroes.empty())
+		lines.push_back("best hero: " + boost::algorithm::join(heroes, ", "));
+	std::vector<std::string> creatures;
+	for(const auto & [colour, creature] : guild["best_creature"].Struct())
+		creatures.push_back(colour + " " + shortKey(creature.String()));
+	if(!creatures.empty())
+		lines.push_back("best creature: " + boost::algorithm::join(creatures, ", "));
+	return boost::algorithm::join(lines, "\n");
 }
 
 ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibrary & prompts)
@@ -298,9 +377,14 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		v["name"] = hero["name"].String();
 		v["pos"] = tileText(hero["pos"]);
 		v["level"] = std::to_string(hero["level"].Integer());
+		v["next_level"] = hero["experience_to_next_level"].isNull() ? "" : " (" + std::to_string(hero["experience_to_next_level"].Integer()) + " experience to the next)";
 		v["movement"] = std::to_string(hero["movement"].Integer());
+		v["max_movement"] = std::to_string(hero["max_movement"].Integer());
 		v["mana"] = std::to_string(hero["mana"].Integer());
+		v["max_mana"] = std::to_string(hero["max_mana"].Integer());
+		v["morale_luck"] = moraleLuckText(hero);
 		v["army"] = armyText(hero["army"]);
+		v["slots"] = std::to_string(hero["slots_used"].Integer()) + " of " + std::to_string(hero["slots"].Integer());
 		v["strength"] = std::to_string(hero["strength"].Integer());
 		auto town = townNames.find(hero["in_town"].Integer());
 		v["in_town"] = town == townNames.end() ? "" : hero["in_garrison"].Bool() ? ", in the garrison of " + town->second
@@ -311,20 +395,22 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 
 		if(hero["primary"].isNull())
 			continue;
-		std::vector<std::string> skills;
-		for(const auto & skill : hero["skills"].Vector())
-			skills.push_back(skill["level"].String() + " " + shortKey(skill["skill"].String()));
-		std::vector<std::string> spells;
-		for(const auto & spell : hero["spells"].Vector())
-			spells.push_back(shortKey(spell.String()));
-		std::vector<std::string> artifacts;
-		for(const auto & artifact : hero["artifacts"].Vector())
-			artifacts.push_back(shortKey(artifact.String()));
 		std::map<std::string, std::string> details;
 		details["primary"] = primaryText(hero["primary"]);
-		details["skills"] = skills.empty() ? "none" : boost::algorithm::join(skills, ", ");
-		details["spells"] = spells.empty() ? "none" : boost::algorithm::join(spells, ", ");
-		details["artifacts"] = artifacts.empty() ? "none" : boost::algorithm::join(artifacts, ", ");
+		details["specialty"] = hero["specialty"].String();
+		details["skills"] = skillsText(hero["skills"]);
+		details["spells"] = keysText(hero["spells"]);
+		details["artifacts"] = keysText(hero["artifacts"]);
+		details["backpack"] = hero["backpack"].Vector().empty() ? "" : "; backpack: " + keysText(hero["backpack"]);
+		std::vector<std::string> buffs;
+		for(const auto & buff : hero["buffs"].Vector())
+		{
+			std::vector<std::string> until;
+			for(const auto & time : buff["until"].Vector())
+				until.push_back(time.String());
+			buffs.push_back(shortKey(buff["source"].String()) + " (" + boost::algorithm::join(until, ", ") + ")");
+		}
+		details["buffs"] = buffs.empty() ? "" : "; temporary bonuses: " + boost::algorithm::join(buffs, ", ");
 		heroLines.push_back(PromptLibrary::fill(prompts.line("heroDetails"), details));
 		for(const auto & spell : hero["adventure_spells"].Vector())
 			heroLines.push_back(spellLine(spell));
@@ -343,6 +429,7 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 			recruitable[option["town"].Integer()].push_back("#" + std::to_string(option["creature"].Integer()));
 	}
 	std::vector<std::string> townLines;
+	bool tavernShown = false; // the tavern offers the same heroes in each of the player's towns
 	for(const auto & town : state["towns"].Vector())
 	{
 		const int64_t townID = town["id"].Integer();
@@ -354,6 +441,8 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		v["garrison"] = armyText(town["garrison"]);
 		const int64_t visiting = town["visiting_hero"].Integer();
 		v["visiting"] = result.heroNames.count(visiting) ? ", visited by " + result.heroNames[visiting] + " (#" + std::to_string(visiting) + ")" : "";
+		const int64_t garrisoned = town["garrison_hero"].Integer();
+		v["garrison_hero"] = result.heroNames.count(garrisoned) ? ", garrison hero " + result.heroNames[garrisoned] + " (#" + std::to_string(garrisoned) + ")" : "";
 		v["built_today"] = town["built_today"].Bool() ? ", already built today" : "";
 		townLines.push_back(PromptLibrary::fill(prompts.line("town"), v));
 		if(!town["hire_hero"].isNull())
@@ -365,6 +454,32 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 			builtValues["buildings"] = built.empty() ? "nothing" : boost::algorithm::join(built, ", ");
 			builtValues["hire"] = town["hire_hero"].String();
 			townLines.push_back(PromptLibrary::fill(prompts.line("townBuilt"), builtValues));
+		}
+		if(town["mage_guild_all_spells"].Bool())
+			townLines.push_back(PromptLibrary::fill(prompts.line("townMageGuild"), {{"spells", "every spell of the game"}}));
+		else if(!town["mage_guild_spells"].Vector().empty())
+		{
+			std::vector<std::string> levels;
+			for(size_t level = 0; level < town["mage_guild_spells"].Vector().size(); ++level)
+				levels.push_back("level " + std::to_string(level + 1) + ": " + keysText(town["mage_guild_spells"].Vector()[level]));
+			townLines.push_back(PromptLibrary::fill(prompts.line("townMageGuild"), {{"spells", boost::algorithm::join(levels, "; ")}}));
+		}
+		if(!tavernShown && !town["tavern_heroes"].Vector().empty())
+		{
+			tavernShown = true;
+			for(const auto & candidate : town["tavern_heroes"].Vector())
+			{
+				std::map<std::string, std::string> c;
+				c["name"] = candidate["name"].String();
+				c["hero_class"] = shortKey(candidate["hero_class"].String());
+				c["level"] = std::to_string(candidate["level"].Integer());
+				c["specialty"] = candidate["specialty"].String();
+				c["primary"] = primaryText(candidate["primary"]);
+				c["skills"] = skillsText(candidate["skills"]);
+				c["army"] = armyText(candidate["army"]);
+				c["strength"] = std::to_string(candidate["strength"].Integer());
+				townLines.push_back(PromptLibrary::fill(prompts.line("tavernHero"), c));
+			}
 		}
 
 		const auto & affordable = buildable[townID];
@@ -383,8 +498,8 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 			text += ")";
 			if(vstd::contains(affordable, id))
 				buildings.push_back(text);
-			else if(later.size() < 6)
-				later.push_back(shortKey(building["name"].String()));
+			else
+				later.push_back(id + " " + shortKey(building["name"].String()) + " (" + costText(building["cost"]) + ")");
 		}
 		std::string buildText = buildings.empty() ? "nothing affordable" : boost::algorithm::join(buildings, ", ");
 		if(!later.empty())
@@ -399,7 +514,8 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 			if(offer["available"].Integer() <= 0)
 				continue;
 			creatures.push_back(id + " " + shortKey(offer["creature"].String()) + " x" + std::to_string(offer["available"].Integer())
-				+ " (" + costText(offer["cost"]) + " each" + (vstd::contains(recruitable[townID], id) ? "" : ", not affordable") + ")");
+				+ " (" + costText(offer["cost"]) + " each" + (vstd::contains(recruitable[townID], id) ? "" : ", not affordable")
+				+ (offer["growth"].isNull() ? "" : ", +" + std::to_string(offer["growth"].Integer()) + " a week") + ")");
 		}
 		if(!creatures.empty())
 			townLines.push_back(PromptLibrary::fill(prompts.line("townRecruit"), {{"creatures", boost::algorithm::join(creatures, ", ")}}));
@@ -483,12 +599,13 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		{
 			result.visibleEnemyHeroes.insert(object["id"].Integer());
 			std::map<std::string, std::string> v;
-			v["what"] = "#" + std::to_string(object["id"].Integer()) + " hero [" + owner + "]"
-				+ (object["hero_class"].isNull() ? "" : " (" + shortKey(object["hero_class"].String()) + ")");
+			v["what"] = "#" + std::to_string(object["id"].Integer()) + " hero" + (object["name"].isNull() ? "" : " " + object["name"].String())
+				+ " [" + owner + "]" + (object["hero_class"].isNull() ? "" : " (" + shortKey(object["hero_class"].String()) + ")");
 			v["pos"] = tileText(object["pos"]);
 			v["strength"] = std::to_string(object["strength"].Integer());
 			const std::string army = otherArmyText(object["army"]);
-			v["army"] = (army.empty() ? "army not seen" : army) + (object["primary"].isNull() ? "" : "; " + primaryText(object["primary"]));
+			v["army"] = (army.empty() ? "army not seen" : army) + (object["primary"].isNull() ? "" : "; " + primaryText(object["primary"]))
+				+ (object["mana"].isNull() ? "" : ", mana " + std::to_string(object["mana"].Integer()) + moraleLuckText(object));
 			v["distance"] = placeReach(place);
 			threatLines.push_back(PromptLibrary::fill(prompts.line("threat"), v));
 			addDestination(place, object["strength"].Integer());
@@ -511,6 +628,12 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		const int64_t strength = object["strength"].Integer();
 		std::map<std::string, std::string> v;
 		v["place"] = "#" + std::to_string(object["id"].Integer()) + " " + objectWhat(object, me);
+		if(!object["fort"].isNull())
+			v["place"] += object["fort"].String() == "none" ? ", no fort" : ", " + object["fort"].String();
+		if(!object["gold_income"].isNull())
+			v["place"] += ", income " + std::to_string(object["gold_income"].Integer()) + " gold";
+		if(object["garrisoned_hero"].Bool())
+			v["place"] += ", hero in the garrison";
 		v["pos"] = tileText(object["pos"]);
 		v["strength"] = strength > 0 ? defendersText(object, "defended", strength) : ", no defenders";
 		v["reach"] = placeReach(place);
@@ -723,8 +846,14 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 		properties["kind"]["type"].String() = "string";
 		for(const auto & kind : AICore::GameReference::lookupKinds())
 			properties["kind"]["enum"].Vector().emplace_back(kind);
+		for(const auto & town : state["towns"].Vector())
+			if(!town["tavern_heroes"].isNull())
+			{
+				properties["kind"]["enum"].Vector().emplace_back(THIEVES_GUILD);
+				break;
+			}
 		properties["name"]["type"].String() = "string";
-		properties["name"]["description"].String() = "its name, or its key as the summary writes it";
+		properties["name"]["description"].String() = "its name, or its key as the summary writes it; for a building, \"all\" lists the town's unbuilt buildings; any text for thieves_guild";
 		std::set<int64_t> towns;
 		for(const auto & town : state["towns"].Vector())
 			towns.insert(town["id"].Integer());
@@ -864,10 +993,18 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 	}
 	if(call.name == "lookup")
 	{
-		const auto & kinds = AICore::GameReference::lookupKinds();
+		auto kinds = AICore::GameReference::lookupKinds();
+		kinds.push_back(THIEVES_GUILD);
 		if(!args["kind"].isString() || !vstd::contains(kinds, args["kind"].String()))
 		{
 			step.error = "'kind' must be one of " + boost::algorithm::join(kinds, ", ");
+			return step;
+		}
+		if(args["kind"].String() == THIEVES_GUILD)
+		{
+			step.query["kind"] = args["kind"];
+			step.query["name"].String() = "";
+			step.label = "lookup " + THIEVES_GUILD;
 			return step;
 		}
 		if(!args["name"].isString() || args["name"].String().empty())

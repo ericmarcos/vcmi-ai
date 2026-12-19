@@ -185,6 +185,16 @@ JsonNode CoreAdventureAI::describeTile(const int3 & tile) const
 	return view->describeTile(tile);
 }
 
+JsonNode CoreAdventureAI::routeBattles(const std::vector<RouteStep> & route) const
+{
+	return view->routeBattles(route);
+}
+
+JsonNode CoreAdventureAI::describeThievesGuild() const
+{
+	return view->describeThievesGuild();
+}
+
 void CoreAdventureAI::finish()
 {
 	status.setGameEnded();

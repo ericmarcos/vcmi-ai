@@ -45,6 +45,9 @@ struct ChatObservation
 	static ChatObservation build(const JsonNode & state, const PromptLibrary & prompts);
 };
 
+/// The text of a thieves_guild lookup, from PlayerView::describeThievesGuild
+std::string thievesGuildText(const JsonNode & guild);
+
 /// One step of a plan, converted from a tool call
 struct PlanStep
 {

@@ -239,7 +239,14 @@ std::vector<const CGObjectInstance *> ActionExecutor::visibleAttackersToday(cons
 
 bool ActionExecutor::canBuildNow(const CCallback & cc, const CGTownInstance * town, const BuildingID & building)
 {
-	if(cc.canBuildStructure(town, building) != EBuildingState::ALLOWED)
+	return cc.canBuildStructure(town, building) == EBuildingState::ALLOWED && canBuildWhenAffordable(cc, town, building);
+}
+
+bool ActionExecutor::canBuildWhenAffordable(const CCallback & cc, const CGTownInstance * town, const BuildingID & building)
+{
+	// canBuildStructure checks the day's building before the resources
+	const EBuildingState state = cc.canBuildStructure(town, building);
+	if(state != EBuildingState::ALLOWED && state != EBuildingState::NO_RESOURCES && state != EBuildingState::CANT_BUILD_TODAY)
 		return false;
 	// The checks CGameHandler::buildStructure makes beyond canBuildStructure
 	auto it = town->getTown()->buildings.find(building);

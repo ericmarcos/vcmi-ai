@@ -81,6 +81,8 @@ public:
 	/// Whether the server would build it now: canBuildStructure allows it and it is built the normal
 	/// way (not an automatic or special building, and a grail building only with the grail in town)
 	static bool canBuildNow(const CCallback & cc, const CGTownInstance * town, const BuildingID & building);
+	/// Whether canBuildNow would hold if the player could afford the building and the town had not built today
+	static bool canBuildWhenAffordable(const CCallback & cc, const CGTownInstance * town, const BuildingID & building);
 	/// Why the server would refuse to hire a hero in our town now (the checks of HeroPoolProcessor::hireHero),
 	/// or an empty string if it would hire one
 	static std::string hireHeroProblem(const CCallback & cc, const CGTownInstance * town);

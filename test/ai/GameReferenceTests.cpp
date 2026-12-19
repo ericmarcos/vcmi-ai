@@ -103,3 +103,24 @@ TEST_F(GameReferenceTownTest, buildingsListTheirUnbuiltRequirements)
 	EXPECT_EQ(GameReference::lookup("building", "dwellingLvl7", towns[0]), text);
 	EXPECT_EQ(GameReference::lookup("building", "#36", towns[0]), text);
 }
+
+TEST_F(GameReferenceTownTest, allListsTheTownHallWithCostsAndRequirements)
+{
+	const PlayerColor player(0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder
+		.size(36, false)
+		.playerActive(player)
+		.town(int3(10, 10, 0), FactionID::CASTLE, player)
+		.hero(int3(9, 11, 0), HeroTypeID(0), player);
+	startWithMap(std::move(builder));
+	auto towns = findAll<CGTownInstance>();
+	ASSERT_EQ(towns.size(), 1);
+
+	const std::string text = GameReference::lookup("building", "all", towns[0]);
+	EXPECT_NE(text.find("\n#36 dwellingLvl7 10 mercury 10 sulfur 10 crystal 10 gems 20000 gold; needs dwellingLvl5"), std::string::npos) << text;
+	EXPECT_NE(text.find("\n#0 mageGuild1 5 wood 5 ore 2000 gold\n"), std::string::npos) << text;
+	EXPECT_EQ(text.find(" mageGuild2 "), std::string::npos) << "a box shows the next building of its chain: " << text;
+	EXPECT_EQ(text.find(" villageHall "), std::string::npos) << "built buildings are not listed: " << text;
+	EXPECT_LE(text.size(), 1500) << "fits a lookup result: " << text;
+}

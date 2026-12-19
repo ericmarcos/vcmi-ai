@@ -39,8 +39,11 @@ std::string describeSkill(const CSkill & skill);
 std::string describeArtifact(const CArtifact & artifact);
 /// Cost, effects and requirements of a building of the town, with which requirements are not built yet
 std::string describeBuilding(const CGTownInstance & town, const BuildingID & building);
+/// The town hall window as text: per box, the first unbuilt building of its chain, with id, key, cost and its unbuilt direct requirements
+std::string describeUnbuiltBuildings(const CGTownInstance & town);
 
 /// Describes the entity of a kind (see lookupKinds) named by its JSON key (with or without mod scope) or its
-/// name, in any case; buildings are looked up in the town, also as "#id". Returns why nothing matched otherwise
+/// name, in any case; buildings are looked up in the town, also as "#id", and "all" lists the next building of each box of its town hall.
+/// Returns why nothing matched otherwise
 std::string lookup(const std::string & kind, const std::string & name, const CGTownInstance * town);
 }

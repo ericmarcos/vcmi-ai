@@ -22,6 +22,7 @@ namespace AICore
 {
 class ActionExecutor;
 class PlayerView;
+struct RouteStep;
 
 /// Adventure AI that sees the game through PlayerView, acts through ActionExecutor and waits for
 /// the server with ServerStatus. Front ends only decide: ExternalAI asks a process over a socket,
@@ -55,6 +56,10 @@ protected:
 	JsonNode describeGame() const;
 	/// What the player sees of an explored tile (PlayerView::describeTile); call with the game-state lock held
 	JsonNode describeTile(const int3 & tile) const;
+	/// The battles of a route the player can foresee (PlayerView::routeBattles); call with the game-state lock held
+	JsonNode routeBattles(const std::vector<RouteStep> & route) const;
+	/// The Thieves' Guild rankings our taverns show (PlayerView::describeThievesGuild); call with the game-state lock held
+	JsonNode describeThievesGuild() const;
 	/// Minimap cells of every later "state" (map format 1 default: 24)
 	void setMinimapCells(int cells);
 	/// Runs a request on a task thread: callbacks on the network thread must not wait for answers to their own requests

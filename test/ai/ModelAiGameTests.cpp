@@ -22,7 +22,11 @@
 #include "../../lib/CPlayerState.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/bonuses/Bonus.h"
+#include "../../lib/bonuses/BonusSelector.h"
 #include "../../lib/entities/hero/CHero.h"
+#include "../../lib/entities/hero/CHeroHandler.h"
+#include "../../lib/entities/artifact/CArtifact.h"
+#include "../../lib/spells/CSpellHandler.h"
 #include "../../lib/mapObjects/army/CArmedInstance.h"
 #include "../../lib/bonuses/BonusCustomTypes.h"
 #include "../../lib/callback/CCallback.h"
@@ -48,6 +52,16 @@ JsonNode tileJson(const int3 & tile)
 	for(int value : {tile.x, tile.y, tile.z})
 		result.Vector().emplace_back(JsonNode(static_cast<int64_t>(value)));
 	return result;
+}
+
+/// chat.json as shipped (tests run from the build's bin folder, which links config/)
+PromptLibrary shippedPrompts()
+{
+	std::ifstream file("config/ai/chat.json");
+	std::stringstream text;
+	text << file.rdbuf();
+	const std::string data = text.str().empty() ? "{}" : text.str();
+	return PromptLibrary::fromData(JsonNode(data.data(), data.size(), "chat.json"), {});
 }
 
 char drawnAt(const MapGrid & grid, const int3 & tile)
@@ -761,4 +775,299 @@ TEST_F(ModelAiGameTest, specialConditionsNameTheTargetsThePlayerSees)
 		EXPECT_EQ(targets[1]["text"].String(), "day 30 has passed");
 	else
 		EXPECT_EQ(game["defeat"].String(), MetaString::createFromTextID("core.lcdesc.0").toString(LIBRARY->staticTexts())) << "the map's special defeat text does not apply";
+}
+
+TEST_F(ModelAiGameTest, townLinesShowTheTavernHeroesTheMageGuildAndGrowth)
+{
+	const int3 townAnchor(12, 10, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.town(townAnchor, FactionID::CASTLE, red)
+		.hero(int3(20, 20, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * town = expectAt<CGTownInstance>(townAnchor);
+	ASSERT_NE(town, nullptr);
+	town->addBuilding(BuildingID::TAVERN);
+	town->addBuilding(BuildingID::MAGES_GUILD_1);
+	town->addBuilding(BuildingID::DWELL_LVL_1);
+
+	SetAvailableHero offer;
+	offer.slotID = TavernHeroSlot::NATIVE;
+	offer.roleID = TavernSlotRole::FULL_ARMY;
+	offer.player = red;
+	offer.hid = HeroTypeID(5);
+	offer.army.setCreature(SlotID(0), CreatureID(0), 12);
+	offer.replenishPoints = true;
+	apply(offer);
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode townEntry = view.describeTown(town);
+
+	ASSERT_EQ(townEntry["tavern_heroes"].Vector().size(), 1) << townEntry["tavern_heroes"].toCompactString();
+	const JsonNode & candidate = townEntry["tavern_heroes"].Vector().front();
+	EXPECT_EQ(candidate["name"].String(), HeroTypeID(5).toHeroType()->getNameTranslated());
+	EXPECT_EQ(candidate["specialty"].String(), HeroTypeID(5).toHeroType()->getSpecialtyNameTranslated());
+	EXPECT_EQ(candidate["army"].Vector().front()["count"].Integer(), 12);
+	EXPECT_FALSE(candidate["primary"].isNull());
+
+	ASSERT_EQ(townEntry["mage_guild_spells"].Vector().size(), 1);
+	const auto & levelOne = townEntry["mage_guild_spells"].Vector().front().Vector();
+	EXPECT_EQ(levelOne.size(), static_cast<size_t>(town->spellsAtLevel(1, false)));
+	EXPECT_EQ(levelOne.front().String(), town->spells.at(0).at(0).toSpell()->getJsonKey());
+
+	bool growthListed = false;
+	for(const auto & offerEntry : townEntry["recruit"].Vector())
+		if(offerEntry["level"].Integer() == 0)
+		{
+			growthListed = true;
+			EXPECT_EQ(offerEntry["growth"].Integer(), town->creatureGrowth(0));
+		}
+	EXPECT_TRUE(growthListed) << townEntry["recruit"].toCompactString();
+
+	// Without the resources the fort waits in the summary with its id and cost
+	JsonNode state;
+	state["player"].String() = "red";
+	state["day"].Integer() = 1;
+	state["towns"].Vector().push_back(townEntry);
+	const std::string towns = ChatObservation::build(state, shippedPrompts()).values.at("towns");
+	EXPECT_NE(towns.find("  tavern hero " + candidate["name"].String() + " ("), std::string::npos) << towns;
+	EXPECT_NE(towns.find("  mage guild spells: level 1: "), std::string::npos) << towns;
+	EXPECT_NE(towns.find("not affordable yet: #" + std::to_string(BuildingID(BuildingID::MAGES_GUILD_2).getNum()) + " mageGuild2 ("), std::string::npos) << towns;
+	EXPECT_EQ(towns.find("tavern hero", towns.find("tavern hero") + 1), std::string::npos) << "the tavern heroes are listed once";
+}
+
+TEST_F(ModelAiGameTest, heroLinesShowLimitsBackpackAndTemporaryBonuses)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.heroBackpack({ArtifactID(7)});
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+
+	GiveBonus stables(GiveBonus::ETarget::OBJECT, hero->id, Bonus(BonusDuration::ONE_WEEK, BonusType::MOVEMENT, BonusSource::OBJECT_TYPE, 400,
+		BonusSourceID(MapObjectID(MapObjectID::STABLES)), BonusCustomSubtype::heroMovementLand));
+	apply(stables);
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode entry = view.describeHero(hero);
+	EXPECT_EQ(entry["max_movement"].Integer(), hero->movementPointsLimit());
+	EXPECT_EQ(entry["max_mana"].Integer(), hero->manaLimit());
+	EXPECT_EQ(entry["experience_to_next_level"].Integer(), LIBRARY->heroh->reqExp(hero->level + 1) - hero->exp);
+	EXPECT_EQ(entry["slots"].Integer(), GameConstants::ARMY_SIZE);
+	ASSERT_EQ(entry["backpack"].Vector().size(), 1);
+	EXPECT_EQ(entry["backpack"].Vector().front().String(), ArtifactID(ArtifactID(7)).toArtifact()->getJsonKey());
+	ASSERT_EQ(entry["buffs"].Vector().size(), 1) << entry["buffs"].toCompactString();
+	EXPECT_EQ(entry["buffs"].Vector().front()["source"].String(), MapObjectID::encode(MapObjectID::STABLES));
+	EXPECT_EQ(entry["buffs"].Vector().front()["until"].Vector().front().String(), "this week");
+
+	JsonNode state;
+	state["player"].String() = "red";
+	state["day"].Integer() = 1;
+	state["heroes"].Vector().push_back(entry);
+	const std::string heroes = ChatObservation::build(state, shippedPrompts()).values.at("heroes");
+	EXPECT_NE(heroes.find(", movement " + std::to_string(hero->movementPointsRemaining()) + " of " + std::to_string(hero->movementPointsLimit())), std::string::npos) << heroes;
+	EXPECT_NE(heroes.find(", mana " + std::to_string(hero->mana) + " of " + std::to_string(hero->manaLimit())), std::string::npos) << heroes;
+	EXPECT_NE(heroes.find("; backpack: centaurAxe; temporary bonuses: stables (this week)"), std::string::npos) << heroes;
+}
+
+TEST_F(ModelAiGameTest, enemyTownsAndHeroesShowWhatTheirWindowsShow)
+{
+	const int3 enemyTown(10, 25, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue)
+		.town(enemyTown, FactionID::CASTLE, blue)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.hero(int3(20, 20, 0), HeroTypeID(3), blue);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * town = expectAt<CGTownInstance>(enemyTown);
+	ASSERT_NE(town, nullptr);
+	town->addBuilding(BuildingID::FORT);
+	town->addBuilding(BuildingID::CITADEL);
+	const auto * enemyHero = findHeroByOwner(blue);
+	ASSERT_NE(enemyHero, nullptr);
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode state = view.describeState(JsonNode());
+	bool townSeen = false;
+	bool heroSeen = false;
+	for(const auto & object : state["objects"].Vector())
+	{
+		if(object["id"].Integer() == town->id.getNum())
+		{
+			townSeen = true;
+			EXPECT_EQ(object["fort"].String(), "citadel");
+			EXPECT_TRUE(object["hall_level"].isNull()) << "the details need Visions or the Thieves' Guild window";
+		}
+		if(object["id"].Integer() == enemyHero->id.getNum())
+		{
+			heroSeen = true;
+			EXPECT_EQ(object["name"].String(), enemyHero->getHeroType()->getNameTranslated());
+		}
+	}
+	EXPECT_TRUE(townSeen);
+	EXPECT_TRUE(heroSeen);
+}
+
+TEST_F(ModelAiGameTest, routesAndPlacesNameTheVisibleBattlesOnTheWay)
+{
+	const int3 guarded(13, 10, 0); // guarded by the monster at (14, 11, 0)
+	const int3 nextToGuard(13, 12, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.monster(int3(14, 11, 0), CreatureID(12), 20)
+		.resource(nextToGuard, GameResID::WOOD, 5)
+		.garrison(int3(25, 25, 0), red, {}, true)
+		.monster(int3(25, 26, 0), CreatureID(12), 20);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	const auto * monster = findObjectAt(int3(14, 11, 0));
+	const auto * wood = findObjectAt(nextToGuard);
+	const auto * exit = findObjectAt(int3(25, 25, 0)); // a passable garrison, entered at (24, 25, 0), which the monster at (25, 26, 0) guards
+	const auto * exitGuard = findObjectAt(int3(25, 26, 0));
+	ASSERT_TRUE(monster && exitGuard && wood && exit);
+	auto cc = makeCallback(red);
+	ASSERT_EQ(cc->getGuardingCreatures(exit->visitablePos()).size(), 1);
+
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode state = view.describeState(JsonNode());
+	const std::string heroKey = std::to_string(hero->id.getNum());
+	bool exitListed = false;
+	for(const auto & object : state["objects"].Vector())
+	{
+		if(object["id"].Integer() == wood->id.getNum())
+			EXPECT_TRUE(object["reach"][heroKey]["guarded_by"].isNull()) << "the hero takes the wood from a tile the monster does not guard";
+		if(object["id"].Integer() == exit->id.getNum())
+		{
+			exitListed = true;
+			const JsonNode & foes = object["reach"][heroKey]["guarded_by"];
+			ASSERT_EQ(foes.Vector().size(), 1) << object.toCompactString();
+			EXPECT_EQ(foes.Vector().front()["id"].Integer(), exitGuard->id.getNum());
+			EXPECT_GT(foes.Vector().front()["strength"].Integer(), 0);
+		}
+	}
+	EXPECT_TRUE(exitListed);
+
+	HeroRoutes routes(*cc, hero, *cache.getPathsInfo(hero));
+	auto ask = [&](const JsonNode & args)
+	{
+		return findPath(36, 36, 1, args, 20000,
+			[&](const JsonNode & id) -> std::optional<int3> { return id.Integer() == hero->id.getNum() ? std::optional(hero->visitablePos()) : std::nullopt; },
+			[&](const int3 & tile) { return cc->isVisible(tile); },
+			[&](const int3 & tile) { return routes.to(tile); },
+			[&](const std::vector<RouteStep> & route) { return view.routeBattles(route); });
+	};
+	JsonNode args;
+	args["hero"].Integer() = hero->id.getNum();
+	args["x"].Integer() = guarded.x;
+	args["y"].Integer() = guarded.y;
+	MapReply reply = ask(args);
+	ASSERT_FALSE(reply.error) << reply.text;
+	JsonParsingSettings settings;
+	JsonNode result(reply.text.data(), reply.text.size(), settings, "find_path");
+	ASSERT_EQ(result["battles"].Vector().size(), 1) << reply.text;
+	EXPECT_EQ(result["battles"].Vector().front()["day"].Integer(), 0);
+	EXPECT_EQ(result["battles"].Vector().front()["tile"].toCompactString(), tileJson(guarded).toCompactString());
+	EXPECT_EQ(result["battles"].Vector().front()["against"].Vector().front()["id"].Integer(), monster->id.getNum());
+	EXPECT_TRUE(result["day_stops"].isNull()) << "the route ends today";
+
+	// A batch keeps the format's results and lists the additions in details
+	JsonNode batch;
+	batch["hero"].Integer() = hero->id.getNum();
+	for(const int3 & tile : {guarded, int3(10, 12, 0)})
+	{
+		JsonNode target;
+		target["x"].Integer() = tile.x;
+		target["y"].Integer() = tile.y;
+		batch["targets"].Vector().push_back(target);
+	}
+	reply = ask(batch);
+	ASSERT_FALSE(reply.error) << reply.text;
+	result = JsonNode(reply.text.data(), reply.text.size(), settings, "find_path");
+	ASSERT_EQ(result["paths"].Vector().size(), 2);
+	EXPECT_TRUE(result["paths"].Vector().front()["battles"].isNull());
+	ASSERT_EQ(result["details"].Vector().size(), 1) << reply.text;
+	EXPECT_EQ(result["details"].Vector().front()["x"].Integer(), guarded.x);
+
+	// A monster the player can't see is no battle the player can foresee
+	hideTile(red, monster->visitablePos());
+	const Route toGuarded = routes.to(guarded);
+	ASSERT_TRUE(toGuarded.has_value());
+	EXPECT_TRUE(view.routeBattles(*toGuarded).Vector().empty());
+}
+
+TEST_F(ModelAiGameTest, findPathNamesWhereTheHeroEndsEachDay)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).hero(int3(11, 10, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	// Two steps today; the 50 points left don't pay for the third, which waits for day 1
+	hero->setMovementPoints(250);
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	HeroRoutes routes(*cc, hero, *cache.getPathsInfo(hero));
+	JsonNode args;
+	args["hero"].Integer() = hero->id.getNum();
+	args["x"].Integer() = 14;
+	args["y"].Integer() = 10;
+	const MapReply reply = findPath(36, 36, 1, args, 20000,
+		[&](const JsonNode & id) -> std::optional<int3> { return id.Integer() == hero->id.getNum() ? std::optional(hero->visitablePos()) : std::nullopt; },
+		[&](const int3 & tile) { return cc->isVisible(tile); },
+		[&](const int3 & tile) { return routes.to(tile); },
+		[&](const std::vector<RouteStep> & route) { return view.routeBattles(route); });
+	ASSERT_FALSE(reply.error) << reply.text;
+	JsonParsingSettings settings;
+	const JsonNode result(reply.text.data(), reply.text.size(), settings, "find_path");
+	EXPECT_EQ(result["days"].Integer(), 1);
+	ASSERT_EQ(result["day_stops"].Vector().size(), 1) << reply.text;
+	EXPECT_EQ(result["day_stops"].Vector().front().toCompactString(), tileJson(int3(12, 10, 0)).toCompactString());
+	EXPECT_TRUE(result["battles"].isNull());
+}
+
+TEST_F(ModelAiGameTest, theThievesGuildShowsTheRowsOurTavernsOpen)
+{
+	const int3 townAnchor(12, 10, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue)
+		.town(townAnchor, FactionID::CASTLE, red)
+		.hero(int3(20, 20, 0), HeroTypeID(0), red)
+		.hero(int3(30, 30, 0), HeroTypeID(3), blue);
+	startWithMap(std::move(builder));
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	auto * town = expectAt<CGTownInstance>(townAnchor);
+	ASSERT_NE(town, nullptr);
+	if(!town->hasBuilt(BuildingID::TAVERN))
+	{
+		EXPECT_TRUE(view.describeThievesGuild().isNull()) << "no tavern";
+		town->addBuilding(BuildingID::TAVERN);
+	}
+	const JsonNode guild = view.describeThievesGuild();
+	ASSERT_FALSE(guild.isNull());
+	const int64_t taverns = guild["taverns"].Integer();
+	EXPECT_EQ(taverns, cc->getPlayerState(red)->valOfBonuses(BonusType::THIEVES_GUILD_ACCESS));
+	EXPECT_EQ(guild["rankings"]["towns"].Vector().size(), 2) << guild.toCompactString();
+	EXPECT_FALSE(guild["rankings"]["heroes"].isNull());
+	EXPECT_EQ(guild["rankings"]["gold"].isNull(), taverns < 2) << guild.toCompactString();
+	EXPECT_EQ(guild["rankings"]["income"].isNull(), taverns < 5);
+	EXPECT_EQ(guild["best_hero"]["blue"].isNull(), taverns < 1);
 }

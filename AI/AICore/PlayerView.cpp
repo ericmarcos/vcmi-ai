@@ -31,6 +31,9 @@
 #include "../../lib/entities/building/CBuilding.h"
 #include "../../lib/entities/faction/CTown.h"
 #include "../../lib/entities/hero/CHero.h"
+#include "../../lib/entities/hero/CHeroHandler.h"
+#include "../../lib/bonuses/BonusSelector.h"
+#include "../../lib/gameState/SThievesGuildInfo.h"
 #include "../../lib/mapObjectConstructors/CObjectClassesHandler.h"
 #include "../../lib/mapObjectConstructors/CommonConstructors.h"
 #include "../../lib/mapObjects/CGCreature.h"
@@ -174,6 +177,91 @@ const char * fortName(int level)
 	static const std::array<const char *, 4> names = {"none", "fort", "citadel", "castle"};
 	return names.at(std::clamp(level, 0, 3));
 }
+
+JsonNode primaryToJson(const std::vector<si32> & values)
+{
+	JsonNode result;
+	for(size_t i = 0; i < NPrimarySkill::names.size() && i < values.size(); ++i)
+		result[NPrimarySkill::names[i]].Integer() = values[i];
+	return result;
+}
+
+std::vector<si32> primarySkills(const CGHeroInstance * hero)
+{
+	std::vector<si32> values;
+	for(size_t i = 0; i < NPrimarySkill::names.size(); ++i)
+		values.push_back(hero->getPrimSkillLevel(PrimarySkill(static_cast<int>(i))));
+	return values;
+}
+
+JsonNode skillsToJson(const CGHeroInstance * hero)
+{
+	JsonNode result;
+	result.Vector();
+	for(const auto & [skill, level] : hero->secSkills)
+	{
+		JsonNode entry;
+		entry["skill"].String() = skill.toSkill()->getJsonKey();
+		entry["level"].String() = NSecondarySkill::levels.at(level);
+		result.Vector().push_back(entry);
+	}
+	return result;
+}
+
+/// Temporary bonuses of a hero from map objects, buildings and spells: their source and when each runs out
+JsonNode heroBuffs(const CCallback & cc, const CGHeroInstance * hero)
+{
+	std::map<std::string, std::set<std::string>> until;
+	const auto bonuses = hero->getBonuses(Selector::all);
+	for(const auto & bonus : *bonuses)
+	{
+		if(bonus->type == BonusType::NONE || (bonus->duration & BonusDuration::PERMANENT))
+			continue;
+		std::string source;
+		if(bonus->source == BonusSource::SPELL_EFFECT && bonus->sid.as<SpellWithMasteryID>().getSpellID().hasValue())
+			source = bonus->sid.as<SpellWithMasteryID>().getSpellID().toSpell()->getJsonKey();
+		else if(bonus->source == BonusSource::OBJECT_TYPE)
+			source = MapObjectID::encode(bonus->sid.as<MapObjectID>().getNum());
+		else if(const auto * object = bonus->source == BonusSource::OBJECT_INSTANCE ? cc.tryGetObj(bonus->sid.as<ObjectInstanceID>()) : nullptr)
+			source = object->getTypeName();
+		if(source.empty())
+			continue;
+		if(bonus->duration & BonusDuration::ONE_DAY)
+			until[source].insert("today");
+		if(bonus->duration & BonusDuration::ONE_WEEK)
+			until[source].insert("this week");
+		if(bonus->duration & BonusDuration::N_DAYS)
+			until[source].insert(std::to_string(bonus->turnsRemain) + " days");
+		if(bonus->duration & BonusDuration::ONE_BATTLE)
+			until[source].insert("next battle");
+	}
+	JsonNode result;
+	result.Vector();
+	for(const auto & [source, times] : until)
+	{
+		JsonNode entry;
+		entry["source"].String() = source;
+		for(const auto & time : times)
+			entry["until"].Vector().emplace_back(time);
+		result.Vector().push_back(entry);
+	}
+	return result;
+}
+
+/// A hero of the tavern as its hero window shows it
+JsonNode tavernHero(const CGHeroInstance * hero)
+{
+	JsonNode result;
+	result["name"].String() = hero->getHeroType()->getNameTranslated();
+	result["hero_class"].String() = hero->getHeroClass()->getJsonKey();
+	result["level"].Integer() = hero->level;
+	result["specialty"].String() = hero->getHeroType()->getSpecialtyNameTranslated();
+	result["primary"] = primaryToJson(primarySkills(hero));
+	result["skills"] = skillsToJson(hero);
+	result["army"] = armyToJson(*hero);
+	result["strength"].Integer() = static_cast<int64_t>(hero->getArmyStrength());
+	return result;
+}
 }
 
 PlayerView::PlayerView(CCallback & cc, PathfinderCache & paths)
@@ -190,25 +278,27 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 	result["type"].String() = hero->getHeroType()->getJsonKey();
 	result["pos"] = tileToJson(hero->visitablePos());
 	result["movement"].Integer() = hero->movementPointsRemaining();
+	result["max_movement"].Integer() = hero->movementPointsLimit();
 	result["mana"].Integer() = hero->mana;
+	result["max_mana"].Integer() = hero->manaLimit();
+	result["morale"].Integer() = hero->moraleVal();
+	result["luck"].Integer() = hero->luckVal();
 	result["level"].Integer() = hero->level;
 	result["experience"].Integer() = hero->exp;
+	if(hero->level < cc.getHeroLevelLimit())
+		result["experience_to_next_level"].Integer() = LIBRARY->heroh->reqExp(hero->level + 1) - hero->exp;
+	result["specialty"].String() = hero->getHeroType()->getSpecialtyNameTranslated();
 	result["army"] = armyToJson(*hero);
+	result["slots_used"].Integer() = hero->stacksCount();
+	result["slots"].Integer() = GameConstants::ARMY_SIZE;
 	result["strength"].Integer() = static_cast<int64_t>(hero->getArmyStrength());
 	result["in_town"].Integer() = hero->getVisitedTown() ? hero->getVisitedTown()->id.getNum() : -1;
 	result["in_boat"].Bool() = hero->inBoat();
 	result["in_garrison"].Bool() = ActionExecutor::inGarrison(hero);
 
-	for(size_t i = 0; i < NPrimarySkill::names.size(); ++i)
-		result["primary"][NPrimarySkill::names[i]].Integer() = hero->getPrimSkillLevel(PrimarySkill(static_cast<int>(i)));
-	result["skills"].Vector();
-	for(const auto & [skill, level] : hero->secSkills)
-	{
-		JsonNode entry;
-		entry["skill"].String() = skill.toSkill()->getJsonKey();
-		entry["level"].String() = NSecondarySkill::levels.at(level);
-		result["skills"].Vector().push_back(entry);
-	}
+	result["primary"] = primaryToJson(primarySkills(hero));
+	result["skills"] = skillsToJson(hero);
+	result["buffs"] = heroBuffs(cc, hero);
 	result["adventure_spells"] = ActionExecutor::adventureSpells(cc, hero);
 	result["spells"].Vector();
 	for(const auto & spell : hero->getSpellsInSpellbook())
@@ -217,6 +307,10 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 	for(const auto & [position, slot] : hero->artifactsWorn)
 		if(!slot.locked && slot.getArt())
 			result["artifacts"].Vector().emplace_back(slot.getArt()->getType()->getJsonKey());
+	result["backpack"].Vector();
+	for(const auto & slot : hero->artifactsInBackpack)
+		if(slot.getArt())
+			result["backpack"].Vector().emplace_back(slot.getArt()->getType()->getJsonKey());
 	return result;
 }
 
@@ -236,6 +330,28 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 
 	const std::string hireProblem = ActionExecutor::hireHeroProblem(cc, town);
 	result["hire_hero"].String() = hireProblem.empty() ? "possible" : hireProblem;
+	if(town->hasBuilt(BuildingID::TAVERN))
+	{
+		result["tavern_heroes"].Vector();
+		for(const auto * hero : cc.getAvailableHeroes(town))
+			result["tavern_heroes"].Vector().push_back(tavernHero(hero));
+	}
+
+	// The scrolls of the mage guild window: the spells of each built level
+	if(town->hasBuilt(BuildingSubID::AURORA_BOREALIS))
+		result["mage_guild_all_spells"].Bool() = true;
+	else
+	{
+		for(int level = 0; level < town->mageGuildLevel() && level < static_cast<int>(town->spells.size()); ++level)
+		{
+			JsonNode spells;
+			spells.Vector();
+			const auto shown = std::min<size_t>(town->spellsAtLevel(level + 1, false), town->spells[level].size());
+			for(size_t i = 0; i < shown; ++i)
+				spells.Vector().emplace_back(town->spells[level][i].toSpell()->getJsonKey());
+			result["mage_guild_spells"].Vector().push_back(spells);
+		}
+	}
 
 	result["built"].Vector();
 	for(const auto & buildingID : town->getBuildings())
@@ -250,7 +366,7 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 	{
 		if(town->hasBuilt(buildingID))
 			continue;
-		if(!ActionExecutor::canBuildNow(cc, town, buildingID))
+		if(!ActionExecutor::canBuildWhenAffordable(cc, town, buildingID))
 			continue;
 		JsonNode entry;
 		entry["id"].Integer() = buildingID.getNum();
@@ -287,6 +403,7 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 			entry["creature"].String() = creature->getJsonKey();
 			entry["creature_id"].Integer() = creatureID.getNum();
 			entry["available"].Integer() = available;
+			entry["growth"].Integer() = town->creatureGrowth(static_cast<int>(level));
 			entry["cost"] = resourcesToJson(creature->getFullRecruitCost());
 			entry["ai_value"].Integer() = creature->getAIValue(); // per creature, the unit of "strength"
 			result["recruit"].Vector().push_back(entry);
@@ -390,6 +507,13 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 			entry["movement_left"].Integer() = heroPathsInfo->getPathInfo(tile)->moveRemains;
 			entry["direction"].String() = tile.z != from.z ? "other level, " + DIRECTIONS[direction] : DIRECTIONS[direction];
 			entry["unexplored"].Integer() = hiddenAround(tile, 3);
+			if(const Route route = heroRoutes[i]->to(tile))
+			{
+				const JsonNode battles = routeBattles(*route);
+				for(const auto & battle : battles.Vector())
+					for(const auto & foe : battle["against"].Vector())
+						entry["guarded_by"].Vector().push_back(foe);
+			}
 			frontier.Vector().push_back(entry);
 		}
 		state["heroes"].Vector()[i]["frontier"] = frontier;
@@ -454,6 +578,11 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 				heroReach["turns"].Integer() = node->turns;
 				heroReach["cost"].Float() = node->cost;
 				heroReach["movement_left"].Integer() = node->moveRemains; // on arrival, in the day the hero arrives
+				const JsonNode battles = routeBattles(*route);
+				for(const auto & battle : battles.Vector())
+					for(const auto & foe : battle["against"].Vector())
+						if(foe["id"].Integer() != obj->id.getNum())
+							heroReach["guarded_by"].Vector().push_back(foe);
 				reach[std::to_string(hero->id.getNum())] = heroReach;
 			}
 			entry["reach"] = reach;
@@ -486,18 +615,37 @@ void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entr
 		if(cc.getHeroInfo(obj, info, viewer(BonusCustomSubtype::visionsHeroes)))
 		{
 			army = info.army;
+			entry["name"].String() = dynamic_cast<const CGHeroInstance *>(obj)->getHeroType()->getNameTranslated();
 			if(info.hclass)
 				entry["hero_class"].String() = info.hclass->getJsonKey();
 			if(info.details)
-				for(size_t i = 0; i < NPrimarySkill::names.size() && i < info.details->primskills.size(); ++i)
-					entry["primary"][NPrimarySkill::names[i]].Integer() = info.details->primskills[i];
+			{
+				entry["primary"] = primaryToJson(info.details->primskills);
+				entry["mana"].Integer() = info.details->mana;
+				entry["morale"].Integer() = info.details->morale;
+				entry["luck"].Integer() = info.details->luck;
+			}
 		}
 	}
 	else if(obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2)
 	{
 		InfoAboutTown info;
 		if(cc.getTownInfo(obj, info, viewer(BonusCustomSubtype::visionsTowns)))
+		{
 			army = info.army;
+			if(obj->ID == Obj::TOWN)
+			{
+				if(info.tType)
+					entry["faction"].String() = info.tType->getFaction()->getJsonKey();
+				entry["fort"].String() = fortName(info.fortLevel);
+				if(info.details)
+				{
+					entry["hall_level"].Integer() = info.details->hallLevel;
+					entry["gold_income"].Integer() = info.details->goldIncome;
+					entry["garrisoned_hero"].Bool() = info.details->garrisonedHero;
+				}
+			}
+		}
 	}
 	else if(obj->ID == Obj::MONSTER)
 		army = ArmyDescriptor(dynamic_cast<const CArmedInstance *>(obj), viewer(BonusCustomSubtype::visionsMonsters) != nullptr);
@@ -516,6 +664,102 @@ void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entr
 	entry["army"] = armyDescriptorToJson(*army);
 	if(!army->empty())
 		entry["strength"].Integer() = army->getStrength();
+}
+
+JsonNode PlayerView::routeBattles(const std::vector<RouteStep> & route) const
+{
+	const PlayerColor playerID = *cc.getPlayerID();
+	const auto heroes = cc.getHeroesInfo();
+	auto enemy = [&](const CGObjectInstance * obj)
+	{
+		return obj->getOwner() != playerID && (!obj->getOwner().isValidPlayer() || cc.getPlayerRelations(playerID, obj->getOwner()) == PlayerRelations::ENEMIES);
+	};
+	JsonNode result;
+	result.Vector();
+	std::set<ObjectInstanceID> fought;
+	for(const auto & step : route)
+	{
+		if(!step.battle || !cc.isVisible(step.tile))
+			continue;
+		std::vector<const CGObjectInstance *> against;
+		for(const auto * monster : cc.getGuardingCreatures(step.tile))
+			if(monster && cc.isVisible(monster->visitablePos()))
+				against.push_back(monster);
+		for(const auto * obj : cc.getVisitableObjs(step.tile))
+			if(obj && enemy(obj) && (obj->ID == Obj::HERO || obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2 || obj->ID == Obj::MONSTER))
+				against.push_back(obj);
+
+		JsonNode battle;
+		battle["tile"] = tileToJson(step.tile);
+		battle["day"].Integer() = step.day;
+		for(const auto * obj : against)
+		{
+			if(!fought.insert(obj->id).second)
+				continue;
+			JsonNode seen;
+			describeOtherArmy(obj, seen, heroes);
+			JsonNode entry;
+			entry["id"].Integer() = obj->id.getNum();
+			entry["type"].String() = obj->getTypeName();
+			entry["pos"] = tileToJson(obj->visitablePos());
+			if(!seen["strength"].isNull())
+				entry["strength"] = seen["strength"];
+			battle["against"].Vector().push_back(entry);
+		}
+		if(!battle["against"].isNull())
+			result.Vector().push_back(battle);
+	}
+	return result;
+}
+
+JsonNode PlayerView::describeThievesGuild() const
+{
+	const CGTownInstance * tavern = nullptr;
+	for(const auto * town : cc.getTownsInfo())
+		if(town->hasBuilt(BuildingID::TAVERN))
+		{
+			tavern = town;
+			break;
+		}
+	JsonNode result;
+	if(!tavern)
+		return result;
+
+	SThievesGuildInfo info;
+	cc.getThievesGuildInfo(info, tavern);
+	result["taverns"].Integer() = cc.getPlayerState(*cc.getPlayerID())->valOfBonuses(BonusType::THIEVES_GUILD_ACCESS);
+	const std::vector<std::pair<std::string, const std::vector<std::vector<PlayerColor>> *>> rankings = {
+		{"towns", &info.numOfTowns}, {"heroes", &info.numOfHeroes}, {"gold", &info.gold}, {"wood_and_ore", &info.woodOre},
+		{"rare_resources", &info.mercSulfCrystGems}, {"obelisks", &info.obelisks}, {"artifacts", &info.artifacts},
+		{"army_strength", &info.army}, {"income", &info.income}};
+	result["rankings"].Struct();
+	for(const auto & [name, places] : rankings)
+	{
+		if(places->empty())
+			continue;
+		JsonNode & ranking = result["rankings"][name];
+		for(const auto & place : *places)
+		{
+			JsonNode colours;
+			for(const auto & colour : place)
+				colours.Vector().emplace_back(colour.toString());
+			ranking.Vector().push_back(colours);
+		}
+	}
+	for(const auto & [colour, hero] : info.colorToBestHero)
+	{
+		if(!hero.hclass)
+			continue;
+		JsonNode & entry = result["best_hero"][colour.toString()];
+		entry["name"].String() = hero.name.toString(LIBRARY->staticTexts());
+		entry["hero_class"].String() = hero.hclass->getJsonKey();
+		if(hero.details)
+			entry["primary"] = primaryToJson(hero.details->primskills);
+	}
+	for(const auto & [colour, creature] : info.bestCreature)
+		if(creature.hasValue())
+			result["best_creature"][colour.toString()].String() = creature.toCreature()->getJsonKey();
+	return result;
 }
 
 JsonNode PlayerView::describeTile(const int3 & tile) const
@@ -569,33 +813,7 @@ JsonNode PlayerView::describeTile(const int3 & tile) const
 			entry["visited_by"] = visitors;
 
 		describeOtherArmy(obj, entry, heroes);
-		if(obj->ID == Obj::HERO)
-		{
-			InfoAboutHero info;
-			if(cc.getHeroInfo(obj, info, visionsViewer(obj, BonusCustomSubtype::visionsHeroes, heroes)) && info.details)
-			{
-				entry["mana"].Integer() = info.details->mana;
-				entry["morale"].Integer() = info.details->morale;
-				entry["luck"].Integer() = info.details->luck;
-			}
-		}
-		else if(obj->ID == Obj::TOWN)
-		{
-			InfoAboutTown info;
-			if(cc.getTownInfo(obj, info, visionsViewer(obj, BonusCustomSubtype::visionsTowns, heroes)))
-			{
-				if(info.tType)
-					entry["faction"].String() = info.tType->getFaction()->getJsonKey();
-				entry["fort"].String() = fortName(info.fortLevel);
-				if(info.details)
-				{
-					entry["hall_level"].Integer() = info.details->hallLevel;
-					entry["gold_income"].Integer() = info.details->goldIncome;
-					entry["garrisoned_hero"].Bool() = info.details->garrisonedHero;
-				}
-			}
-		}
-		else if(obj->ID != Obj::GARRISON && obj->ID != Obj::GARRISON2)
+		if(obj->ID != Obj::HERO && obj->ID != Obj::TOWN && obj->ID != Obj::GARRISON && obj->ID != Obj::GARRISON2)
 		{
 			// The right-click window: its text (for monsters, as a hero with Visions sees it) and components
 			const CGHeroInstance * viewer = obj->ID == Obj::MONSTER ? visionsViewer(obj, BonusCustomSubtype::visionsMonsters, heroes) : nullptr;

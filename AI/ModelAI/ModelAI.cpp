@@ -948,7 +948,8 @@ AICore::MapReply ModelAI::answerMapQuery(const JsonNode & state, const PlanStep 
 					routes = std::make_shared<AICore::HeroRoutes>(*cc, hero, *heroPaths);
 				}
 				return routes->to(tile);
-			});
+			},
+			[&](const std::vector<AICore::RouteStep> & route) { return routeBattles(route); });
 	}
 	++(step.tool == "get_map" ? turn.mapQueriesRun : step.tool == "find_path" ? turn.pathQueriesRun : turn.tileQueriesRun);
 	std::lock_guard lock(statsMutex);
@@ -964,6 +965,12 @@ std::string ModelAI::answerLookup(const PlanStep & step)
 		++lookups;
 	}
 	std::string answer;
+	if(step.query["kind"].String() == "thieves_guild")
+	{
+		std::shared_lock gsLock(CGameState::mutex);
+		answer = thievesGuildText(describeThievesGuild());
+	}
+	else
 	{
 		// The turn's thread releases the game state while the model thinks
 		std::shared_lock gsLock(CGameState::mutex);
