@@ -22,6 +22,8 @@
 #include "../../lib/CPlayerState.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/bonuses/Bonus.h"
+#include "../../lib/entities/hero/CHero.h"
+#include "../../lib/mapObjects/army/CArmedInstance.h"
 #include "../../lib/bonuses/BonusCustomTypes.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
@@ -623,4 +625,140 @@ TEST_F(ModelAiGameTest, automaticMapsComeFromTheStateThatGetMapReads)
 	ASSERT_EQ(rows.minimap.size(), 1);
 	const std::string minimap = minimapBlock(rows.width, rows.height, 0, rows.minimapStep, rows.minimap.at(0));
 	EXPECT_EQ(observation.values.at("auto_maps"), "Map:\n" + window.text + "\n\n" + minimap + "\n\n");
+}
+
+TEST_F(ModelAiGameTest, placesTellWhichHeroesVisitedThemAndHideUnscoutedGuards)
+{
+	const int3 stoneTile(15, 10, 0);
+	const int3 bankTile(20, 20, 0);
+	const int3 monsterTile(17, 13, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.hero(int3(11, 14, 0), HeroTypeID(1), red)
+		.plainObject(stoneTile, Obj::LEARNING_STONE)
+		.plainObject(bankTile, Obj::CREATURE_BANK, MapObjectSubID(0))
+		.monster(monsterTile, CreatureID(12), 10);
+	startWithMap(std::move(builder));
+	revealMap(red);
+
+	auto * stone = findObjectAt(stoneTile);
+	ASSERT_NE(stone, nullptr);
+	auto * visitor = heroAt(int3(10, 10, 0)); // a hero's visitable tile is left of its map position
+	auto * other = heroAt(int3(10, 14, 0));
+	ASSERT_NE(visitor, nullptr);
+	ASSERT_NE(other, nullptr);
+	std::vector<RouteStep> route;
+	for(int x = 11; x <= stoneTile.x; ++x)
+		route.push_back({false, int3(), int3(x, 10, 0), 0, 0});
+	walk(visitor, route);
+	ASSERT_TRUE(visitor->visitedObjects.count(stone->id)) << "the hero visited the stone";
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode state = view.describeState(JsonNode());
+	auto objectWithId = [&](ObjectInstanceID id) -> const JsonNode &
+	{
+		for(const auto & object : state["objects"].Vector())
+			if(object["id"].Integer() == id.getNum())
+				return object;
+		throw std::runtime_error("no object " + std::to_string(id.getNum()));
+	};
+	const JsonNode & stoneJson = objectWithId(stone->id);
+	EXPECT_FALSE(stoneJson["visited"].Bool()) << "a learning stone is visited once per hero";
+	ASSERT_EQ(stoneJson["visited_by"].Vector().size(), 1) << "the other hero has not visited it";
+	EXPECT_EQ(stoneJson["visited_by"].Vector()[0].Integer(), visitor->id.getNum());
+
+	auto * bank = findObjectAt(bankTile);
+	ASSERT_NE(bank, nullptr);
+	ASSERT_GT(dynamic_cast<const CArmedInstance *>(bank)->stacksCount(), 0) << "the bank has guards";
+	const JsonNode & bankJson = objectWithId(bank->id);
+	EXPECT_TRUE(bankJson["strength"].isNull()) << "guards of a bank nobody scouted are not shown";
+	EXPECT_TRUE(bankJson["army"].isNull());
+
+	JsonParsingSettings parsing;
+	const std::string lines = R"({"lines": {"object": "{place} at {pos}: {reach}"}})";
+	const ChatObservation observation = ChatObservation::build(state, PromptLibrary::fromData(JsonNode(lines.data(), lines.size(), parsing, "lines"), {}));
+	EXPECT_NE(observation.values.at("objects").find("(visited by " + visitor->getHeroType()->getNameTranslated() + ")"), std::string::npos)
+		<< observation.values.at("objects");
+
+	std::shared_lock lock(CGameState::mutex);
+	const JsonNode tile = view.describeTile(stoneTile);
+	EXPECT_EQ(tile["terrain"].String(), "grass");
+	const auto & onTile = tile["objects"].Vector();
+	const auto stoneEntry = std::ranges::find_if(onTile, [&](const JsonNode & entry){ return entry["id"].Integer() == stone->id.getNum(); });
+	ASSERT_NE(stoneEntry, onTile.end()) << tile.toCompactString();
+	EXPECT_EQ((*stoneEntry)["visited_by"], stoneJson["visited_by"]);
+	EXPECT_FALSE((*stoneEntry)["name"].String().empty());
+	EXPECT_EQ(onTile.size(), 2) << "the stone and the hero on it";
+	EXPECT_TRUE(view.describeTile(bankTile)["objects"].Vector().at(0)["strength"].isNull());
+
+	auto * monster = findObjectAt(monsterTile);
+	ASSERT_NE(monster, nullptr);
+	const JsonNode guarded = view.describeTile(monsterTile + int3(-1, -1, 0));
+	ASSERT_EQ(guarded["guarded_by"].Vector().size(), 1);
+	EXPECT_EQ(guarded["guarded_by"].Vector()[0].Integer(), monster->id.getNum());
+
+	hideTile(red, int3(30, 30, 0));
+	JsonNode args;
+	args["x"].Integer() = 30;
+	args["y"].Integer() = 30;
+	const MapReply hidden = inspectTiles(36, 36, 1, args, 6000, [&](const int3 & t) { return cc->isVisible(t); }, [&](const int3 & t) { return view.describeTile(t); });
+	EXPECT_TRUE(hidden.error);
+	EXPECT_EQ(hidden.text, "tile 30,30,0 is not explored");
+}
+
+TEST_F(ModelAiGameTest, specialConditionsNameTheTargetsThePlayerSees)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.town(int3(12, 10, 0), FactionID::CASTLE, red)
+		.hero(int3(5, 5, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	const auto towns = findAll<CGTownInstance>();
+	ASSERT_EQ(towns.size(), 1);
+	const CGTownInstance * town = towns.front();
+
+	EventCondition ownTown(EventCondition::CONTROL, 0, MapObjectID(Obj::TOWN), town->anchorPos());
+	ownTown.objectID = town->id;
+	EventCondition gold(EventCondition::HAVE_RESOURCES, 50000, GameResID(GameResID::GOLD));
+	EventExpression::OperatorAny any;
+	any.expressions.emplace_back(ownTown);
+	any.expressions.emplace_back(gold);
+	TriggeredEvent victory;
+	victory.effect.type = EventEffect::VICTORY;
+	victory.trigger = EventExpression(any);
+
+	// As the H3M loader writes a special defeat: it applies to human players only
+	EventCondition human(EventCondition::IS_HUMAN);
+	human.value = 1;
+	EventCondition lateDay(EventCondition::DAYS_PASSED);
+	lateDay.value = 30;
+	EventExpression::OperatorAll humanOnly;
+	humanOnly.expressions.emplace_back(human);
+	humanOnly.expressions.emplace_back(lateDay);
+	TriggeredEvent defeat;
+	defeat.effect.type = EventEffect::DEFEAT;
+	defeat.trigger = EventExpression(humanOnly);
+	gameState()->getMap().triggeredEvents.push_back(victory);
+	gameState()->getMap().triggeredEvents.push_back(defeat);
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode game = view.describeGame();
+	const auto & targets = game["targets"].Vector();
+	const bool isHuman = cc->getPlayerState(red)->isHuman();
+	ASSERT_EQ(targets.size(), isHuman ? 2 : 1) << game["targets"].toCompactString();
+	EXPECT_EQ(targets[0]["effect"].String(), "victory");
+	const std::string text = targets[0]["text"].String();
+	EXPECT_TRUE(text.starts_with("you own the town ")) << text;
+	EXPECT_TRUE(text.ends_with(" at " + std::to_string(town->visitablePos().x) + "," + std::to_string(town->visitablePos().y) + ",0 or you have 50000 gold")) << text;
+	EXPECT_GT(text.size(), std::string("you own the town  at 10,10,0 or you have 50000 gold").size()) << "the town is named";
+	if(isHuman)
+		EXPECT_EQ(targets[1]["text"].String(), "day 30 has passed");
+	else
+		EXPECT_EQ(game["defeat"].String(), MetaString::createFromTextID("core.lcdesc.0").toString(LIBRARY->staticTexts())) << "the map's special defeat text does not apply";
 }

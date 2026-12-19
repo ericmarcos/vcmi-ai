@@ -198,5 +198,53 @@ std::map<std::string, std::string> PromptLibrary::gameValues(const JsonNode & ga
 	values["hero_cost"] = std::to_string(game["hero_cost"].Integer());
 	const int64_t buildings = game["buildings_per_day"].Integer();
 	values["buildings_per_day"] = std::to_string(buildings) + (buildings == 1 ? " structure" : " structures");
+
+	// The map's own description, cut at a word near MAX_DESCRIPTION_CHARS
+	constexpr size_t MAX_DESCRIPTION_CHARS = 600;
+	std::string description = game["description"].String();
+	if(description.size() > MAX_DESCRIPTION_CHARS)
+	{
+		const size_t cut = description.rfind(' ', MAX_DESCRIPTION_CHARS);
+		description = description.substr(0, cut == std::string::npos ? MAX_DESCRIPTION_CHARS : cut) + " ...";
+	}
+	values["map_description"] = description.empty() ? "none" : description;
+
+	// Movement points by the speed of the slowest creature: "speed 0: 1300, 1: 1360, ..., 11 or more: 2000"
+	auto pointsBySpeed = [](const JsonNode & points)
+	{
+		const auto & list = points.Vector();
+		if(list.size() == 1)
+			return std::to_string(list.front().Integer());
+		std::string text;
+		for(size_t speed = 0; speed < list.size(); ++speed)
+			text += (speed == 0 ? "speed " : ", ") + std::to_string(speed) + (speed + 1 == list.size() ? " or more" : "") + ": " + std::to_string(list[speed].Integer());
+		return text;
+	};
+	const JsonNode & movement = game["movement"];
+	values["movement_points"] = movement["land"].Vector().empty() ? "not stated" : pointsBySpeed(movement["land"]);
+	values["sea_movement_points"] = movement["sea"].Vector().empty() ? "not stated" : pointsBySpeed(movement["sea"]);
+	values["base_cost"] = std::to_string(movement["base_cost"].Integer());
+	auto shortKey = [](const std::string & key)
+	{
+		const size_t colon = key.rfind(':');
+		return colon == std::string::npos ? key : key.substr(colon + 1);
+	};
+	std::map<int64_t, std::vector<std::string>> terrainsByCost;
+	for(const auto & [terrain, cost] : movement["terrain_cost"].Struct())
+		terrainsByCost[cost.Integer()].push_back(shortKey(terrain));
+	std::string terrains;
+	for(const auto & [cost, names] : terrainsByCost)
+		terrains += (terrains.empty() ? "" : "; ") + boost::algorithm::join(names, ", ") + " " + std::to_string(cost);
+	values["terrain_costs"] = terrains.empty() ? "not stated" : terrains;
+	std::string roads;
+	for(const auto & [road, cost] : movement["road_cost"].Struct())
+		roads += (roads.empty() ? "" : ", ") + shortKey(road) + " " + std::to_string(cost.Integer());
+	values["road_costs"] = roads.empty() ? "not stated" : roads;
+	values["mana_per_day"] = game["mana_per_day"].isNull() ? "some" : std::to_string(game["mana_per_day"].Integer());
+	std::string boat;
+	for(const auto & [resource, amount] : game["boat_cost"].Struct())
+		if(amount.Integer() > 0)
+			boat += (boat.empty() ? "" : " and ") + std::to_string(amount.Integer()) + " " + resource;
+	values["boat_cost"] = boat.empty() ? "the price the shipyard shows" : boat;
 	return values;
 }

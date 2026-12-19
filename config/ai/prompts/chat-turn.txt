@@ -1,6 +1,6 @@
-Day {{day}} (week {{week}}, day {{day_of_week}} of the week{{days_left}}). You play {{player}}.
+Day {{day}} (week {{week}}, day {{day_of_week}} of the week{{days_left}}). You play {{player}}. Other players: {{players}}.
 
-Resources: {{resources}}
+{{targets}}Resources: {{resources}}
 Income per day: {{income}}
 Mines: {{mines}}
 

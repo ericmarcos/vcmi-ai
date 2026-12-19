@@ -1,5 +1,6 @@
 Goal
 - You play {{player}}. {{opponents}} The map is {{map_size}}.
+- The map's description: {{map_description}}
 - Victory: {{victory}}.
 - Defeat: {{defeat}}.{{days_without_town_rule}}
 - {{day_limit}}
@@ -7,7 +8,7 @@ Goal
 
 Time
 - The game is played in days; each player takes one turn per day. A week is 7 days.
-- Each hero gets movement points at the start of each day. Points not used by the end of the day are lost. Terrain, roads and the hero's skills change the cost of moving.
+- Each hero gets movement points at the start of each day, set by the speed of the slowest creature in its army: {{movement_points}} on land, {{sea_movement_points}} at sea. Skills and artifacts add more. Points not used by the end of the day are lost.
 - Creature dwellings add new creatures on day 1 of each week.
 
 Resources
@@ -18,16 +19,20 @@ Heroes and armies
 - A hero carries an army of up to 7 creature stacks. A hero cannot travel without at least one creature.
 - At most {{hero_cap}} heroes on the map per player. A tavern hires a hero for {{hero_cost}} gold.
 - Heroes gain experience in battle, level up, and learn skills and spells.
+- A hero regains {{mana_per_day}} mana each day (more with Mysticism), and all of it when the day starts with the hero in a town with a Mage Guild.
 - Two heroes in the same town or on adjacent tiles can trade creatures and artifacts.
 
 Towns
 - A town can build {{buildings_per_day}} per day. Buildings cost resources, and some need other buildings first.
 - Creatures are recruited in towns and at dwellings on the map. They join the town's garrison or a hero in the town.
+- A Citadel adds half of the base weekly growth of each of the town's dwellings; a Castle, which replaces the Citadel, adds all of it.
 - A town with no garrison and no hero inside is taken by the first enemy hero who walks in. Otherwise the attacker must defeat its defenders first. Neutral towns are taken the same way.
 
 The map
 - You see only what your heroes and towns have uncovered (fog of war).
 - Map objects are flagged, picked up or visited by walking onto them. Neutral monsters stand on the map and fight any hero who walks onto them.
+- A step costs the movement cost of the terrain it starts from: {{terrain_costs}}. Pathfinding lowers it, to no less than {{base_cost}}. A hero whose creatures are all native to a terrain pays {{base_cost}} there; creatures are native to the terrain of their faction. A step from a road tile onto another road tile costs the road's cost instead: {{road_costs}}. A diagonal step costs about 1.41 times as much.
+- A shipyard builds a boat for {{boat_cost}}. Boarding or leaving a boat uses up the hero's remaining movement points, unless the hero has free boarding from an artifact.
 
 Battles
 - Walking onto a monster, an enemy hero or a defended town starts a battle.

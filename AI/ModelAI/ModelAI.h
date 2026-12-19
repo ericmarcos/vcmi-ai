@@ -107,10 +107,11 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		std::map<std::string, std::string> callResults; ///< chat models: tool call id -> what came of it
 		size_t eventsSent = 0; ///< chat models: turnEvents already shown to the model this day
 		bool ended = false; ///< chat models: the model called end_turn
-		int lookups = 0; ///< chat models: queries (lookup, get_map, find_path) accepted this day, those still waiting to run included
-		int lookupsRun = 0; ///< chat models: lookup, get_map and find_path calls run this day, counted like the statistics
+		int lookups = 0; ///< chat models: queries (lookup and map queries) accepted this day, those still waiting to run included
+		int lookupsRun = 0; ///< chat models: lookup calls run this day, counted like the statistics
 		int mapQueriesRun = 0;
 		int pathQueriesRun = 0;
+		int tileQueriesRun = 0;
 		bool lookupsOnly = false; ///< chat models: the last reply only looked things up, so the summary it saw is still current
 		bool noteOnly = false; ///< chat models: the last reply was the day's first one with only a note, so the summary it saw is still current
 		bool noteOnlyUsed = false; ///< chat models: a note-only reply already went uncounted this day
@@ -150,6 +151,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	int64_t lookups = 0; ///< lookup calls run (answered, possibly with an error); budget refusals and dropped calls not included
 	int64_t mapQueries = 0; ///< get_map calls run, counted like lookups
 	int64_t pathQueries = 0; ///< find_path calls run, counted like lookups
+	int64_t tileQueries = 0; ///< inspect_tile calls run, counted like lookups
 	int64_t fallbackActions = 0;
 	int64_t fallbackTurns = 0;
 	int64_t turns = 0;

@@ -86,6 +86,36 @@ bool isInt32(const JsonNode & value)
 	return value.Integer() >= std::numeric_limits<int32_t>::min() && value.Integer() <= std::numeric_limits<int32_t>::max();
 }
 
+/// Reads the x, y and z of a tile argument; returns the problem with it, prefixed, if any
+std::optional<std::string> readTile(const JsonNode & item, const std::string & prefix, int width, int height, int levels, int3 & tile)
+{
+	std::map<std::string, int> values;
+	for(const std::string field : {"x", "y", "z"})
+	{
+		const JsonNode & value = item[field];
+		const int max = field == "x" ? width - 1 : field == "y" ? height - 1 : levels - 1;
+		const std::string range = " is outside the map (0.." + number(max) + ")";
+		if(value.isNull())
+		{
+			if(field != "z")
+				return prefix + field + " is required";
+			if(levels > 1)
+				return prefix + "z is required on a map with more than one level";
+			values[field] = 0;
+			continue;
+		}
+		if(value.getType() != JsonNode::JsonType::DATA_INTEGER)
+			return prefix + field + " must be an integer";
+		if(!isInt32(value))
+			return prefix + field + range;
+		if(value.Integer() < 0 || value.Integer() > max)
+			return prefix + field + "=" + number(value.Integer()) + range;
+		values[field] = static_cast<int>(value.Integer());
+	}
+	tile = int3(values.at("x"), values.at("y"), values.at("z"));
+	return std::nullopt;
+}
+
 std::string heroText(const JsonNode & hero)
 {
 	if(hero.isString())
@@ -690,30 +720,10 @@ MapReply findPath(int width, int height, int levels, const JsonNode & rawArgs, s
 	std::vector<int3> targets;
 	auto readTarget = [&](const JsonNode & item, const std::string & prefix) -> std::optional<std::string>
 	{
-		std::map<std::string, int> values;
-		for(const std::string field : {"x", "y", "z"})
-		{
-			const JsonNode & value = item[field];
-			const int max = field == "x" ? width - 1 : field == "y" ? height - 1 : levels - 1;
-			const std::string range = " is outside the map (0.." + number(max) + ")";
-			if(value.isNull())
-			{
-				if(field != "z")
-					return prefix + field + " is required";
-				if(levels > 1)
-					return prefix + "z is required on a map with more than one level";
-				values[field] = 0;
-				continue;
-			}
-			if(value.getType() != JsonNode::JsonType::DATA_INTEGER)
-				return prefix + field + " must be an integer";
-			if(!isInt32(value))
-				return prefix + field + range;
-			if(value.Integer() < 0 || value.Integer() > max)
-				return prefix + field + "=" + number(value.Integer()) + range;
-			values[field] = static_cast<int>(value.Integer());
-		}
-		targets.emplace_back(values.at("x"), values.at("y"), values.at("z"));
+		int3 tile;
+		if(auto problem = readTile(item, prefix, width, height, levels, tile))
+			return problem;
+		targets.push_back(tile);
 		return std::nullopt;
 	};
 	if(single)
@@ -750,6 +760,85 @@ MapReply findPath(int width, int height, int levels, const JsonNode & rawArgs, s
 	const std::string text = single ? results.front() : "{\"paths\":[" + boost::algorithm::join(results, ",") + "]}";
 	if(text.size() > maxChars)
 		return {"refused: the path reply is " + number(static_cast<int64_t>(text.size())) + " characters, over the limit of " + number(static_cast<int64_t>(maxChars)) + " characters", true};
+	return {text, false};
+}
+
+namespace
+{
+/// JSON on one line, without the spaces JsonWriter adds between tokens
+std::string compactJson(const JsonNode & node)
+{
+	std::vector<std::string> parts;
+	switch(node.getType())
+	{
+		case JsonNode::JsonType::DATA_VECTOR:
+			for(const auto & item : node.Vector())
+				parts.push_back(compactJson(item));
+			return "[" + boost::algorithm::join(parts, ",") + "]";
+		case JsonNode::JsonType::DATA_STRUCT:
+			for(const auto & [key, value] : node.Struct())
+				parts.push_back(JsonNode(key).toCompactString() + ":" + compactJson(value));
+			return "{" + boost::algorithm::join(parts, ",") + "}";
+		default:
+			return node.toCompactString();
+	}
+}
+}
+
+MapReply inspectTiles(int width, int height, int levels, const JsonNode & rawArgs, size_t maxChars,
+	const std::function<bool(const int3 &)> & explored,
+	const std::function<JsonNode(const int3 &)> & describe)
+{
+	constexpr size_t MAX_TILES = 10;
+	const JsonNode args = withoutNulls(rawArgs);
+	if(auto unknown = unexpectedArgument(args, {"x", "y", "z", "tiles"}))
+		return {"unexpected argument " + *unknown, true};
+	const bool single = !args["x"].isNull() || !args["y"].isNull() || !args["z"].isNull();
+	const bool batch = !args["tiles"].isNull();
+	if(single == batch)
+		return {"pass either x and y, or tiles", true};
+	if(batch && (!args["tiles"].isVector() || args["tiles"].Vector().empty() || args["tiles"].Vector().size() > MAX_TILES))
+		return {"tiles must be a list of 1 to " + number(MAX_TILES) + " tiles", true};
+
+	std::vector<int3> tiles;
+	if(single)
+	{
+		int3 tile;
+		if(auto problem = readTile(args, "", width, height, levels, tile))
+			return {*problem, true};
+		if(!explored(tile))
+			return {"tile " + number(tile.x) + "," + number(tile.y) + "," + number(tile.z) + " is not explored", true};
+		tiles.push_back(tile);
+	}
+	else
+	{
+		const auto & items = args["tiles"].Vector();
+		for(size_t i = 0; i < items.size(); ++i)
+		{
+			const std::string prefix = "tiles[" + number(static_cast<int64_t>(i)) + "]";
+			if(!items[i].isStruct())
+				return {prefix + " must be an object", true};
+			const JsonNode item = withoutNulls(items[i]);
+			if(auto unknown = unexpectedArgument(item, {"x", "y", "z"}))
+				return {"unexpected argument " + prefix + "." + *unknown, true};
+			int3 tile;
+			if(auto problem = readTile(item, prefix + ".", width, height, levels, tile))
+				return {*problem, true};
+			tiles.push_back(tile);
+		}
+	}
+
+	std::vector<std::string> results;
+	for(const auto & tile : tiles)
+	{
+		if(explored(tile))
+			results.push_back(compactJson(describe(tile)));
+		else
+			results.push_back("{\"tile\":" + tileJson(tile) + ",\"error\":\"not explored\"}");
+	}
+	const std::string text = single ? results.front() : "{\"tiles\":[" + boost::algorithm::join(results, ",") + "]}";
+	if(text.size() > maxChars)
+		return {"refused: the reply is " + number(static_cast<int64_t>(text.size())) + " characters, over the limit of " + number(static_cast<int64_t>(maxChars)) + " characters", true};
 	return {text, false};
 }
 

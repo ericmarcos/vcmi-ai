@@ -197,6 +197,7 @@ void ModelAI::onGameStart()
 		values["max_replies"] = std::to_string(static_cast<int64_t>(prompts.limit("maxRepliesPerDay", 8)));
 		values["max_actions"] = std::to_string(static_cast<int64_t>(prompts.limit("maxPlanSteps", 30)));
 		values["max_lookups"] = std::to_string(static_cast<int64_t>(prompts.limit("maxLookupsPerDay", 24)));
+		values["notes_max_chars"] = std::to_string(static_cast<int64_t>(prompts.limit("notesMaxChars", 800)));
 		values["map_legend"] = AICore::MapSymbols::shipped().legend(AICore::otherTerrainNames());
 		values["map_radius"] = std::to_string(static_cast<int64_t>(prompts.limit("mapRadius", 10)));
 		values["map_merge_max"] = std::to_string(static_cast<int64_t>(prompts.limit("mapMergeMax", 31)));
@@ -468,6 +469,7 @@ void ModelAI::writeTurnEntry()
 	entry["lookups"].Integer() = turn.lookupsRun;
 	entry["map_queries"].Integer() = turn.mapQueriesRun;
 	entry["path_queries"].Integer() = turn.pathQueriesRun;
+	entry["tile_queries"].Integer() = turn.tileQueriesRun;
 	if(turn.fallback)
 		entry["fallback"].String() = turn.fallbackReason;
 	entry["seconds"].Float() = std::chrono::duration<double>(std::chrono::steady_clock::now() - turn.started).count();
@@ -641,7 +643,7 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state)
 		}
 
 		// Map queries run here, after the actions before them, and take no action step
-		if(step.tool == "get_map" || step.tool == "find_path")
+		if(isMapQuery(step.tool))
 		{
 			const AICore::MapReply answer = answerMapQuery(state, step);
 			turn.callResults[step.callId] = answer.text;
@@ -763,6 +765,8 @@ bool ModelAI::continueDay(const JsonNode & state, const std::string & interrupti
 			events += (events.empty() ? "" : "\n") + PromptLibrary::fill(prompts.line("lastTurn"), {{"text", turnEvents[i]}});
 		turn.eventsSent = turnEvents.size();
 		values["events"] = events.empty() ? "nothing else" : events;
+		// The day's first summary, which holds the notes, is shortened in later calls
+		values["notes"] = notes.empty() ? "none yet" : notes;
 	}
 	values["interruption"] = interruption.empty() ? "" : "Your remaining calls were not run: " + interruption + "\n\n";
 	turn.conversation.Vector().push_back(userMessage(PromptLibrary::render(prompts.prompt("continue"), values)));
@@ -856,7 +860,11 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 		if(!newIntent.empty())
 			intent = plainLine(newIntent, maxIntent);
 		if(!newNotes.empty())
-			notes = newNotes.size() > maxNotes ? newNotes.substr(0, maxNotes) : newNotes;
+		{
+			auto [kept, result] = keptNotes(newNotes, maxNotes);
+			notes = kept;
+			turn.callResults[reply.note->callId] = result;
+		}
 		announced = intent;
 	}
 
@@ -907,6 +915,15 @@ AICore::MapReply ModelAI::answerMapQuery(const JsonNode & state, const PlanStep 
 	AICore::MapReply reply;
 	if(step.tool == "get_map")
 		reply = AICore::getMap(AICore::mapRowsFromState(state), step.query, maxChars);
+	else if(step.tool == "inspect_tile")
+	{
+		// The live map, as a right-click shows it now
+		std::shared_lock gsLock(CGameState::mutex);
+		const int3 size = cc->getMapSize();
+		reply = AICore::inspectTiles(size.x, size.y, size.z, step.query, static_cast<size_t>(prompts.limit("inspectMaxChars", 6000)),
+			[&](const int3 & tile) { return cc->isVisible(tile); },
+			[&](const int3 & tile) { return describeTile(tile); });
+	}
 	else
 	{
 		// Live routes for the state the summary shows: the turn's thread releases the game state while the model thinks
@@ -933,9 +950,9 @@ AICore::MapReply ModelAI::answerMapQuery(const JsonNode & state, const PlanStep 
 				return routes->to(tile);
 			});
 	}
-	++(step.tool == "get_map" ? turn.mapQueriesRun : turn.pathQueriesRun);
+	++(step.tool == "get_map" ? turn.mapQueriesRun : step.tool == "find_path" ? turn.pathQueriesRun : turn.tileQueriesRun);
 	std::lock_guard lock(statsMutex);
-	++(step.tool == "get_map" ? mapQueries : pathQueries);
+	++(step.tool == "get_map" ? mapQueries : step.tool == "find_path" ? pathQueries : tileQueries);
 	return reply;
 }
 
@@ -1792,6 +1809,7 @@ JsonNode ModelAI::aiResults() const
 		result["lookups"].Integer() = lookups;
 		result["map_queries"].Integer() = mapQueries;
 		result["path_queries"].Integer() = pathQueries;
+		result["tile_queries"].Integer() = tileQueries;
 		result["fallback_actions"].Integer() = fallbackActions;
 		result["fallback_turns"].Integer() = fallbackTurns;
 		for(const auto & [reason, count] : fallbackReasons)

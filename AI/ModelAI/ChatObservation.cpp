@@ -194,6 +194,34 @@ std::string objectWhat(const JsonNode & object, const std::string & me)
 	return what;
 }
 
+/// " (visited)" when the player visited it, " (visited by Gelu, Bron)" when only some of our heroes did
+std::string visitedText(const JsonNode & object, const std::map<int64_t, std::string> & heroNames)
+{
+	if(object["visited"].Bool())
+		return " (visited)";
+	const auto & visitors = object["visited_by"].Vector();
+	if(visitors.empty())
+		return "";
+	if(heroNames.size() > 1 && visitors.size() == heroNames.size())
+		return " (visited by all your heroes)";
+	std::vector<std::string> names;
+	for(const auto & visitor : visitors)
+	{
+		auto name = heroNames.find(visitor.Integer());
+		names.push_back(name == heroNames.end() ? "#" + std::to_string(visitor.Integer()) : name->second);
+	}
+	return " (visited by " + boost::algorithm::join(names, ", ") + ")";
+}
+
+/// ", recruits gnoll (5 available)" for a dwelling, the count where the game shows it
+std::string dwellingText(const JsonNode & object)
+{
+	std::vector<std::string> creatures;
+	for(const auto & entry : object["dwelling"].Vector())
+		creatures.push_back(shortKey(entry["creature"].String()) + (entry["available"].isNull() ? "" : " (" + std::to_string(entry["available"].Integer()) + " available)"));
+	return creatures.empty() ? "" : ", recruits " + boost::algorithm::join(creatures, ", ");
+}
+
 std::string daysText(int64_t turns)
 {
 	return std::to_string(turns) + "d";
@@ -231,6 +259,24 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 	values["income"] = income;
 	const int64_t dayLimit = state["game"]["day_limit"].Integer();
 	values["days_left"] = dayLimit > 0 ? "; the game ends after day " + std::to_string(dayLimit) : "";
+
+	auto colours = [&](const std::string & field)
+	{
+		std::vector<std::string> names;
+		for(const auto & colour : state["game"][field].Vector())
+			names.push_back(colour.String());
+		return names;
+	};
+	std::string players = "enemies " + (colours("enemies").empty() ? std::string("none") : boost::algorithm::join(colours("enemies"), ", "));
+	if(!colours("allies").empty())
+		players += "; allies " + boost::algorithm::join(colours("allies"), ", ");
+	if(!colours("defeated").empty())
+		players += "; defeated " + boost::algorithm::join(colours("defeated"), ", ");
+	values["players"] = players;
+	std::string targets;
+	for(const auto & target : state["game"]["targets"].Vector())
+		targets += "- " + std::string(target["effect"].String() == "victory" ? "Victory" : "Defeat") + " if " + target["text"].String() + "\n";
+	values["targets"] = targets.empty() ? "" : PromptLibrary::fill(prompts.line("targets"), {{"targets", boost::algorithm::trim_right_copy(targets)}}) + "\n\n";
 
 	std::map<int64_t, int64_t> heroMovement;
 	for(const auto & hero : state["heroes"].Vector())
@@ -472,27 +518,45 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		addDestination(place, strength);
 	}
 
-	std::vector<std::string> placeLines;
-	size_t listed = 0;
-	for(auto & [kind, list] : byKind)
+	// Kinds take turns, nearest place first within a kind; a kind whose nearest place is nearer goes first in each round
+	std::vector<std::pair<const std::string, std::vector<Place>> *> order;
+	for(auto & entry : byKind)
 	{
-		std::stable_sort(list.begin(), list.end(), nearer);
-		for(size_t i = 0; i < list.size() && i < maxPerKind && listed < maxObjects; ++i, ++listed)
+		std::stable_sort(entry.second.begin(), entry.second.end(), nearer);
+		order.push_back(&entry);
+	}
+	std::stable_sort(order.begin(), order.end(), [&](const auto * a, const auto * b){ return nearer(a->second.front(), b->second.front()); });
+	std::map<std::string, size_t> shown;
+	size_t listed = 0;
+	for(size_t round = 0; round < maxPerKind && listed < maxObjects; ++round)
+		for(const auto * entry : order)
+			if(round < entry->second.size() && listed < maxObjects)
+			{
+				++shown[entry->first];
+				++listed;
+			}
+
+	std::vector<std::string> placeLines;
+	for(const auto & [kind, list] : byKind)
+	{
+		const size_t count = shown[kind];
+		for(size_t i = 0; i < count; ++i)
 		{
 			const Place & place = list[i];
 			const JsonNode & object = *place.object;
 			const std::string owner = object["owner"].String();
 			const int64_t strength = owner == me ? 0 : object["strength"].Integer();
 			std::map<std::string, std::string> v;
-			v["place"] = "#" + std::to_string(object["id"].Integer()) + " " + objectWhat(object, me) + (object["visited"].Bool() ? " (visited)" : "");
+			v["place"] = "#" + std::to_string(object["id"].Integer()) + " " + objectWhat(object, me) + visitedText(object, result.heroNames) + dwellingText(object);
 			v["pos"] = tileText(object["pos"]);
 			v["strength"] = strength > 0 ? defendersText(object, "guarded", strength) : "";
 			v["reach"] = placeReach(place);
 			placeLines.push_back(PromptLibrary::fill(prompts.line("object"), v));
 			addDestination(place, strength);
 		}
-		if(list.size() > maxPerKind)
-			placeLines.push_back("  (" + std::to_string(list.size() - maxPerKind) + " more " + kind + " further away)");
+		if(list.size() > count)
+			placeLines.push_back(count > 0 ? "  (" + std::to_string(list.size() - count) + " more " + kind + " further away)"
+				: "  (" + std::to_string(list.size()) + " " + kind + " not listed)");
 	}
 
 	// Edges of the explored map, per hero and direction
@@ -700,6 +764,22 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 		properties["targets"]["items"] = target;
 		tools.Vector().push_back(functionTool("find_path", prompts.toolDescription("find_path"), properties, {"hero"}));
 	}
+	if(offerQueries)
+	{
+		JsonNode tile;
+		tile["type"].String() = "object";
+		for(const std::string name : {"x", "y", "z"})
+			tile["properties"][name]["type"].String() = "integer";
+		tile["required"].Vector() = {JsonNode("x"), JsonNode("y")};
+		JsonNode properties;
+		for(const std::string name : {"x", "y", "z"})
+			properties[name]["type"].String() = "integer";
+		properties["tiles"]["type"].String() = "array";
+		properties["tiles"]["minItems"].Integer() = 1;
+		properties["tiles"]["maxItems"].Integer() = 10;
+		properties["tiles"]["items"] = tile;
+		tools.Vector().push_back(functionTool("inspect_tile", prompts.toolDescription("inspect_tile"), properties, {}));
+	}
 
 	for(const auto & definition : AICore::ActionExecutor::definitions())
 	{
@@ -811,7 +891,7 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 		step.label = "lookup " + args["kind"].String() + " " + args["name"].String();
 		return step;
 	}
-	if(call.name == "get_map" || call.name == "find_path")
+	if(isMapQuery(call.name))
 	{
 		// Checked when the query runs, by the rules of map format 1
 		step.query = args;
@@ -913,6 +993,11 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 	return step;
 }
 
+bool isMapQuery(const std::string & tool)
+{
+	return tool == "get_map" || tool == "find_path" || tool == "inspect_tile";
+}
+
 AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const ChatObservation & observation, int & queriesUsed, int maxQueries)
 {
 	AcceptedReply reply;
@@ -933,7 +1018,7 @@ AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const C
 			reply.results[call.id] = "noted";
 			continue;
 		}
-		if(step.tool == "lookup" || step.tool == "get_map" || step.tool == "find_path")
+		if(step.tool == "lookup" || isMapQuery(step.tool))
 		{
 			// A map query takes its share now and gives it back if it does not run
 			if(queriesUsed >= maxQueries)
@@ -953,9 +1038,16 @@ AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const C
 		if(step.tool == "end_turn")
 			break;
 	}
-	const bool onlyQueries = std::ranges::all_of(reply.steps, [](const PlanStep & step){ return step.tool == "get_map" || step.tool == "find_path"; });
+	const bool onlyQueries = std::ranges::all_of(reply.steps, [](const PlanStep & step){ return isMapQuery(step.tool); });
 	reply.queriesOnly = onlyQueries && accepted > 0;
 	return reply;
+}
+
+std::pair<std::string, std::string> keptNotes(const std::string & notes, size_t maxChars)
+{
+	if(notes.size() <= maxChars)
+		return {notes, "noted"};
+	return {notes.substr(0, maxChars), "noted (truncated from " + std::to_string(notes.size()) + " to " + std::to_string(maxChars) + " characters)"};
 }
 
 bool nextReplyCounts(bool queriesOnly, bool noteOnly, const std::string & interruption)
@@ -965,7 +1057,7 @@ bool nextReplyCounts(bool queriesOnly, bool noteOnly, const std::string & interr
 
 int dropSteps(std::deque<PlanStep> & steps)
 {
-	const auto reserved = std::ranges::count_if(steps, [](const PlanStep & step){ return step.tool == "get_map" || step.tool == "find_path"; });
+	const auto reserved = std::ranges::count_if(steps, [](const PlanStep & step){ return isMapQuery(step.tool); });
 	steps.clear();
 	return static_cast<int>(reserved);
 }

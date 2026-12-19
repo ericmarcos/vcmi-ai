@@ -296,16 +296,18 @@ class Handler(BaseHTTPRequestHandler):
             return calls
         # A day's first reply only looks something up, so ModelAI answers it and asks again without a new summary
         lookups = "lookup" in by_name
+        # Move targets: tiles written x,y,z in the newest summary (move lists no destinations)
+        summaries = [m.get("content") for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
+        tiles = [[int(v) for v in t] for t in re.findall(r"(\d+),(\d+),(\d+)", summaries[-1] if summaries else "")]
         if lookups and not has_results:
             call("lookup", {"kind": "creature", "name": "pikeman"})
             if "get_map" in by_name:
                 call("get_map", {})
+            if "inspect_tile" in by_name and tiles:
+                call("inspect_tile", {"tiles": [{"x": t[0], "y": t[1], "z": t[2]} for t in tiles[:3]]})
             return calls
-        # Move targets: tiles written x,y,z in the newest summary (move lists no destinations)
-        summaries = [m.get("content") for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
-        tiles = [[int(v) for v in t] for t in re.findall(r"(\d+),(\d+),(\d+)", summaries[-1] if summaries else "")]
         for name, fn in by_name.items():
-            if name in ("note", "end_turn", "lookup", "get_map", "find_path"):
+            if name in ("note", "end_turn", "lookup", "get_map", "find_path", "inspect_tile"):
                 continue
             if name == "move":
                 heroes = fn["parameters"]["properties"]["hero"].get("enum") or []

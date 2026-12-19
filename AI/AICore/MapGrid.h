@@ -164,6 +164,12 @@ MapReply findPath(int width, int height, int levels, const JsonNode & args, size
 	const std::function<std::optional<int3>(const JsonNode & hero)> & heroTile,
 	const std::function<bool(const int3 &)> & explored,
 	const std::function<Route(const int3 &)> & route);
+/// The `inspect_tile` tool: one tile (x, y, and z on maps with more than one level) or `tiles`, a list of 1 to 10.
+/// explored: whether the player explored a tile; describe: what the player sees of an explored tile.
+/// A single unexplored tile is refused; in a list it gets an error entry
+MapReply inspectTiles(int width, int height, int levels, const JsonNode & args, size_t maxChars,
+	const std::function<bool(const int3 &)> & explored,
+	const std::function<JsonNode(const int3 &)> & describe);
 /// The result of one `find_path` target, fields in the order of the format
 std::string pathResultJson(const int3 & start, const int3 & target, const Route & route);
 

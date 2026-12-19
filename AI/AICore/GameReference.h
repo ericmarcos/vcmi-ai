@@ -21,6 +21,10 @@ class CGTownInstance;
 /// the data a player reads in the game's help screens. Names are short JSON keys, as in the turn summary.
 namespace AICore::GameReference
 {
+/// A game text without its H3 markup: a leading "{Title}" line is dropped, the other braces removed, and
+/// line breaks and repeated spaces become single spaces
+std::string plainText(std::string text);
+
 /// Entity kinds lookup() takes
 const std::vector<std::string> & lookupKinds();
 

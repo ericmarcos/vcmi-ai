@@ -33,9 +33,9 @@ struct ChatDestination
 /// be computed with the game-state lock released, and tested without a game.
 struct ChatObservation
 {
-	/// Template values: day, week, day_of_week, days_left, player, resources, income, mines, heroes, towns,
-	/// known_towns, threats, objects, frontier, and auto_maps: the automatic map text with a heading and an empty
-	/// line after it, or empty when limits.autoMaps is 0
+	/// Template values: day, week, day_of_week, days_left, player, players, targets, resources, income, mines, heroes,
+	/// towns, known_towns, threats, objects, frontier, and auto_maps: the automatic map text with a heading and an
+	/// empty line after it, or empty when limits.autoMaps is 0
 	std::map<std::string, std::string> values;
 	std::map<std::string, ChatDestination> destinations; ///< by tile
 	std::map<int64_t, int64_t> heroStrength;
@@ -48,13 +48,13 @@ struct ChatObservation
 /// One step of a plan, converted from a tool call
 struct PlanStep
 {
-	std::string tool; ///< tool name, e.g. "move", "note", "lookup", "get_map", "end_turn"
+	std::string tool; ///< tool name, e.g. "move", "note", "lookup", "get_map", "inspect_tile", "end_turn"
 	std::string callId; ///< id of the tool call, to send its result back
 	JsonNode action; ///< ActionExecutor action; null for "note" and the queries
 	bool acceptBattle = false;
 	std::string intent; ///< "note" only
 	std::string notes; ///< "note" only
-	JsonNode query; ///< "lookup": kind, name, and town for a building; "get_map" and "find_path": the arguments as sent
+	JsonNode query; ///< "lookup": kind, name, and town for a building; map queries: the arguments as sent
 	std::string error; ///< not empty if the call could not be converted
 	std::string label; ///< one line for transcripts and prompts
 };
@@ -62,7 +62,7 @@ struct PlanStep
 /// The tools of a planning call, generated from AICore::ActionExecutor::definitions(): one per
 /// action type, with the values the state allows as enums (heroes, towns, affordable buildings and
 /// recruits from the state's options), plus "note". Action types the state offers nothing for are left out.
-/// With offerQueries, also "lookup" (game data), "get_map" and "find_path" (map format 1), answered without an action.
+/// With offerQueries, also "lookup" (game data), "get_map", "find_path" (map format 1) and "inspect_tile", answered without an action.
 JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, bool offerQueries);
 
 /// Converts a tool call of a planning reply into a plan step (never throws; errors in .error)
@@ -80,9 +80,15 @@ struct AcceptedReply
 	bool queriesOnly = false; ///< the reply made lookups or map queries and nothing else that runs
 };
 
-/// Sorts a reply's calls. lookup, get_map and find_path each take one of the day's queries (queriesUsed out of
+/// Map queries: get_map, find_path and inspect_tile, which run in their place among a reply's actions
+bool isMapQuery(const std::string & tool);
+
+/// Sorts a reply's calls. lookup and each map query take one of the day's queries (queriesUsed out of
 /// maxQueries) when accepted; once none is left they are refused.
 AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const ChatObservation & observation, int & queriesUsed, int maxQueries);
+
+/// The notes kept from a note call, cut to maxChars, and the call's result: "noted", or how much was cut
+std::pair<std::string, std::string> keptNotes(const std::string & notes, size_t maxChars);
 
 /// Whether the reply after this one counts against maxRepliesPerDay: not after a reply that only made queries,
 /// or the day's first note-only reply, unless the plan was interrupted (then a new summary goes out)

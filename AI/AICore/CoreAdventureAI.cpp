@@ -180,6 +180,11 @@ JsonNode CoreAdventureAI::describeGame() const
 	return view->describeGame();
 }
 
+JsonNode CoreAdventureAI::describeTile(const int3 & tile) const
+{
+	return view->describeTile(tile);
+}
+
 void CoreAdventureAI::finish()
 {
 	status.setGameEnded();

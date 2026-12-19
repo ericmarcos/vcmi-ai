@@ -52,6 +52,7 @@ std::string normalized(const std::string & text)
 			result += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 	return result;
 }
+}
 
 /// A game text without its H3 markup: a leading "{Title}" line is dropped, the other braces removed, and
 /// line breaks and repeated spaces become single spaces
@@ -74,6 +75,8 @@ std::string plainText(std::string text)
 	return result;
 }
 
+namespace
+{
 std::string resourcesText(const TResources & resources)
 {
 	std::string text;

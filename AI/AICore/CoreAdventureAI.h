@@ -53,6 +53,8 @@ protected:
 
 	/// The game's fixed facts (PlayerView::describeGame); call from onGameStart or with the game-state lock held
 	JsonNode describeGame() const;
+	/// What the player sees of an explored tile (PlayerView::describeTile); call with the game-state lock held
+	JsonNode describeTile(const int3 & tile) const;
 	/// Minimap cells of every later "state" (map format 1 default: 24)
 	void setMinimapCells(int cells);
 	/// Runs a request on a task thread: callbacks on the network thread must not wait for answers to their own requests

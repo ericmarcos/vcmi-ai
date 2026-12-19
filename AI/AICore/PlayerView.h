@@ -11,6 +11,7 @@
 
 #include "../../lib/json/JsonNode.h"
 #include "../../lib/bonuses/BonusCustomTypes.h"
+#include "../../lib/int3.h"
 
 class CCallback;
 class PathfinderCache;
@@ -42,7 +43,11 @@ public:
 	JsonNode describeGame() const;
 	JsonNode describeHero(const CGHeroInstance * hero) const;
 	JsonNode describeTown(const CGTownInstance * town) const;
-	/// Adds "army" (and "strength" from it) of a hero, town, garrison or monster we don't own, as far as we can see it
+	/// What the adventure map and its right-click windows show of one explored tile: terrain, road,
+	/// the objects on it and the monsters that guard it. The tile must be visible to the player
+	JsonNode describeTile(const int3 & tile) const;
+	/// Adds "army" (and "strength" from it) of an object we don't own, as far as the game's windows show it:
+	/// heroes, towns, garrisons and monsters, the rough guards of a mine and the guards of a scouted bank
 	void describeOtherArmy(const CGObjectInstance * obj, JsonNode & entry, const std::vector<const CGHeroInstance *> & heroes) const;
 	/// The first of the heroes whose Visions show the object's details, as the game's windows choose it
 	static const CGHeroInstance * visionsViewer(const CGObjectInstance * obj, BonusSubtypeID subtype, const std::vector<const CGHeroInstance *> & heroes);

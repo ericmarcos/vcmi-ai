@@ -252,14 +252,17 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 			{
 				const JsonNode & obj = *object->second;
 				const std::string owner = obj["owner"].String();
-				// Our own mines, dwellings and the like give nothing on a second visit; our towns do
-				if(owner == me && obj["type"].String() != "town")
+				// Our own mines and the like give nothing on a second visit; our towns do, and so do our dwellings with creatures to recruit
+				const bool recruits = std::ranges::any_of(obj["dwelling"].Vector(), [](const JsonNode & creature){ return creature["available"].Integer() > 0; });
+				if(owner == me && obj["type"].String() != "town" && !recruits)
 					continue;
 				if(!obj["subtype"].String().empty() && safeKey(obj["subtype"].String()) != what)
 					what += " " + safeKey(obj["subtype"].String());
 				what += owner == me ? " (ours)" : owner == "neutral" || owner.empty() ? "" : " (enemy " + safeKey(owner) + ")";
-				if(obj["visited"].Bool())
+				if(obj["visited"].Bool() || std::ranges::any_of(obj["visited_by"].Vector(), [&](const JsonNode & visitor){ return visitor.Integer() == heroID; }))
 					what += " (visited)";
+				if(recruits)
+					what += " (creatures to recruit)";
 				const int64_t strength = owner == me ? 0 : obj["strength"].Integer();
 				const std::string army = armyKeys(obj["army"]);
 				if(strength > 0)

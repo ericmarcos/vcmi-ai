@@ -19,6 +19,8 @@
 #include "../../lib/CPlayerState.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/IGameSettings.h"
+#include "../../lib/RoadHandler.h"
+#include "../../lib/TerrainHandler.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/CSkillHandler.h"
 #include "../../lib/constants/StringConstants.h"
@@ -29,18 +31,151 @@
 #include "../../lib/entities/building/CBuilding.h"
 #include "../../lib/entities/faction/CTown.h"
 #include "../../lib/entities/hero/CHero.h"
+#include "../../lib/mapObjectConstructors/CObjectClassesHandler.h"
+#include "../../lib/mapObjectConstructors/CommonConstructors.h"
+#include "../../lib/mapObjects/CGCreature.h"
+#include "../../lib/mapObjects/CGDwelling.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/mapObjects/CRewardableObject.h"
 #include "../../lib/mapObjects/IOwnableObject.h"
+#include "../../lib/mapObjects/MiscObjects.h"
 #include "../../lib/mapping/CMapHeader.h"
+#include "../../lib/mapping/TerrainTile.h"
+#include "../../lib/networkPacks/Component.h"
 #include "../../lib/pathfinder/CGPathNode.h"
 #include "../../lib/pathfinder/PathfinderCache.h"
+#include "../../lib/texts/CompositeTranslator.h"
 #include "../../lib/texts/MetaString.h"
 
 #include <numbers>
 
 namespace AICore
 {
+namespace
+{
+/// Resolves the map's own texts (custom names, quests, description) before the game's
+CompositeTranslator mapTranslator(const CMapHeader & header)
+{
+	CompositeTranslator translator;
+	translator.install(header.texts);
+	return translator;
+}
+
+/// Ids of our heroes for which the object counts as visited (objects that track visits per hero or per hero's bonus)
+JsonNode visitedBy(const CGObjectInstance * obj, const std::vector<const CGHeroInstance *> & heroes)
+{
+	JsonNode result;
+	result.Vector();
+	for(const auto * hero : heroes)
+		if(obj->wasVisited(hero))
+			result.Vector().emplace_back(static_cast<int64_t>(hero->id.getNum()));
+	return result;
+}
+
+/// The creatures of a dwelling as its right-click window shows them: types, and the available count where shown
+JsonNode dwellingCreatures(const CGObjectInstance * obj, PlayerColor player)
+{
+	JsonNode result;
+	result.Vector();
+	if(!dynamic_cast<const CGDwelling *>(obj))
+		return result;
+	for(const auto & component : obj->getPopupComponents(player))
+	{
+		if(component.type != ComponentType::CREATURE)
+			continue;
+		const auto creature = component.subType.as<CreatureID>();
+		if(!creature.hasValue())
+			continue;
+		JsonNode entry;
+		entry["creature"].String() = creature.toCreature()->getJsonKey();
+		if(component.value)
+			entry["available"].Integer() = *component.value;
+		result.Vector().push_back(entry);
+	}
+	return result;
+}
+
+std::string tileWords(const int3 & tile)
+{
+	return std::to_string(tile.x) + "," + std::to_string(tile.y) + "," + std::to_string(tile.z);
+}
+
+std::string buildingName(const BuildingID & building)
+{
+	static const std::map<BuildingID, std::string> names = {
+		{BuildingID::VILLAGE_HALL, "villageHall"}, {BuildingID::TOWN_HALL, "townHall"}, {BuildingID::CITY_HALL, "cityHall"},
+		{BuildingID::CAPITOL, "capitol"}, {BuildingID::FORT, "fort"}, {BuildingID::CITADEL, "citadel"},
+		{BuildingID::CASTLE, "castle"}, {BuildingID::GRAIL, "grail"}};
+	auto name = names.find(building);
+	return name == names.end() ? "building #" + std::to_string(building.getNum()) : name->second;
+}
+
+/// The object a victory or defeat condition names, with its place, if the player can see it; else that it is not explored
+std::string targetWords(CCallback & cc, const EventCondition & condition, const ITranslator & translator)
+{
+	const CGObjectInstance * target = condition.objectID.hasValue() ? cc.tryGetObj(condition.objectID) : nullptr;
+	if(target)
+	{
+		const std::string name = target->ID == Obj::HERO ? dynamic_cast<const CGHeroInstance *>(target)->getHeroType()->getNameTranslated()
+			: GameReference::plainText(target->getObjectName().toString(&translator));
+		return name + " at " + tileWords(target->visitablePos());
+	}
+	if(cc.isInTheMap(condition.position) && cc.isVisible(condition.position))
+		return "at " + tileWords(condition.position);
+	return "at a place you have not explored";
+}
+
+/// One condition of a victory or defeat event in words; empty for conditions the rules already state
+std::string conditionWords(CCallback & cc, const EventCondition & condition, bool negated, const ITranslator & translator)
+{
+	const std::string no = negated ? "not: " : "";
+	switch(condition.condition)
+	{
+		case EventCondition::HAVE_ARTIFACT:
+			return no + "a hero of yours carries the artifact " + condition.objectType.as<ArtifactID>().toArtifact()->getJsonKey();
+		case EventCondition::HAVE_CREATURES:
+			return no + "your heroes and towns hold " + std::to_string(condition.value) + " " + condition.objectType.as<CreatureID>().toCreature()->getJsonKey() + " in all";
+		case EventCondition::HAVE_RESOURCES:
+		{
+			const auto resource = condition.objectType.as<GameResID>().getNum();
+			const std::string name = resource >= 0 && resource < GameConstants::RESOURCE_QUANTITY ? GameConstants::RESOURCE_NAMES.at(resource) : "resource #" + std::to_string(resource);
+			return no + "you have " + std::to_string(condition.value) + " " + name;
+		}
+		case EventCondition::HAVE_BUILDING:
+			return no + "you have built " + buildingName(condition.objectType.as<BuildingID>())
+				+ (condition.objectID.hasValue() || cc.isInTheMap(condition.position) ? " in the town " + targetWords(cc, condition, translator) : " in any of your towns");
+		case EventCondition::CONTROL:
+		case EventCondition::CONTROL_CURRENT:
+		{
+			const std::string type = condition.objectType.as<MapObjectID>().toEnum() == Obj::HERO ? "hero" : condition.objectType.as<MapObjectID>().toEnum() == Obj::TOWN ? "town" : MapObjectID::encode(condition.objectType.as<MapObjectID>().getNum());
+			if(!condition.objectID.hasValue() && !cc.isInTheMap(condition.position))
+				return (negated ? "you do not own every " : "you own every ") + type;
+			return (negated ? "you do not own the " : "you own the ") + type + " " + targetWords(cc, condition, translator);
+		}
+		case EventCondition::DESTROY:
+		{
+			const std::string type = condition.objectType.as<MapObjectID>().toEnum() == Obj::HERO ? "hero" : condition.objectType.as<MapObjectID>().toEnum() == Obj::MONSTER ? "monster" : MapObjectID::encode(condition.objectType.as<MapObjectID>().getNum());
+			if(!condition.objectID.hasValue() && !cc.isInTheMap(condition.position))
+				return no + "every " + type + " is defeated";
+			return no + "the " + type + " " + targetWords(cc, condition, translator) + " is defeated";
+		}
+		case EventCondition::TRANSPORT:
+			return no + "a hero of yours brings the artifact " + condition.objectType.as<ArtifactID>().toArtifact()->getJsonKey() + " to the town " + targetWords(cc, condition, translator);
+		case EventCondition::DAYS_PASSED:
+			return no + "day " + std::to_string(condition.value) + " has passed";
+		default:
+			return {};
+	}
+}
+
+const char * fortName(int level)
+{
+	static const std::array<const char *, 4> names = {"none", "fort", "citadel", "castle"};
+	return names.at(std::clamp(level, 0, 3));
+}
+}
+
 PlayerView::PlayerView(CCallback & cc, PathfinderCache & paths)
 	: cc(cc)
 	, paths(paths)
@@ -283,12 +418,22 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 			entry["subtype"].String() = obj->getSubtypeName();
 			entry["pos"] = tileToJson(tile);
 			entry["owner"].String() = obj->getOwner().isValidPlayer() ? obj->getOwner().toString() : "neutral";
-			if(obj->getOwner() != playerID && obj->wasVisited(playerID))
-				entry["visited"].Bool() = true;
-			// Army strength (sum of the creatures' AI values) of monsters, heroes, towns and guarded objects
-			if(const auto * armed = dynamic_cast<const CArmedInstance *>(obj); armed && armed->stacksCount() > 0)
-				entry["strength"].Integer() = static_cast<int64_t>(armed->getArmyStrength());
 			if(obj->getOwner() != playerID)
+			{
+				if(obj->wasVisited(playerID))
+					entry["visited"].Bool() = true;
+				else if(JsonNode visitors = visitedBy(obj, heroes); !visitors.Vector().empty())
+					entry["visited_by"] = visitors;
+			}
+			if(JsonNode creatures = dwellingCreatures(obj, playerID); !creatures.Vector().empty())
+				entry["dwelling"] = creatures;
+			// Army strength (sum of the creatures' AI values): exact for our own objects, else as far as the game shows the army
+			if(obj->getOwner() == playerID)
+			{
+				if(const auto * armed = dynamic_cast<const CArmedInstance *>(obj); armed && armed->stacksCount() > 0)
+					entry["strength"].Integer() = static_cast<int64_t>(armed->getArmyStrength());
+			}
+			else
 				describeOtherArmy(obj, entry, heroes);
 
 			JsonNode reach;
@@ -356,12 +501,138 @@ void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entr
 	}
 	else if(obj->ID == Obj::MONSTER)
 		army = ArmyDescriptor(dynamic_cast<const CArmedInstance *>(obj), viewer(BonusCustomSubtype::visionsMonsters) != nullptr);
+	else if(const auto * armed = dynamic_cast<const CArmedInstance *>(obj); armed && armed->stacksCount() > 0)
+	{
+		// A mine's hover text names its guards roughly; a bank's window lists its guards once scouted, if the game settings show them
+		const auto * rewardable = dynamic_cast<const CRewardableObject *>(obj);
+		if(obj->ID == Obj::MINE || obj->ID == Obj::ABANDONED_MINE)
+			army = ArmyDescriptor(armed, false);
+		else if(rewardable && rewardable->wasScouted(*cc.getPlayerID()) && cc.getSettings().getBoolean(EGameSettings::BANKS_SHOW_GUARDS_COMPOSITION))
+			army = ArmyDescriptor(armed, true);
+	}
 
 	if(!army)
 		return;
 	entry["army"] = armyDescriptorToJson(*army);
 	if(!army->empty())
 		entry["strength"].Integer() = army->getStrength();
+}
+
+JsonNode PlayerView::describeTile(const int3 & tile) const
+{
+	const PlayerColor playerID = *cc.getPlayerID();
+	const auto heroes = cc.getHeroesInfo();
+	const CompositeTranslator translator = mapTranslator(*cc.getMapHeader());
+	const TerrainTile * terrain = cc.getTile(tile);
+
+	JsonNode result;
+	result["tile"] = tileToJson(tile);
+	result["terrain"].String() = terrain->getTerrain()->getJsonKey().substr(terrain->getTerrain()->getJsonKey().rfind(':') + 1);
+	if(terrain->getTerrain()->isPassable())
+		result["terrain_cost"].Integer() = terrain->getTerrain()->moveCost;
+	if(terrain->hasRoad())
+	{
+		result["road"].String() = terrain->getRoad()->getJsonKey().substr(terrain->getRoad()->getJsonKey().rfind(':') + 1);
+		result["road_cost"].Integer() = terrain->getRoad()->movementCost;
+	}
+	if(terrain->hasFavorableWinds())
+		result["favorable_winds"].Bool() = true;
+
+	std::vector<const CGObjectInstance *> objects;
+	std::set<ObjectInstanceID> seen;
+	auto addObjects = [&](const std::vector<const CGObjectInstance *> & found)
+	{
+		for(const auto * obj : found)
+			if(obj && seen.insert(obj->id).second)
+				objects.push_back(obj);
+	};
+	addObjects(cc.getVisitableObjs(tile));
+	addObjects(cc.getBlockingObjs(tile));
+
+	result["objects"].Vector();
+	for(const auto * obj : objects)
+	{
+		JsonNode entry;
+		entry["id"].Integer() = obj->id.getNum();
+		entry["type"].String() = obj->getTypeName();
+		entry["subtype"].String() = obj->getSubtypeName();
+		entry["name"].String() = GameReference::plainText(obj->getObjectName().toString(&translator));
+		entry["owner"].String() = obj->getOwner().isValidPlayer() ? obj->getOwner().toString() : "neutral";
+		if(obj->getOwner() == playerID)
+		{
+			result["objects"].Vector().push_back(entry);
+			continue;
+		}
+		if(obj->wasVisited(playerID))
+			entry["visited"].Bool() = true;
+		else if(JsonNode visitors = visitedBy(obj, heroes); !visitors.Vector().empty())
+			entry["visited_by"] = visitors;
+
+		describeOtherArmy(obj, entry, heroes);
+		if(obj->ID == Obj::HERO)
+		{
+			InfoAboutHero info;
+			if(cc.getHeroInfo(obj, info, visionsViewer(obj, BonusCustomSubtype::visionsHeroes, heroes)) && info.details)
+			{
+				entry["mana"].Integer() = info.details->mana;
+				entry["morale"].Integer() = info.details->morale;
+				entry["luck"].Integer() = info.details->luck;
+			}
+		}
+		else if(obj->ID == Obj::TOWN)
+		{
+			InfoAboutTown info;
+			if(cc.getTownInfo(obj, info, visionsViewer(obj, BonusCustomSubtype::visionsTowns, heroes)))
+			{
+				if(info.tType)
+					entry["faction"].String() = info.tType->getFaction()->getJsonKey();
+				entry["fort"].String() = fortName(info.fortLevel);
+				if(info.details)
+				{
+					entry["hall_level"].Integer() = info.details->hallLevel;
+					entry["gold_income"].Integer() = info.details->goldIncome;
+					entry["garrisoned_hero"].Bool() = info.details->garrisonedHero;
+				}
+			}
+		}
+		else if(obj->ID != Obj::GARRISON && obj->ID != Obj::GARRISON2)
+		{
+			// The right-click window: its text (for monsters, as a hero with Visions sees it) and components
+			const CGHeroInstance * viewer = obj->ID == Obj::MONSTER ? visionsViewer(obj, BonusCustomSubtype::visionsMonsters, heroes) : nullptr;
+			const MetaString text = viewer ? obj->getPopupText(viewer) : obj->getPopupText(playerID);
+			if(std::string popup = GameReference::plainText(text.toString(&translator)); popup != entry["name"].String())
+				entry["text"].String() = popup;
+			for(const auto & component : obj->getPopupComponents(playerID))
+				entry["shows"].Vector().emplace_back(componentLabel(component));
+			if(const auto * teleport = dynamic_cast<const CGTeleport *>(obj))
+			{
+				// The teleporter window marks the entrances and exits of its channel that the player can see
+				auto exits = teleport->getAllExits(true);
+				for(const auto & id : exits)
+					if(const auto * exit = cc.tryGetObj(id))
+						entry["exits"].Vector().push_back(tileToJson(exit->visitablePos()));
+				for(const auto & id : teleport->getAllEntrances(true))
+					if(const auto * entrance = cc.tryGetObj(id); entrance && !vstd::contains(exits, id))
+						entry["entrances"].Vector().push_back(tileToJson(entrance->visitablePos()));
+			}
+			if(obj->ID == Obj::KEYMASTER || obj->ID == Obj::BORDERGUARD || obj->ID == Obj::BORDER_GATE)
+			{
+				// The keymaster window marks the visible tents, guards and gates of the same colour
+				for(const auto * other : cc.getAllVisitableObjs())
+					if(other != obj && other->subID == obj->subID
+						&& (other->ID == Obj::KEYMASTER || other->ID == Obj::BORDERGUARD || other->ID == Obj::BORDER_GATE))
+						entry["same_colour"].Vector().push_back(tileToJson(other->visitablePos()));
+			}
+		}
+		result["objects"].Vector().push_back(entry);
+	}
+
+	// A hero that steps onto the tile is attacked by these monsters
+	result["guarded_by"].Vector();
+	for(const auto * monster : cc.getGuardingCreatures(tile))
+		if(monster && cc.isVisible(monster->visitablePos()))
+			result["guarded_by"].Vector().emplace_back(static_cast<int64_t>(monster->id.getNum()));
+	return result;
 }
 
 JsonNode PlayerView::describeGame() const
@@ -385,11 +656,84 @@ JsonNode PlayerView::describeGame() const
 		});
 	}
 
+	const CompositeTranslator translator = mapTranslator(*header);
+	if(const std::string description = GameReference::plainText(header->description.toString(&translator)); !description.empty())
+		game["description"].String() = description;
+
+	// Special victory and defeat conditions, besides the standard ones the rules state; a branch that holds
+	// only for human (or only for AI) players is left out for the other kind
+	const bool human = cc.getPlayerState(playerID)->isHuman();
+	std::function<std::optional<std::string>(const EventExpression::Variant &, bool)> words;
+	words = [&](const EventExpression::Variant & expression, bool negated) -> std::optional<std::string>
+	{
+		auto join = [&](const std::vector<EventExpression::Variant> & parts, bool partsNegated, bool all, const std::string & separator) -> std::optional<std::string>
+		{
+			std::vector<std::string> texts;
+			bool possible = !all;
+			for(const auto & part : parts)
+			{
+				const auto text = words(part, partsNegated);
+				if(!text)
+				{
+					if(all)
+						return std::nullopt;
+					continue;
+				}
+				possible = true;
+				if(!text->empty())
+					texts.push_back(*text);
+			}
+			if(!possible)
+				return std::nullopt;
+			return boost::algorithm::join(texts, separator);
+		};
+		if(const auto * value = std::get_if<EventCondition>(&expression))
+		{
+			if(value->condition == EventCondition::IS_HUMAN)
+				return human == (value->value == 1) ? std::optional<std::string>("") : std::nullopt;
+			return conditionWords(cc, *value, negated, translator);
+		}
+		// Negated parts swap "and" and "or"
+		if(const auto * all = std::get_if<EventExpression::OperatorAll>(&expression))
+			return join(all->expressions, negated, true, negated ? " or " : " and ");
+		if(const auto * any = std::get_if<EventExpression::OperatorAny>(&expression))
+			return join(any->expressions, negated, false, negated ? " and " : " or ");
+		if(const auto * none = std::get_if<EventExpression::OperatorNone>(&expression))
+			return join(none->expressions, !negated, true, negated ? " or " : " and ");
+		return std::string();
+	};
+	game["targets"].Vector();
+	for(const auto & event : header->triggeredEvents)
+	{
+		const auto text = words(event.trigger.get(), false);
+		if(!text)
+		{
+			// The map's victory and defeat texts name special conditions that do not apply to this kind of player
+			if(event.effect.type == EventEffect::VICTORY)
+				game["victory"].String() = MetaString::createFromTextID("core.vcdesc.0").toString(LIBRARY->staticTexts());
+			else
+				game["defeat"].String() = MetaString::createFromTextID("core.lcdesc.0").toString(LIBRARY->staticTexts());
+			continue;
+		}
+		if(text->empty())
+			continue;
+		JsonNode target;
+		target["effect"].String() = event.effect.type == EventEffect::VICTORY ? "victory" : "defeat";
+		target["text"].String() = *text;
+		game["targets"].Vector().push_back(target);
+	}
+
 	game["enemies"].Vector();
 	game["allies"].Vector();
+	game["defeated"].Vector();
 	for(const auto & color : PlayerColor::ALL_PLAYERS())
 	{
-		if(color == playerID || cc.getPlayerStatus(color) != EPlayerStatus::INGAME)
+		if(color == playerID)
+			continue;
+		const EPlayerStatus status = cc.getPlayerStatus(color);
+		if(status == EPlayerStatus::LOSER)
+			game["defeated"].Vector().emplace_back(color.toString());
+		if(status != EPlayerStatus::INGAME)
 			continue;
 		const bool ally = cc.getPlayerRelations(playerID, color) != PlayerRelations::ENEMIES;
 		game[ally ? "allies" : "enemies"].Vector().emplace_back(color.toString());
@@ -402,6 +746,38 @@ JsonNode PlayerView::describeGame() const
 	game["hero_cap"].Integer() = cc.getSettings().getInteger(EGameSettings::HEROES_PER_PLAYER_ON_MAP_CAP);
 	game["hero_cost"].Integer() = GameConstants::HERO_GOLD_COST;
 	game["buildings_per_day"].Integer() = cc.getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP);
+
+	// Movement rules: points by the speed of the slowest creature, cost of a step by terrain and road
+	JsonNode & movement = game["movement"];
+	for(const auto & [name, setting] : {std::pair{"land", EGameSettings::HEROES_MOVEMENT_POINTS_LAND}, std::pair{"sea", EGameSettings::HEROES_MOVEMENT_POINTS_SEA}})
+		for(int points : cc.getSettings().getVector(setting))
+			movement[name].Vector().emplace_back(static_cast<int64_t>(points));
+	movement["base_cost"].Integer() = cc.getSettings().getInteger(EGameSettings::HEROES_MOVEMENT_COST_BASE);
+	for(const auto * terrain : LIBRARY->terrainTypeHandler->getObjects())
+		if(terrain && terrain->isLand() && terrain->isPassable())
+			movement["terrain_cost"][terrain->getJsonKey()].Integer() = terrain->moveCost;
+	for(const auto * road : LIBRARY->roadTypeHandler->getObjects())
+		if(road && road->getId() != RoadId::NO_ROAD)
+			movement["road_cost"][road->getJsonKey()].Integer() = road->movementCost;
+
+	const JsonNode & manaRegeneration = cc.getSettings().getValue(EGameSettings::BONUSES_PER_HERO)["manaRegeneration"];
+	if(manaRegeneration["type"].String() == "MANA_REGENERATION")
+		game["mana_per_day"].Integer() = manaRegeneration["val"].Integer();
+
+	// One price for every boat type, as a shipyard charges it
+	std::optional<ResourceSet> boatCost;
+	bool oneBoatCost = true;
+	for(const auto & subtype : LIBRARY->objtypeh->knownSubObjects(Obj::BOAT))
+	{
+		const auto * boat = dynamic_cast<const BoatInstanceConstructor *>(&LIBRARY->objtypeh->getHandlerFor(Obj::BOAT, subtype));
+		if(!boat)
+			continue;
+		if(boatCost && *boatCost != boat->getBoatCost())
+			oneBoatCost = false;
+		boatCost = boat->getBoatCost();
+	}
+	if(boatCost && oneBoatCost)
+		game["boat_cost"] = resourcesToJson(*boatCost);
 	return game;
 }
 }

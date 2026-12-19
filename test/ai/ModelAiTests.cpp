@@ -10,6 +10,7 @@
 #include "StdInc.h"
 
 #include "../../AI/AICore/ActionExecutor.h"
+#include "../../AI/AICore/MapGrid.h"
 #include "../../AI/ModelAI/BattleOptions.h"
 #include "../../AI/ModelAI/ChatObservation.h"
 #include "../../AI/ModelAI/DecisionOptions.h"
@@ -177,6 +178,20 @@ TEST(ModelAiTest, rulesComeFromTheGame)
 	EXPECT_EQ(values.at("day_limit"), "There is no day limit.");
 	EXPECT_EQ(values.at("days_without_town_rule"), "");
 	EXPECT_EQ(values.at("opponents"), "Enemies: blue. Allies: tan.");
+
+	game["description"].String() = "Hold the pass.";
+	game["movement"] = parse(R"({"land": [1300, 1360, 2000], "sea": [1500], "base_cost": 100,
+		"terrain_cost": {"dirt": 100, "grass": 100, "sand": 150}, "road_cost": {"dirtRoad": 75}})");
+	game["mana_per_day"].Integer() = 1;
+	game["boat_cost"] = parse(R"({"gold": 1000, "wood": 10, "ore": 0})");
+	values = PromptLibrary::gameValues(game, "red");
+	EXPECT_EQ(values.at("map_description"), "Hold the pass.");
+	EXPECT_EQ(values.at("movement_points"), "speed 0: 1300, 1: 1360, 2 or more: 2000");
+	EXPECT_EQ(values.at("sea_movement_points"), "1500");
+	EXPECT_EQ(values.at("terrain_costs"), "dirt, grass 100; sand 150");
+	EXPECT_EQ(values.at("road_costs"), "dirtRoad 75");
+	EXPECT_EQ(values.at("mana_per_day"), "1");
+	EXPECT_EQ(values.at("boat_cost"), "1000 gold and 10 wood");
 }
 
 TEST(ModelAiTest, toolsComeFromActionDefinitionsWithStateEnums)
@@ -207,7 +222,7 @@ TEST(ModelAiTest, toolsComeFromActionDefinitionsWithStateEnums)
 	for(const auto & entry : tools.Vector())
 	{
 		const std::string name = entry["function"]["name"].String();
-		if(name != "note" && name != "lookup" && name != "get_map" && name != "find_path")
+		if(name != "note" && name != "lookup" && !isMapQuery(name))
 		{
 			EXPECT_TRUE(AICore::ActionExecutor::definition(name)) << name;
 		}
@@ -264,6 +279,109 @@ TEST(ModelAiTest, mapQueriesBecomePlanStepsWithTheirArguments)
 	EXPECT_EQ(path.query["targets"].Vector().size(), 1);
 	EXPECT_EQ(path.label, "find_path hero=12 targets=1,2");
 	EXPECT_FALSE(toPlanStep(call("get_map", "[1]"), observation).error.empty());
+}
+
+TEST(ModelAiTest, inspectTileIsAMapQueryOnExploredTiles)
+{
+	const ChatObservation observation = ChatObservation::build(sampleState(), shippedPrompts());
+	EXPECT_TRUE(tool(buildPlanTools(sampleState(), shippedPrompts(), true), "inspect_tile"));
+	EXPECT_FALSE(tool(buildPlanTools(sampleState(), shippedPrompts(), false), "inspect_tile")) << "no queries left";
+	const PlanStep step = toPlanStep(call("inspect_tile", R"({"tiles": [{"x": 1, "y": 2}, {"x": 3, "y": 4, "z": 0}]})"), observation);
+	ASSERT_TRUE(step.error.empty()) << step.error;
+	EXPECT_EQ(step.tool, "inspect_tile");
+	EXPECT_TRUE(isMapQuery(step.tool));
+	EXPECT_TRUE(step.action.isNull());
+
+	auto explored = [](const int3 & tile) { return tile.x < 5; };
+	auto describe = [](const int3 & tile)
+	{
+		JsonNode result;
+		result["tile"].Vector() = {JsonNode(static_cast<int64_t>(tile.x)), JsonNode(static_cast<int64_t>(tile.y)), JsonNode(static_cast<int64_t>(tile.z))};
+		return result;
+	};
+	auto inspect = [&](const std::string & args) { return AICore::inspectTiles(10, 10, 1, parse(args), 1000, explored, describe); };
+	EXPECT_EQ(inspect(R"({"x": 1, "y": 2})").text, R"({"tile":[1,2,0]})");
+	const auto hidden = inspect(R"({"x": 7, "y": 2})");
+	EXPECT_TRUE(hidden.error);
+	EXPECT_EQ(hidden.text, "tile 7,2,0 is not explored");
+	const auto batch = inspect(R"({"tiles": [{"x": 1, "y": 2}, {"x": 7, "y": 2}]})");
+	EXPECT_FALSE(batch.error);
+	EXPECT_EQ(batch.text, R"({"tiles":[{"tile":[1,2,0]},{"tile":[7,2,0],"error":"not explored"}]})");
+	EXPECT_TRUE(inspect(R"({"x": 1, "y": 2, "tiles": [{"x": 1, "y": 2}]})").error);
+	EXPECT_TRUE(inspect(R"({"x": 10, "y": 2})").error) << "outside the map";
+	EXPECT_TRUE(inspect(R"({"x": 1, "y": 2, "hero": 12})").error);
+	EXPECT_TRUE(AICore::inspectTiles(10, 10, 1, parse(R"({"x": 1, "y": 2})"), 5, explored, describe).error) << "over the size limit";
+}
+
+TEST(ModelAiTest, laterRepliesOfADayStillShowTheNotes)
+{
+	// compactConversation replaces the day's first summary, which holds the notes, with a line
+	std::ifstream file("config/ai/prompts/chat-continue.txt");
+	std::stringstream text;
+	text << file.rdbuf();
+	ASSERT_FALSE(text.str().empty());
+	EXPECT_NE(PromptLibrary::render(text.str(), {{"notes", "dragon at 7,7"}}).find("Your notes:\ndragon at 7,7\n"), std::string::npos);
+}
+
+TEST(ModelAiTest, longNotesAreCutAndTheResultSaysSo)
+{
+	EXPECT_EQ(keptNotes("short", 10), std::make_pair(std::string("short"), std::string("noted")));
+	const auto [kept, result] = keptNotes(std::string(15, 'a'), 10);
+	EXPECT_EQ(kept, std::string(10, 'a'));
+	EXPECT_EQ(result, "noted (truncated from 15 to 10 characters)");
+}
+
+TEST(ModelAiTest, placesShowWhichHeroesVisitedThemAndWhatDwellingsRecruit)
+{
+	PromptLibrary prompts = shippedPrompts();
+	JsonNode state = sampleState();
+	JsonNode bron = state["heroes"].Vector()[0];
+	bron["id"].Integer() = 13;
+	bron["name"].String() = "Bron";
+	state["heroes"].Vector().push_back(bron);
+	{
+		JsonNode & well = state["objects"].Vector()[6];
+		ASSERT_EQ(well["id"].Integer(), 46);
+		well["visited"].Bool() = false;
+		well["visited_by"] = parse("[12]");
+	}
+	state["objects"].Vector().push_back(parse(R"({"id": 48, "type": "creatureGeneratorCommon", "subtype": "core:gnollHut", "pos": [6, 6, 0], "owner": "neutral",
+		"dwelling": [{"creature": "core:gnoll"}], "reach": {"12": {"turns": 0, "cost": 100}}})"));
+	std::string objects = ChatObservation::build(state, prompts).values.at("objects");
+	EXPECT_NE(objects.find("#46 magicWell (visited by Gelu) at"), std::string::npos) << objects;
+	EXPECT_NE(objects.find("#48 creatureGeneratorCommon (gnollHut), recruits gnoll at"), std::string::npos) << objects;
+
+	state["objects"].Vector()[6]["visited_by"] = parse("[12, 13]");
+	objects = ChatObservation::build(state, prompts).values.at("objects");
+	EXPECT_NE(objects.find("#46 magicWell (visited by all your heroes)"), std::string::npos) << objects;
+}
+
+TEST(ModelAiTest, everyKindOfPlaceGetsATurnBeforeTheObjectLimit)
+{
+	JsonNode settings = parse(R"({"limits": {"maxObjects": 4, "maxPlacesPerKind": 8}, "lines": {"object": "{place} at {pos}: {reach}"}})");
+	PromptLibrary prompts = PromptLibrary::fromData(settings, {});
+	JsonNode state = sampleState();
+	state["objects"].Vector().clear();
+	for(int i = 0; i < 6; ++i)
+		state["objects"].Vector().push_back(parse(R"({"id": )" + std::to_string(50 + i) + R"(, "type": "resource", "subtype": "core:wood", "pos": [)" + std::to_string(6 + i)
+			+ R"(, 5, 0], "owner": "neutral", "reach": {"12": {"turns": 0, "cost": )" + std::to_string(100 + i) + "}}}"));
+	state["objects"].Vector().push_back(parse(R"({"id": 60, "type": "mine", "subtype": "core:sawmill", "pos": [30, 30, 0], "owner": "neutral", "reach": {"12": {"turns": 5, "cost": 5000}}})"));
+	const std::string objects = ChatObservation::build(state, prompts).values.at("objects");
+	EXPECT_NE(objects.find("#60 mine"), std::string::npos) << objects;
+	EXPECT_NE(objects.find("#50 resource"), std::string::npos) << objects;
+	EXPECT_EQ(objects.find("#53 resource"), std::string::npos) << objects;
+	EXPECT_NE(objects.find("(3 more resource further away)"), std::string::npos) << objects;
+}
+
+TEST(ModelAiTest, turnSummaryNamesThePlayersAndTheMapsSpecialConditions)
+{
+	JsonNode state = sampleState();
+	state["game"]["defeated"] = parse(R"(["tan"])");
+	state["game"]["targets"] = parse(R"([{"effect": "victory", "text": "you own the town Steadwick at 2,2,0"}])");
+	const auto values = ChatObservation::build(state, shippedPrompts()).values;
+	EXPECT_EQ(values.at("players"), "enemies blue; defeated tan");
+	EXPECT_NE(values.at("targets").find("- Victory if you own the town Steadwick at 2,2,0"), std::string::npos) << values.at("targets");
+	EXPECT_EQ(ChatObservation::build(sampleState(), shippedPrompts()).values.at("targets"), "");
 }
 
 TEST(ModelAiTest, garrisonHeroesCannotBeMoved)
