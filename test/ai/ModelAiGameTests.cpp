@@ -33,6 +33,7 @@
 #include "../../lib/bonuses/BonusCustomTypes.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
+#include "../../lib/mapObjects/CRewardableObject.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapObjects/IMarket.h"
 #include "../../lib/networkPacks/Component.h"
@@ -1088,6 +1089,48 @@ TEST_F(ModelAiGameTest, routesAndPlacesNameTheVisibleBattlesOnTheWay)
 	const Route toGuarded = routes.to(guarded);
 	ASSERT_TRUE(toGuarded.has_value());
 	EXPECT_TRUE(view.routeBattles(*toGuarded).Vector().empty());
+}
+
+TEST_F(ModelAiGameTest, routesDistinguishOptionalGuardBattlesFromForcedCombat)
+{
+	const int3 sawmill(20, 10, 0);
+	const int3 stockpile(20, 20, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.mine(sawmill, MapObjectSubID(0), PlayerColor::NEUTRAL)
+		.plainObject(stockpile, Obj::CREATURE_BANK, MapObjectSubID(0));
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	auto * mine = expectAt<CArmedInstance>(sawmill);
+	auto * bank = expectAt<CRewardableObject>(stockpile);
+	ASSERT_TRUE(hero && mine && bank);
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	HeroRoutes routes(*cc, hero, *cache.getPathsInfo(hero));
+	const Route toMine = routes.to(mine->visitablePos());
+	const Route toBank = routes.to(bank->visitablePos());
+	ASSERT_TRUE(toMine && toBank);
+	EXPECT_TRUE(view.routeBattles(*toMine).Vector().empty());
+	EXPECT_TRUE(view.routeBattles(*toBank).Vector().empty()) << "unscouted";
+	mine->addToSlot(SlotID(0), CreatureID(0), 30);
+	gameState()->getPlayerTeam(red)->scoutedObjects.insert(bank->id);
+	for(const auto & route : {toMine, toBank})
+	{
+		const auto battles = view.routeBattles(*route);
+		ASSERT_EQ(battles.Vector().size(), 1);
+		const auto & foe = battles[0]["against"][0];
+		EXPECT_TRUE(foe["optional"].Bool());
+		EXPECT_GT(foe["strength"].Integer(), 0);
+	}
+	bank->configuration.forceCombat = true;
+	const auto forced = view.routeBattles(*toBank);
+	ASSERT_EQ(forced.Vector().size(), 1);
+	EXPECT_FALSE(forced[0]["against"][0]["optional"].Bool());
+	hideTile(red, mine->visitablePos());
+	EXPECT_TRUE(view.routeBattles(*toMine).Vector().empty());
 }
 
 TEST_F(ModelAiGameTest, findPathNamesWhereTheHeroEndsEachDay)

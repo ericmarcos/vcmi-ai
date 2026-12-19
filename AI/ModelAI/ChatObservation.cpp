@@ -252,7 +252,8 @@ std::string battlesText(const JsonNode & foes)
 	std::vector<std::string> battles;
 	for(const auto & foe : foes.Vector())
 		battles.push_back("#" + std::to_string(foe["id"].Integer()) + " " + foe["type"].String() + " at " + tileText(foe["pos"])
-			+ (foe["strength"].isNull() ? "" : ", strength " + std::to_string(foe["strength"].Integer())));
+			+ (foe["strength"].isNull() ? "" : ", strength " + std::to_string(foe["strength"].Integer()))
+			+ (foe["optional"].Bool() ? " (optional)" : ""));
 	return battles.empty() ? "" : " (battle on the way with " + boost::algorithm::join(battles, "; ") + ")";
 }
 

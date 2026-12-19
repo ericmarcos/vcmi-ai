@@ -155,6 +155,7 @@ struct RouteStep
 	int charge = 0; ///< movement points
 	int day = 0; ///< 0 is today
 	bool battle = false; ///< the step starts a battle (the engine's route only)
+	bool visit = false; ///< object visits can also offer combat with guards
 };
 using Route = std::optional<std::vector<RouteStep>>;
 

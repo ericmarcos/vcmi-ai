@@ -1056,6 +1056,7 @@ Route HeroRoutes::to(const int3 & tile) const
 		step.tile = node.coord;
 		step.day = node.turns;
 		step.battle = node.action == EPathNodeAction::BATTLE || node.action == EPathNodeAction::TELEPORT_BATTLE;
+		step.visit = node.action == EPathNodeAction::VISIT || node.action == EPathNodeAction::BLOCKING_VISIT;
 		if(node.isTeleportAction())
 		{
 			step.teleport = true;

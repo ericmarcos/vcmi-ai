@@ -769,40 +769,44 @@ JsonNode PlayerView::routeBattles(const std::vector<RouteStep> & route) const
 	std::set<ObjectInstanceID> fought;
 	for(const auto & step : route)
 	{
-		if(!step.battle || !cc.isVisible(step.tile))
+		if((!step.battle && !step.visit) || !cc.isVisible(step.tile))
 			continue;
-		std::vector<const CGObjectInstance *> against;
-		for(const auto * monster : cc.getGuardingCreatures(step.tile))
-			if(monster && cc.isVisible(monster->visitablePos()))
-				against.push_back(monster);
-		for(const auto * obj : cc.getVisitableObjs(step.tile))
-		{
-			if(!obj || !enemy(obj))
-				continue;
-			if(obj->ID == Obj::HERO || obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2 || obj->ID == Obj::MONSTER
-				|| obj->ID == Obj::MINE || obj->ID == Obj::ABANDONED_MINE || dynamic_cast<const CRewardableObject *>(obj))
-				against.push_back(obj);
-		}
 
 		JsonNode battle;
 		battle["tile"] = tileToJson(step.tile);
 		battle["day"].Integer() = step.day;
-		for(const auto * obj : against)
+		auto add = [&](const CGObjectInstance * obj, bool guards, bool optional)
 		{
 			if(!fought.insert(obj->id).second)
-				continue;
+				return;
 			JsonNode seen;
 			describeOtherArmy(obj, seen, heroes);
-			const bool alwaysCombatant = obj->ID == Obj::HERO || obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2 || obj->ID == Obj::MONSTER;
-			if(!alwaysCombatant && seen["strength"].isNull())
-				continue;
+			if(guards && seen["strength"].isNull())
+				return;
 			JsonNode entry;
 			entry["id"].Integer() = obj->id.getNum();
 			entry["type"].String() = obj->getTypeName();
 			entry["pos"] = tileToJson(obj->visitablePos());
 			if(!seen["strength"].isNull())
 				entry["strength"] = seen["strength"];
+			if(optional)
+				entry["optional"].Bool() = true;
 			battle["against"].Vector().push_back(entry);
+		};
+		if(step.battle)
+			for(const auto * monster : cc.getGuardingCreatures(step.tile))
+				if(monster && cc.isVisible(monster->visitablePos()))
+					add(monster, false, false);
+		for(const auto * obj : cc.getVisitableObjs(step.tile))
+		{
+			if(!obj || !enemy(obj))
+				continue;
+			if(step.battle && (obj->ID == Obj::HERO || obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2 || obj->ID == Obj::MONSTER))
+				add(obj, false, false);
+			else if(obj->ID == Obj::MINE || obj->ID == Obj::ABANDONED_MINE)
+				add(obj, true, true);
+			else if(const auto * rewardable = dynamic_cast<const CRewardableObject *>(obj))
+				add(obj, true, !rewardable->configuration.forceCombat);
 		}
 		if(!battle["against"].isNull())
 			result.Vector().push_back(battle);
