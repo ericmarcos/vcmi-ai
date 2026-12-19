@@ -366,7 +366,28 @@ std::vector<std::string> heroSummaryLines(const JsonNode & hero, const PromptLib
 	details["skills"] = skillsText(hero["skills"]);
 	details["spells"] = keysText(hero["spells"]);
 	details["artifacts"] = keysText(hero["artifacts"]);
-	details["backpack"] = hero["backpack"].Vector().empty() ? "" : "; backpack: " + keysText(hero["backpack"]);
+	details["backpack"] = "";
+	if(!hero["backpack"].Vector().empty())
+	{
+		std::vector<std::string> worn;
+		const auto & slots = hero["worn_slots"].Vector();
+		const auto & artifacts = hero["artifacts"].Vector();
+		if(!slots.empty() && slots.size() == artifacts.size())
+		{
+			for(size_t i = 0; i < slots.size(); ++i)
+				worn.push_back("[" + std::to_string(slots[i].Integer()) + "] " + shortKey(artifacts[i].String()));
+			details["artifacts"] = boost::algorithm::join(worn, ", ");
+		}
+		std::vector<std::string> backpack;
+		for(const auto & key : hero["backpack"].Vector())
+		{
+			std::vector<std::string> targets;
+			for(const auto & slot : hero["equip_slots"][key.String()].Vector())
+				targets.push_back(std::to_string(slot.Integer()));
+			backpack.push_back(shortKey(key.String()) + (targets.empty() ? "" : " slots [" + boost::algorithm::join(targets, ",") + "]"));
+		}
+		details["backpack"] = "; backpack: " + boost::algorithm::join(backpack, ", ");
+	}
 	std::vector<std::string> buffs;
 	for(const auto & buff : hero["buffs"].Vector())
 	{
@@ -953,6 +974,8 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 		{
 			allow("equip_artifact", "hero", heroID);
 			allowedText["equip_artifact.artifact"].insert(key.String());
+			for(const auto & slot : hero["equip_slots"][key.String()].Vector())
+				allow("equip_artifact", "target_slot", slot.Integer());
 		}
 		for(const auto & key : hero["unequippable"].Vector())
 		{

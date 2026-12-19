@@ -59,7 +59,7 @@ struct ActionDefinition
 /// build_boat {object}, recruit_hero {town, hero_index?}, exchange {hero, other, army?, artifacts?}
 /// (army and artifacts: give, take or none), swap_garrison {town}, leave_army {town, hero}, trade_resources {market, sell, buy, amount},
 /// upgrade_creature {army, slot, creature?}, split_stack {army, slot, count, to_slot?}, transfer_stack {from, to, slot, count?, to_slot?},
-/// dismiss_stack {army, slot}, equip_artifact {hero, artifact}, unequip_artifact {hero, artifact}, buy_artifact {hero, artifact}, dig {hero}.
+/// dismiss_stack {army, slot}, equip_artifact {hero, artifact, target_slot?}, unequip_artifact {hero, artifact}, buy_artifact {hero, artifact}, dig {hero}.
 ///
 /// Call from an AI worker thread with a shared lock on the game state held.
 class ActionExecutor
@@ -106,9 +106,8 @@ public:
 	/// Markets where the player can trade resources now: our towns with a marketplace, and market objects
 	/// one of our heroes stands on; each with the hero that trades there (null for our towns)
 	static std::vector<std::pair<const IMarket *, const CGHeroInstance *>> resourceMarkets(const CCallback & cc);
-	/// The worn slot equip_artifact puts a backpack artifact into: a free slot, else an occupied one whose artifact
-	/// can go to the backpack in exchange; PRE_FIRST if none
-	static ArtifactPosition equipSlot(const CGHeroInstance * hero, const ArtifactID & artifact);
+	/// Legal destinations for a backpack artifact, free slots before swaps.
+	static std::vector<ArtifactPosition> equipSlots(const CGHeroInstance * hero, const ArtifactID & artifact);
 	/// Whether the artifact worn in that slot can be moved into the hero's backpack
 	static bool canUnequip(const CGHeroInstance * hero, const ArtifactPosition & slot);
 	/// The artifacts the hero can buy in the town it is in now if the player has the gold: a spellbook at the

@@ -184,8 +184,9 @@ const std::vector<ActionDefinition> & ActionExecutor::definitions()
 			 {"to_slot", "slot", false, "slot in to (default: its stack of the same creature, else the first empty slot)"}}},
 		{"dismiss_stack", "Dismiss a stack of one of our heroes or towns; the creatures are lost. A hero keeps at least one stack.",
 			{{"army", "army", true, "id of our hero or town"}, {"slot", "slot", true, "army slot of the stack"}}},
-		{"equip_artifact", "Equip an artifact from a hero's backpack. If its slots are taken, the artifact in the first one goes to the backpack.",
-			{{"hero", "hero", true, "id of our hero"}, {"artifact", "artifact", true, "artifact in the hero's backpack"}}},
+		{"equip_artifact", "Equip an artifact from a hero's backpack. The artifact in the chosen slot goes to the backpack.",
+			{{"hero", "hero", true, "id of our hero"}, {"artifact", "artifact", true, "artifact in the hero's backpack"},
+			 {"target_slot", "index", false, "equipment slot listed for this artifact (default: first free slot, else first swap)"}}},
 		{"unequip_artifact", "Move an artifact a hero wears into its backpack.",
 			{{"hero", "hero", true, "id of our hero"}, {"artifact", "artifact", true, "artifact the hero wears"}}},
 		{"buy_artifact", "Buy a spellbook at the mage guild, or a war machine at the town building that sells it, for a hero in that town.",
@@ -389,21 +390,27 @@ std::vector<std::pair<const IMarket *, const CGHeroInstance *>> ActionExecutor::
 	return result;
 }
 
-ArtifactPosition ActionExecutor::equipSlot(const CGHeroInstance * hero, const ArtifactID & artifact)
+std::vector<ArtifactPosition> ActionExecutor::equipSlots(const CGHeroInstance * hero, const ArtifactID & artifact)
 {
-	if(const auto slot = ArtifactUtils::getArtEquippedPosition(hero, artifact); slot != ArtifactPosition::PRE_FIRST)
-		return slot;
-	// The checks CGameHandler::moveArtifact makes when the destination is taken: its artifact goes to the source slot
+	std::vector<ArtifactPosition> slots;
+	std::vector<ArtifactPosition> swaps;
 	const auto * type = artifact.toArtifact();
 	for(const auto & slot : type->getPossibleSlots().at(ArtBearer::HERO))
 	{
+		if(type->canBePutAt(hero, slot))
+		{
+			slots.push_back(slot);
+			continue;
+		}
+		// When the destination is taken its artifact must fit in the source backpack.
 		const auto * info = hero->getSlot(slot);
 		if(!info || !info->getArt() || info->locked || vstd::contains(ArtifactUtils::unmovableSlots(), slot))
 			continue;
 		if(type->canBePutAt(hero, slot, true) && !info->getArt()->getType()->isBig())
-			return slot;
+			swaps.push_back(slot);
 	}
-	return ArtifactPosition::PRE_FIRST;
+	slots.insert(slots.end(), swaps.begin(), swaps.end());
+	return slots;
 }
 
 bool ActionExecutor::canUnequip(const CGHeroInstance * hero, const ArtifactPosition & slot)
@@ -1026,11 +1033,15 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 				const auto * artifact = hero->artifactsInBackpack[i].getArt();
 				if(!artifact || !namesArtifact(artifact->getTypeId(), key))
 					continue;
-				const ArtifactPosition slot = equipSlot(hero, artifact->getTypeId());
-				if(slot == ArtifactPosition::PRE_FIRST)
+				const auto slots = equipSlots(hero, artifact->getTypeId());
+				if(slots.empty())
 					return errorResult("the hero has no slot that can take it");
+				const auto slot = action["target_slot"].isNull() ? slots.front() : ArtifactPosition(static_cast<int>(action["target_slot"].Integer()));
+				if(!vstd::contains(slots, slot))
+					return errorResult("the artifact cannot be equipped in that slot");
 				const auto * replaced = hero->getArt(slot);
 				auto result = okResult();
+				result["to_slot"].Integer() = slot.getNum();
 				if(replaced)
 					result["to_backpack"].String() = replaced->getType()->getJsonKey();
 				cc.swapArtifacts(ArtifactLocation(hero->id, ArtifactPosition(ArtifactPosition::BACKPACK_START + static_cast<int>(i))), ArtifactLocation(hero->id, slot));

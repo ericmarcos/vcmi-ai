@@ -511,6 +511,8 @@ TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 	JsonNode & hero = state["heroes"].Vector()[0];
 	hero["in_town"].Integer() = 3;
 	hero["equippable"] = parse(R"(["core:centaurAxe"])");
+	hero["backpack"] = hero["equippable"];
+	hero["equip_slots"] = parse(R"({"core:centaurAxe":[3]})");
 	hero["unequippable"] = parse(R"([])");
 	hero["can_dig"].Bool() = true;
 	hero["upgrades"] = parse(R"([{"slot": 0, "creature": "core:pikeman", "count": 20,
@@ -533,6 +535,9 @@ TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 	const JsonNode tools = buildPlanTools(state, prompts, false);
 	for(const std::string name : {"trade_resources", "upgrade_creature", "split_stack", "transfer_stack", "dismiss_stack", "equip_artifact", "buy_artifact", "dig"})
 		EXPECT_TRUE(tool(tools, name)) << name;
+	EXPECT_NE(observation.values.at("heroes").find("centaurAxe slots [3]"), std::string::npos);
+	const JsonNode & equip = (*tool(tools, "equip_artifact"))["function"]["parameters"]["properties"];
+	EXPECT_EQ(equip["target_slot"]["enum"], parse("[3]"));
 	EXPECT_FALSE(tool(tools, "unequip_artifact")) << "nothing to unequip";
 	const JsonNode & trade = (*tool(tools, "trade_resources"))["function"]["parameters"]["properties"];
 	EXPECT_EQ(trade["sell"]["type"].String(), "string");

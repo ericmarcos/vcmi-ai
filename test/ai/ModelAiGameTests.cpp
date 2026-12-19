@@ -941,7 +941,7 @@ TEST_F(ModelAiGameTest, heroLinesShowLimitsBackpackAndTemporaryBonuses)
 	const std::string heroes = ChatObservation::build(state, shippedPrompts()).values.at("heroes");
 	EXPECT_NE(heroes.find(", movement " + std::to_string(hero->movementPointsRemaining()) + " of " + std::to_string(hero->movementPointsLimit())), std::string::npos) << heroes;
 	EXPECT_NE(heroes.find(", mana " + std::to_string(hero->mana) + " of " + std::to_string(hero->manaLimit())), std::string::npos) << heroes;
-	EXPECT_NE(heroes.find("; backpack: centaurAxe; temporary bonuses: stables (this week)"), std::string::npos) << heroes;
+	EXPECT_NE(heroes.find("; backpack: centaurAxe slots [3]; temporary bonuses: stables (this week)"), std::string::npos) << heroes;
 }
 
 TEST_F(ModelAiGameTest, enemyTownsAndHeroesShowWhatTheirWindowsShow)
@@ -1468,6 +1468,36 @@ TEST_F(ModelAiGameTest, townsUpgradeRecruitSplitAndDismissStacks)
 	EXPECT_EQ(result["into"].Integer(), hero->id.getNum());
 	EXPECT_EQ(creatureCount(hero), 4 + 5);
 	EXPECT_EQ(creatureCount(town), GameConstants::ARMY_SIZE);
+}
+
+TEST_F(ModelAiGameTest, equipArtifactHonorsTheChosenRingSlot)
+{
+	const int3 entrance(10, 10, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue).town(int3(30, 30, 0), FactionID::CASTLE, blue)
+		.hero(entrance + int3(1, 0, 0), HeroTypeID(0), red).heroBackpack({ArtifactID(94), ArtifactID(95)});
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = heroAt(entrance);
+	ASSERT_NE(hero, nullptr);
+	startActing();
+	PlayerView view(*actor, *actorPaths);
+	const auto key = ArtifactID(94).toArtifact()->getJsonKey();
+	const JsonNode entry = view.describeHero(hero);
+	ASSERT_EQ(entry["equip_slots"][key].Vector().size(), 2);
+	auto equip = [&](int id, int slot)
+	{
+		return act({{"type", JsonNode("equip_artifact")}, {"hero", JsonNode(hero->id.getNum())},
+			{"artifact", JsonNode(ArtifactID(id).toArtifact()->getJsonKey())}, {"target_slot", JsonNode(slot)}});
+	};
+	EXPECT_FALSE(equip(94, ArtifactPosition::FEET)["ok"].Bool());
+	ASSERT_TRUE(equip(94, ArtifactPosition::LEFT_RING)["ok"].Bool());
+	const auto swapped = equip(95, ArtifactPosition::LEFT_RING);
+	ASSERT_TRUE(swapped["ok"].Bool()) << swapped.toCompactString();
+	EXPECT_EQ(swapped["to_backpack"].String(), key);
+	EXPECT_EQ(hero->getArt(ArtifactPosition::RIGHT_RING), nullptr);
+	ASSERT_NE(hero->getArt(ArtifactPosition::LEFT_RING), nullptr);
+	EXPECT_EQ(hero->getArt(ArtifactPosition::LEFT_RING)->getTypeId(), ArtifactID(95));
 }
 
 TEST_F(ModelAiGameTest, heroesEquipBackpackArtifactsAndBuyASpellbook)

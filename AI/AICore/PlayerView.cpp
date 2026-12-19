@@ -334,7 +334,10 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 	result["artifacts"].Vector();
 	for(const auto & [position, slot] : hero->artifactsWorn)
 		if(!slot.locked && slot.getArt())
+		{
 			result["artifacts"].Vector().emplace_back(slot.getArt()->getType()->getJsonKey());
+			result["worn_slots"].Vector().emplace_back(position.getNum());
+		}
 	result["backpack"].Vector();
 	result["equippable"].Vector();
 	for(const auto & slot : hero->artifactsInBackpack)
@@ -342,8 +345,14 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 		{
 			const std::string key = slot.getArt()->getType()->getJsonKey();
 			result["backpack"].Vector().emplace_back(key);
-			if(ActionExecutor::equipSlot(hero, slot.getArt()->getTypeId()) != ArtifactPosition::PRE_FIRST && !vstd::contains(result["equippable"].Vector(), JsonNode(key)))
+			if(!result["equip_slots"][key].isNull())
+				continue;
+			const auto slots = ActionExecutor::equipSlots(hero, slot.getArt()->getTypeId());
+			if(!slots.empty())
 				result["equippable"].Vector().emplace_back(key);
+			auto & targets = result["equip_slots"][key].Vector();
+			for(const auto & target : slots)
+				targets.emplace_back(target.getNum());
 		}
 	result["unequippable"].Vector();
 	for(const auto & [position, slot] : hero->artifactsWorn)
