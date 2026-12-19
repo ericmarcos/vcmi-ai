@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 
+#include "../mock/GameHandlerTestClient.h"
 #include "../mock/GameHandlerTestServer.h"
 #include "../mock/TinyMapGameTest.h"
 
@@ -33,6 +34,7 @@
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/mapObjects/IMarket.h"
 #include "../../lib/networkPacks/Component.h"
 #include "../../lib/networkPacks/PacksForClient.h"
 #include "../../lib/pathfinder/CGPathNode.h"
@@ -103,6 +105,68 @@ protected:
 		pack.garrison = hero->id;
 		apply(pack);
 	}
+
+	void build(CGTownInstance * town, std::set<BuildingID> buildings)
+	{
+		NewStructures pack;
+		pack.tid = town->id;
+		pack.bid = std::move(buildings);
+		apply(pack);
+	}
+
+	void offerTavernHero(TavernHeroSlot slot, HeroTypeID hero, CreatureID creature, int count)
+	{
+		SetAvailableHero offer;
+		offer.slotID = slot;
+		offer.roleID = TavernSlotRole::FULL_ARMY;
+		offer.player = red;
+		offer.hid = hero;
+		offer.army.setCreature(SlotID(0), creature, count);
+		offer.replenishPoints = true;
+		apply(offer);
+	}
+
+	void addStack(const CArmedInstance * army, SlotID slot, CreatureID creature, int count)
+	{
+		InsertNewStack pack;
+		pack.army = army->id;
+		pack.slot = slot;
+		pack.type = creature;
+		pack.count = count;
+		apply(pack);
+	}
+
+	static int creatureCount(const CArmedInstance * army)
+	{
+		int result = 0;
+		for(const auto & [slot, stack] : army->Slots())
+			result += stack->getCount();
+		return result;
+	}
+
+	/// Starts executing red's actions; the server handles each request before the call returns
+	void startActing()
+	{
+		client = std::make_unique<GameHandlerTestClient>(gameState(), red);
+		actor = makeCallback(red, client.get());
+		actorPaths = std::make_unique<PathfinderCache>(actor.get(), PathfinderOptions(*actor));
+		executor = std::make_unique<ActionExecutor>(*actor, *actorPaths, actorStatus);
+	}
+
+	JsonNode act(const JsonMap & fields)
+	{
+		const JsonNode action(fields);
+		EXPECT_EQ(ActionExecutor::checkShape(action), "") << action.toCompactString();
+		std::shared_lock lock(CGameState::mutex);
+		bool endTurn = false;
+		return executor->execute(action, endTurn);
+	}
+
+	std::unique_ptr<GameHandlerTestClient> client;
+	std::shared_ptr<CCallback> actor;
+	std::unique_ptr<PathfinderCache> actorPaths;
+	ServerStatus actorStatus;
+	std::unique_ptr<ActionExecutor> executor;
 
 	/// Walks a route with the server's moves, a new day giving the hero its full movement; returns what each step cost
 	std::vector<int> walk(CGHeroInstance * hero, const std::vector<RouteStep> & steps)
@@ -1201,4 +1265,259 @@ TEST_F(ModelAiGameTest, enemyMovesOutsideTheExploredTilesAreNotListed)
 		return move;
 	}());
 	EXPECT_TRUE(seen.take().Vector().empty());
+}
+
+// Castle creatures: 0 pikeman, 1 halberdier, 2 archer, 4 griffin, 6 swordsman, 8 monk
+TEST_F(ModelAiGameTest, heroesHiredInOneTownTradeTroopsAndOneWalksOut)
+{
+	const int3 townAnchor(12, 10, 0);
+	const int3 entrance(10, 10, 0);
+	const int3 enemyTown(30, 30, 0); // without an enemy, red wins and stops acting
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue).town(enemyTown, FactionID::CASTLE, blue).town(townAnchor, FactionID::CASTLE, red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * town = expectAt<CGTownInstance>(townAnchor);
+	ASSERT_NE(town, nullptr);
+	build(town, {BuildingID::TAVERN});
+	grantResources(red, GameResID::GOLD, 20000);
+	offerTavernHero(TavernHeroSlot::NATIVE, HeroTypeID(5), CreatureID(0), 12);
+	offerTavernHero(TavernHeroSlot::RANDOM, HeroTypeID(6), CreatureID::ARCHER, 7);
+	startActing();
+	const JsonNode townID(town->id.getNum());
+
+	JsonNode result = act({{"type", JsonNode("recruit_hero")}, {"town", townID}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	const auto * first = town->getVisitingHero();
+	ASSERT_NE(first, nullptr);
+	result = act({{"type", JsonNode("recruit_hero")}, {"town", townID}});
+	EXPECT_FALSE(result["ok"].Bool()) << "the entrance is taken";
+
+	result = act({{"type", JsonNode("swap_garrison")}, {"town", townID}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(town->getGarrisonHero(), first);
+	result = act({{"type", JsonNode("recruit_hero")}, {"town", townID}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	const auto * second = town->getVisitingHero();
+	ASSERT_NE(second, nullptr);
+	ASSERT_NE(second, first);
+
+	const int firstCount = creatureCount(first);
+	const int secondCount = creatureCount(second);
+	ASSERT_GT(firstCount, 1);
+	result = act({{"type", JsonNode("exchange")}, {"hero", JsonNode(second->id.getNum())}, {"other", JsonNode(first->id.getNum())},
+		{"army", JsonNode("take")}, {"artifacts", JsonNode("none")}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(creatureCount(first), 1) << "the garrisoned hero keeps one creature";
+	EXPECT_EQ(creatureCount(second), secondCount + firstCount - 1);
+
+	const int3 outside = entrance + int3(0, 3, 0);
+	result = act({{"type", JsonNode("move")}, {"hero", JsonNode(second->id.getNum())}, {"to", tileJson(outside)}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(second->visitablePos(), outside);
+	EXPECT_EQ(town->getVisitingHero(), nullptr);
+	EXPECT_EQ(town->getGarrisonHero(), first);
+}
+
+TEST_F(ModelAiGameTest, marketplacesTradeAtTheRatesTheStateLists)
+{
+	const int3 townAnchor(12, 10, 0);
+	const int3 enemyTown(30, 30, 0); // without an enemy, red wins and stops acting
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue).town(enemyTown, FactionID::CASTLE, blue).town(townAnchor, FactionID::CASTLE, red).hero(int3(21, 20, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * town = expectAt<CGTownInstance>(townAnchor);
+	ASSERT_NE(town, nullptr);
+	startActing();
+	const JsonNode townID(town->id.getNum());
+	JsonMap trade = {{"type", JsonNode("trade_resources")}, {"market", townID}, {"sell", JsonNode("wood")}, {"buy", JsonNode("gold")}, {"amount", JsonNode(100)}};
+	JsonNode result = act(trade);
+	EXPECT_FALSE(result["ok"].Bool()) << "no marketplace yet";
+
+	build(town, {BuildingID::MARKETPLACE});
+	auto & resources = gameState()->players.at(red).resources;
+	resources[EGameResID::WOOD] = 30;
+	resources[EGameResID::MERCURY] = 0;
+	resources[EGameResID::GOLD] = 1000;
+
+	PlayerView view(*actor, *actorPaths);
+	const JsonNode state = view.describeState(JsonNode());
+	ASSERT_EQ(state["markets"].Vector().size(), 1) << state["markets"].toCompactString();
+	const JsonNode & market = state["markets"].Vector().front();
+	EXPECT_EQ(market["id"].Integer(), town->id.getNum());
+	EXPECT_EQ(market["marketplaces"].Integer(), 1);
+	int give = 0;
+	int get = 0;
+	ASSERT_TRUE(dynamic_cast<const IMarket *>(town)->getOffer(GameResID(EGameResID::WOOD), GameResID(EGameResID::GOLD), give, get, EMarketMode::RESOURCE_RESOURCE));
+	EXPECT_EQ(market["rates"]["wood"]["gold"].Vector().at(0).Integer(), give);
+	EXPECT_EQ(market["rates"]["wood"]["gold"].Vector().at(1).Integer(), get);
+
+	trade["amount"] = JsonNode(get * 2);
+	result = act(trade);
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(result["bought"].Integer(), get * 2);
+	EXPECT_EQ(resources[EGameResID::WOOD], 30 - give * 2);
+	EXPECT_EQ(resources[EGameResID::GOLD], 1000 + get * 2);
+
+	trade["sell"] = JsonNode("mercury");
+	result = act(trade);
+	EXPECT_FALSE(result["ok"].Bool());
+	EXPECT_NE(result["error"].String().find("we have 0"), std::string::npos) << result.toCompactString();
+	trade["sell"] = JsonNode("gold");
+	result = act(trade);
+	EXPECT_FALSE(result["ok"].Bool()) << "sell and buy are the same";
+}
+
+TEST_F(ModelAiGameTest, townsUpgradeRecruitSplitAndDismissStacks)
+{
+	const int3 townAnchor(12, 10, 0);
+	const int3 entrance(10, 10, 0);
+	const int3 enemyTown(30, 30, 0); // without an enemy, red wins and stops acting
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue).town(enemyTown, FactionID::CASTLE, blue).town(townAnchor, FactionID::CASTLE, red)
+		.hero(entrance + int3(1, 0, 0), HeroTypeID(0), red).heroGarrison({{CreatureID(0), 10}});
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * town = expectAt<CGTownInstance>(townAnchor);
+	ASSERT_NE(town, nullptr);
+	auto * hero = heroAt(entrance);
+	ASSERT_NE(hero, nullptr);
+	ASSERT_EQ(town->getVisitingHero(), hero);
+	ASSERT_EQ(hero->stacksCount(), 1);
+	build(town, {BuildingID::DWELL_LVL_1, BuildingID::DWELL_LVL_1_UP});
+	SetAvailableCreatures dwellings;
+	dwellings.tid = town->id;
+	dwellings.creatures = town->creatures;
+	dwellings.creatures.resize(std::max<size_t>(dwellings.creatures.size(), 1));
+	dwellings.creatures.at(0) = {10, {CreatureID(0), CreatureID(1)}};
+	apply(dwellings);
+	gameState()->players.at(red).resources[EGameResID::GOLD] = 10000;
+	startActing();
+	const JsonNode heroID(hero->id.getNum());
+	const JsonNode townID(town->id.getNum());
+
+	PlayerView view(*actor, *actorPaths);
+	const JsonNode heroEntry = view.describeHero(hero);
+	ASSERT_EQ(heroEntry["upgrades"].Vector().size(), 1) << heroEntry["upgrades"].toCompactString();
+	EXPECT_EQ(heroEntry["upgrades"][0]["to"][0]["creature_id"].Integer(), CreatureID(1).getNum());
+
+	JsonNode result = act({{"type", JsonNode("split_stack")}, {"army", heroID}, {"slot", JsonNode(0)}, {"count", JsonNode(10)}});
+	EXPECT_FALSE(result["ok"].Bool()) << "a split leaves creatures behind";
+	result = act({{"type", JsonNode("split_stack")}, {"army", heroID}, {"slot", JsonNode(0)}, {"count", JsonNode(4)}, {"to_slot", JsonNode(3)}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(hero->getStackCount(SlotID(0)), 6);
+	EXPECT_EQ(hero->getStackCount(SlotID(3)), 4);
+
+	const int gold = gameState()->players.at(red).resources[EGameResID::GOLD];
+	result = act({{"type", JsonNode("upgrade_creature")}, {"army", heroID}, {"slot", JsonNode(3)}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(hero->getCreature(SlotID(3))->getId(), CreatureID(1));
+	EXPECT_EQ(hero->getCreature(SlotID(0))->getId(), CreatureID(0));
+	EXPECT_GT(result["cost"]["gold"].Integer(), 0);
+	EXPECT_EQ(gold - gameState()->players.at(red).resources[EGameResID::GOLD], result["cost"]["gold"].Integer());
+
+	result = act({{"type", JsonNode("transfer_stack")}, {"from", heroID}, {"to", townID}, {"slot", JsonNode(0)}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(town->getStackCount(SlotID(0)), 6);
+	EXPECT_FALSE(hero->hasStackAtSlot(SlotID(0)));
+
+	result = act({{"type", JsonNode("dismiss_stack")}, {"army", heroID}, {"slot", JsonNode(3)}});
+	EXPECT_FALSE(result["ok"].Bool()) << "a hero keeps its last stack";
+	result = act({{"type", JsonNode("dismiss_stack")}, {"army", townID}, {"slot", JsonNode(0)}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(town->stacksCount(), 0);
+
+	// With every garrison slot holding another creature, recruits join the visiting hero
+	const std::vector<CreatureID> others = {CreatureID::ARCHER, CreatureID(3), CreatureID(4), CreatureID(5), CreatureID(6), CreatureID(7), CreatureID(8)};
+	for(int i = 0; i < GameConstants::ARMY_SIZE; ++i)
+		addStack(town, SlotID(i), others.at(i), 1);
+	result = act({{"type", JsonNode("recruit")}, {"town", townID}, {"creature", JsonNode(CreatureID(0).getNum())}, {"amount", JsonNode(5)}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(result["into"].Integer(), hero->id.getNum());
+	EXPECT_EQ(creatureCount(hero), 4 + 5);
+	EXPECT_EQ(creatureCount(town), GameConstants::ARMY_SIZE);
+}
+
+TEST_F(ModelAiGameTest, heroesEquipBackpackArtifactsAndBuyASpellbook)
+{
+	const int3 townAnchor(12, 10, 0);
+	const int3 entrance(10, 10, 0);
+	const int3 enemyTown(30, 30, 0); // without an enemy, red wins and stops acting
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue).town(enemyTown, FactionID::CASTLE, blue).town(townAnchor, FactionID::CASTLE, red)
+		.hero(entrance + int3(1, 0, 0), HeroTypeID(0), red).heroBackpack({ArtifactID(7)});
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * town = expectAt<CGTownInstance>(townAnchor);
+	ASSERT_NE(town, nullptr);
+	auto * hero = heroAt(entrance);
+	ASSERT_NE(hero, nullptr);
+	ASSERT_FALSE(hero->hasSpellbook());
+	ASSERT_EQ(hero->getArt(ArtifactPosition::RIGHT_HAND), nullptr);
+	startActing();
+	const JsonNode heroID(hero->id.getNum());
+	const std::string axe = ArtifactID(7).toArtifact()->getJsonKey();
+
+	PlayerView view(*actor, *actorPaths);
+	JsonNode entry = view.describeHero(hero);
+	ASSERT_EQ(entry["equippable"].Vector().size(), 1);
+	EXPECT_EQ(entry["equippable"][0].String(), axe);
+	JsonNode result = act({{"type", JsonNode("equip_artifact")}, {"hero", heroID}, {"artifact", JsonNode(axe)}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	ASSERT_NE(hero->getArt(ArtifactPosition::RIGHT_HAND), nullptr);
+	EXPECT_EQ(hero->getArt(ArtifactPosition::RIGHT_HAND)->getTypeId(), ArtifactID(7));
+	EXPECT_TRUE(hero->artifactsInBackpack.empty());
+	result = act({{"type", JsonNode("equip_artifact")}, {"hero", heroID}, {"artifact", JsonNode(axe)}});
+	EXPECT_FALSE(result["ok"].Bool()) << "no longer in the backpack";
+
+	EXPECT_EQ(view.describeHero(hero)["unequippable"][0].String(), axe);
+	result = act({{"type", JsonNode("unequip_artifact")}, {"hero", heroID}, {"artifact", JsonNode(axe)}});
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(hero->getArt(ArtifactPosition::RIGHT_HAND), nullptr);
+	EXPECT_EQ(hero->artifactsInBackpack.size(), 1);
+
+	const std::string spellbook = ArtifactID(ArtifactID::SPELLBOOK).toArtifact()->getJsonKey();
+	const JsonMap buy = {{"type", JsonNode("buy_artifact")}, {"hero", heroID}, {"artifact", JsonNode(spellbook)}};
+	result = act(buy);
+	EXPECT_FALSE(result["ok"].Bool()) << "no mage guild yet";
+	build(town, {BuildingID::MAGES_GUILD_1});
+	auto & gold = gameState()->players.at(red).resources[EGameResID::GOLD];
+	gold = GameConstants::SPELLBOOK_GOLD_COST - 1;
+	const JsonNode forSale = view.describeTown(town)["for_sale"];
+	ASSERT_EQ(forSale.Vector().size(), 1) << forSale.toCompactString();
+	EXPECT_EQ(forSale[0]["artifact"].String(), spellbook);
+	EXPECT_EQ(forSale[0]["cost"].Integer(), GameConstants::SPELLBOOK_GOLD_COST);
+	result = act(buy);
+	EXPECT_FALSE(result["ok"].Bool());
+	EXPECT_NE(result["error"].String().find("needs 500 gold"), std::string::npos) << result.toCompactString();
+	gold = GameConstants::SPELLBOOK_GOLD_COST;
+	result = act(buy);
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_TRUE(hero->hasSpellbook());
+	EXPECT_EQ(gold, 0);
+}
+
+TEST_F(ModelAiGameTest, heroesDigOnlyWithTheirFullMovement)
+{
+	const int3 enemyTown(30, 30, 0); // without an enemy, red wins and stops acting
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue).town(enemyTown, FactionID::CASTLE, blue).hero(int3(11, 10, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	ASSERT_EQ(hero->diggingStatus(), EDiggingStatus::CAN_DIG);
+	startActing();
+	PlayerView view(*actor, *actorPaths);
+	EXPECT_TRUE(view.describeHero(hero)["can_dig"].Bool());
+
+	const JsonMap dig = {{"type", JsonNode("dig")}, {"hero", JsonNode(hero->id.getNum())}};
+	JsonNode result = act(dig);
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_FALSE(result["found_grail"].Bool());
+	EXPECT_EQ(hero->movementPointsRemaining(), 0);
+	EXPECT_FALSE(view.describeHero(hero)["can_dig"].Bool());
+	result = act(dig);
+	EXPECT_FALSE(result["ok"].Bool());
 }

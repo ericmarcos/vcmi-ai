@@ -2,7 +2,7 @@ Day {{day}} (week {{week}}, day {{day_of_week}} of the week{{days_left}}). You p
 
 {{targets}}Resources: {{resources}}
 Income per day: {{income}}
-Mines: {{mines}}
+Mines: {{mines}}{{markets}}{{puzzle}}
 
 Your heroes:
 {{heroes}}

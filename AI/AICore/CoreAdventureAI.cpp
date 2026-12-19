@@ -35,6 +35,7 @@
 #include "../../lib/gameState/EVictoryLossCheckResult.h"
 #include "../../lib/mapObjects/CGDwelling.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
+#include "../../lib/mapObjects/IMarket.h"
 #include "../../lib/networkPacks/Component.h"
 #include "../../lib/networkPacks/PacksForClient.h"
 #include "../../lib/networkPacks/PacksForClientBattle.h"
@@ -715,8 +716,50 @@ void CoreAdventureAI::showMarketWindow(const IMarket * market, const CGHeroInsta
 
 void CoreAdventureAI::showUniversityWindow(const IMarket * market, const CGHeroInstance * visitor, QuestionID questionID)
 {
-	status.addQuestion(questionID);
-	answerAsync(questionID, 0);
+	// The skills the university window lets the hero learn: ones it does not have and has room for, when the player has the gold
+	const int cost = cc->getSettings().getInteger(EGameSettings::MARKETS_UNIVERSITY_GOLD_COST);
+	std::vector<SecondarySkill> skills;
+	if(market && visitor && cc->getResourceAmount(EGameResID::GOLD) >= cost)
+		for(const auto & item : market->availableItemsIds(EMarketMode::RESOURCE_SKILL))
+		{
+			const auto skill = item.as<SecondarySkill>();
+			if(!visitor->getSecSkillLevel(skill) && visitor->canLearnSkill(skill))
+				skills.push_back(skill);
+		}
+	if(skills.empty())
+	{
+		status.addQuestion(questionID);
+		answerAsync(questionID, 0);
+		return;
+	}
+
+	JsonNode question;
+	question["kind"].String() = "university";
+	question["hero"].Integer() = visitor->id.getNum();
+	question["cost"].Integer() = cost;
+	question["resources"] = resourcesToJson(cc->getResourceAmount());
+	question["hero_state"] = view->describeHero(visitor);
+	question["max_skills"].Integer() = cc->getSettings().getInteger(EGameSettings::HEROES_SKILL_PER_HERO);
+	question["choices"].Vector().push_back(choice(0, "close"));
+	for(size_t i = 0; i < skills.size(); ++i)
+	{
+		JsonNode entry = choice(static_cast<int>(i + 1), SecondarySkill::encode(skills[i].getNum()));
+		entry["current_level"].String() = NSecondarySkill::levels.at(0);
+		question["choices"].Vector().push_back(entry);
+	}
+
+	const ObjectInstanceID marketID = market->getObjInstanceID();
+	const ObjectInstanceID heroID = visitor->id;
+	askQuestion(questionID, question, 0, [this, skills, cost, marketID, heroID](const JsonNode & reply)
+	{
+		// The skill is bought while the window is open; the answer then closes it
+		if(!reply["value"].isNumber() || reply["value"].Integer() < 1 || reply["value"].Integer() > static_cast<int64_t>(skills.size()))
+			return;
+		const SecondarySkill skill = skills.at(reply["value"].Integer() - 1);
+		const auto * hero = cc->getHero(heroID);
+		if(hero && !hero->getSecSkillLevel(skill) && hero->canLearnSkill(skill) && cc->getResourceAmount(EGameResID::GOLD) >= cost)
+			cc->trade(marketID, EMarketMode::RESOURCE_SKILL, GameResID(GameResID::GOLD), skill, 1, hero);
+	});
 }
 
 void CoreAdventureAI::showTavernWindow(const CGObjectInstance * object, const CGHeroInstance * visitor, QuestionID questionID)

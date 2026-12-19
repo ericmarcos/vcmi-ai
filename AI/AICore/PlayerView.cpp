@@ -25,6 +25,10 @@
 #include "../../lib/CSkillHandler.h"
 #include "../../lib/constants/StringConstants.h"
 #include "../../lib/entities/artifact/CArtifact.h"
+#include "../../lib/entities/artifact/CArtifactInstance.h"
+#include "../../lib/entities/ResourceTypeHandler.h"
+#include "../../lib/gameState/UpgradeInfo.h"
+#include "../../lib/mapObjects/IMarket.h"
 #include "../../lib/entities/hero/CHeroClass.h"
 #include "../../lib/gameState/InfoAboutArmy.h"
 #include "../../lib/spells/CSpellHandler.h"
@@ -248,6 +252,36 @@ JsonNode heroBuffs(const CCallback & cc, const CGHeroInstance * hero)
 	return result;
 }
 
+/// The stacks of one of our armies that can be upgraded where it is, as the creature window offers them
+JsonNode upgradesToJson(const CCallback & cc, const CArmedInstance * army)
+{
+	JsonNode result;
+	result.Vector();
+	for(const auto & [slot, stack] : army->Slots())
+	{
+		if(!stack->getType())
+			continue;
+		UpgradeInfo info(stack->getCreature()->getId());
+		cc.fillUpgradeInfo(army, slot, info);
+		if(info.getAvailableUpgrades().empty())
+			continue;
+		JsonNode entry;
+		entry["slot"].Integer() = slot.getNum();
+		entry["creature"].String() = stack->getCreature()->getJsonKey();
+		entry["count"].Integer() = stack->getCount();
+		for(const auto & upgrade : info.getAvailableUpgrades())
+		{
+			JsonNode option;
+			option["creature"].String() = upgrade.toCreature()->getJsonKey();
+			option["creature_id"].Integer() = upgrade.getNum();
+			option["cost"] = resourcesToJson(info.getUpgradeCostsFor(upgrade) * stack->getCount());
+			entry["to"].Vector().push_back(option);
+		}
+		result.Vector().push_back(entry);
+	}
+	return result;
+}
+
 /// A hero of the tavern as its hero window shows it
 JsonNode tavernHero(const CGHeroInstance * hero)
 {
@@ -309,9 +343,21 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 		if(!slot.locked && slot.getArt())
 			result["artifacts"].Vector().emplace_back(slot.getArt()->getType()->getJsonKey());
 	result["backpack"].Vector();
+	result["equippable"].Vector();
 	for(const auto & slot : hero->artifactsInBackpack)
 		if(slot.getArt())
-			result["backpack"].Vector().emplace_back(slot.getArt()->getType()->getJsonKey());
+		{
+			const std::string key = slot.getArt()->getType()->getJsonKey();
+			result["backpack"].Vector().emplace_back(key);
+			if(ActionExecutor::equipSlot(hero, slot.getArt()->getTypeId()) != ArtifactPosition::PRE_FIRST && !vstd::contains(result["equippable"].Vector(), JsonNode(key)))
+				result["equippable"].Vector().emplace_back(key);
+		}
+	result["unequippable"].Vector();
+	for(const auto & [position, slot] : hero->artifactsWorn)
+		if(ActionExecutor::canUnequip(hero, position))
+			result["unequippable"].Vector().emplace_back(slot.getArt()->getType()->getJsonKey());
+	result["upgrades"] = upgradesToJson(cc, hero);
+	result["can_dig"].Bool() = hero->diggingStatus() == EDiggingStatus::CAN_DIG;
 	return result;
 }
 
@@ -328,6 +374,19 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 	result["has_shipyard"].Bool() = town->hasBuilt(BuildingID::SHIPYARD);
 	result["garrison"] = armyToJson(*town);
 	result["garrison_strength"].Integer() = static_cast<int64_t>(town->getArmyStrength());
+	result["upgrades"] = upgradesToJson(cc, town);
+	// Spellbooks and war machines the town's heroes can buy here
+	result["for_sale"].Vector();
+	for(const auto * hero : {town->getVisitingHero(), town->getGarrisonHero()})
+		if(hero && hero->getOwner() == town->getOwner())
+			for(const auto & artifact : ActionExecutor::artifactsForSale(cc, hero))
+			{
+				JsonNode entry;
+				entry["hero"].Integer() = hero->id.getNum();
+				entry["artifact"].String() = artifact.toArtifact()->getJsonKey();
+				entry["cost"].Integer() = ActionExecutor::artifactPrice(artifact);
+				result["for_sale"].Vector().push_back(entry);
+			}
 
 	const std::string hireProblem = ActionExecutor::hireHeroProblem(cc, town);
 	result["hire_hero"].String() = hireProblem.empty() ? "possible" : hireProblem;
@@ -442,6 +501,32 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 	state["towns"].Vector();
 	for(const auto * town : cc.getTownsInfo())
 		state["towns"].Vector().push_back(describeTown(town));
+
+	// Resource markets, with every rate as the marketplace window shows it: give `sell` to get `buy`
+	state["markets"].Vector();
+	for(const auto & [market, hero] : ActionExecutor::resourceMarkets(cc))
+	{
+		const auto * object = cc.getObj(market->getObjInstanceID());
+		JsonNode entry;
+		entry["id"].Integer() = object->id.getNum();
+		entry["type"].String() = object->getTypeName();
+		if(hero)
+			entry["hero"].Integer() = hero->id.getNum();
+		if(object->ID == Obj::TOWN)
+			entry["marketplaces"].Integer() = market->getMarketEfficiency();
+		const auto items = market->availableItemsIds(EMarketMode::RESOURCE_RESOURCE);
+		for(const auto & sell : items)
+			for(const auto & buy : items)
+			{
+				int give = 0;
+				int get = 0;
+				if(sell == buy || !market->getOffer(sell.getNum(), buy.getNum(), give, get, EMarketMode::RESOURCE_RESOURCE))
+					continue;
+				JsonNode & rate = entry["rates"][GameResID::encode(sell.getNum())][GameResID::encode(buy.getNum())];
+				rate.Vector() = {JsonNode(static_cast<int64_t>(give)), JsonNode(static_cast<int64_t>(get))};
+			}
+		state["markets"].Vector().push_back(entry);
+	}
 
 	state["map"] = mapToJson(buildMapGrid(cc, MapSymbols::shipped()), MapSymbols::shipped(), minimapCells);
 
@@ -997,6 +1082,16 @@ JsonNode PlayerView::describeGame() const
 	}
 	if(boatCost && oneBoatCost)
 		game["boat_cost"] = resourcesToJson(*boatCost);
+
+	// The puzzle map: how much of it the visited obelisks uncovered; once all of it is, it shows the Grail's tile
+	double revealed = 0;
+	const int3 grail = cc.getGrailPos(&revealed);
+	if(revealed > 0)
+	{
+		game["puzzle"]["revealed_percent"].Integer() = static_cast<int64_t>(revealed * 100);
+		if(revealed >= 1)
+			game["puzzle"]["grail"] = tileToJson(grail);
+	}
 	return game;
 }
 }

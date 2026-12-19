@@ -2,7 +2,7 @@
 // Edit and restart the game to tune them; no rebuild needed. See docs/ai/PLAN-ai-opponents.md (W6, D10).
 // "version" goes into every transcript line, so change it whenever a prompt or template changes.
 {
-	"version" : "chat-v17",
+	"version" : "chat-v18",
 
 	"prompts" : {
 		"rules" : "config/ai/prompts/rules.txt",
@@ -70,6 +70,10 @@
 		"tavernHero" : "  tavern hero {name} ({hero_class}, level {level}, specialty {specialty}): {primary}; skills: {skills}; army {army} (strength {strength})",
 		"townBuild" : "  can build: {buildings}",
 		"townRecruit" : "  can recruit: {creatures}",
+		"townForSale" : "  for sale: {items}",
+		"upgrades" : "  can upgrade: {upgrades}",                // [slot] stacks of a hero or town that can be upgraded where they are
+		"market" : "selling 1 gets gold: {sell}; buying 1 costs gold: {buy}", // other pairs trade at their own rates
+		"puzzle" : "Puzzle map: {revealed}% uncovered by the obelisks you visited{grail}",
 		"object" : "{place} at {pos}{strength}: {reach}",
 		"explore" : "{direction}: towards {pos}, {unexplored} unexplored tiles around it: {reach}",
 		"threat" : "{what} at {pos}: {army}, strength {strength}: {distance}",
