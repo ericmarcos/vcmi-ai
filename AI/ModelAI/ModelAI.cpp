@@ -740,9 +740,12 @@ bool ModelAI::startDay(const JsonNode & state)
 	std::map<std::string, std::string> values = observation.values;
 	{
 		std::lock_guard lock(memoryMutex);
+		// Events that arrived at the start of this turn before the first planning call belong in the day's opening summary
+		lastTurnEvents.insert(lastTurnEvents.end(), turnEvents.begin(), turnEvents.end());
+		turnEvents.clear();
 		values["notes"] = notes.empty() ? "none yet" : notes;
 		values["last_turn"] = eventList(lastTurnEvents, prompts, static_cast<size_t>(prompts.limit("maxEventLines", 25)), "nothing to report");
-		turn.eventsSent = turnEvents.size();
+		turn.eventsSent = 0;
 	}
 	turn.conversation.Vector() = {systemMessage(systemText), userMessage(PromptLibrary::render(prompts.prompt("turn"), values))};
 	return askForActions(state, observation, "plan");
@@ -1377,7 +1380,8 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 			{
 				--remainingLookups;
 				const JsonNode & kind = query["kind"];
-				if(!kind.isString() || kind.String() == "building" || !vstd::contains(AICore::GameReference::lookupKinds(), kind.String()) || !query["name"].isString())
+				if(!kind.isString() || kind.String() == "building" || !vstd::contains(AICore::GameReference::lookupKinds(), kind.String())
+					|| !query["name"].isString() || query["name"].String().empty())
 					answer["content"].String() = "refused: lookup needs a listed kind and a name";
 				else
 					answer["content"].String() = lookupText(query);

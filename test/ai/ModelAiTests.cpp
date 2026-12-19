@@ -555,9 +555,25 @@ TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 	EXPECT_EQ(step.action["sell"].String(), "wood");
 	EXPECT_TRUE(AICore::ActionExecutor::checkShape(step.action).empty());
 	EXPECT_FALSE(toPlanStep(call("trade_resources", R"({"market": 3, "sell": 1, "buy": "gold", "amount": 100})"), observation).error.empty());
+	EXPECT_FALSE(toPlanStep(call("trade_resources", R"({"market": 3, "sell": "wood", "buy": "gold", "amount": 0})"), observation).error.empty());
 	step = toPlanStep(call("transfer_stack", R"({"from": 12, "to": 3, "slot": 0, "count": 5})"), observation);
 	ASSERT_TRUE(step.error.empty()) << step.error;
 	EXPECT_TRUE(AICore::ActionExecutor::checkShape(step.action).empty());
+
+	// A full 7-slot army can still split a stack into another slot that holds the same creature
+	JsonNode full = sampleState();
+	full["heroes"].Vector()[0]["army"] = parse(R"([
+		{"slot": 0, "creature": "core:pikeman", "count": 10}, {"slot": 1, "creature": "core:archer", "count": 5},
+		{"slot": 2, "creature": "core:griffin", "count": 3}, {"slot": 3, "creature": "core:swordsman", "count": 2},
+		{"slot": 4, "creature": "core:monk", "count": 2}, {"slot": 5, "creature": "core:cavalier", "count": 2},
+		{"slot": 6, "creature": "core:angel", "count": 2}
+	])");
+	EXPECT_FALSE(tool(buildPlanTools(full, prompts, false), "split_stack")) << "no free slot and no duplicate creature";
+	full["heroes"].Vector()[0]["army"].Vector()[6]["creature"].String() = "core:pikeman";
+	const JsonNode fullTools = buildPlanTools(full, prompts, false);
+	const auto * split = tool(fullTools, "split_stack");
+	ASSERT_TRUE(split);
+	EXPECT_EQ((*split)["function"]["parameters"]["properties"]["slot"]["enum"], parse("[0, 6]"));
 }
 
 TEST(ModelAiTest, adventureSpellTargetsAreIndependentOfWalking)
@@ -704,8 +720,11 @@ TEST(ModelAiTest, actionShapesAreChecked)
 	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type": "build", "town": "x", "building": 1})")).empty());
 	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type": "dance"})")).empty());
 	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type":"dismiss_stack","army":4294967297,"slot":1})")).empty());
+	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type":"trade_resources","market":3,"sell":"wood","buy":"gold","amount":0})")).empty());
+	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type":"recruit","town":3,"creature":0,"amount":-2})")).empty());
 	EXPECT_FALSE(toPlanStep(call("dismiss_stack", R"({"army":1,"slot":0.5})"), {}).error.empty());
 	EXPECT_FALSE(toPlanStep(call("dismiss_stack", R"({"army":1,"slot":"0x"})"), {}).error.empty());
+	EXPECT_FALSE(toPlanStep(call("split_stack", R"({"army":1,"slot":0,"count":0})"), {}).error.empty());
 }
 
 TEST(ModelAiTest, battleOptionsArePrunedToListedOnes)

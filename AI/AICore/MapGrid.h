@@ -164,7 +164,7 @@ using Route = std::optional<std::vector<RouteStep>>;
 /// battles: if given, the battles of a found route as a JSON list; then each reachable target gets the envelope
 /// fields "day_stops" (where the hero ends each day before the last) and "battles", when not empty: on the
 /// result of a single target, or as {x, y, z, day_stops?, battles?} items of a top-level "details" list in a batch.
-/// They are VCMI's additions outside map format 1 and do not count towards maxChars
+/// They are VCMI's additions outside map format 1 and count towards maxChars
 MapReply findPath(int width, int height, int levels, const JsonNode & args, size_t maxChars,
 	const std::function<std::optional<int3>(const JsonNode & hero)> & heroTile,
 	const std::function<bool(const int3 &)> & explored,

@@ -574,7 +574,8 @@ void CoreAdventureAI::showBlockingDialog(const std::string & text, const std::ve
 	{
 		question["kind"].String() = "acknowledge";
 		question["choices"].Vector().push_back(choice(0, "ok"));
-		seen->message(text, components);
+		if(seen)
+			seen->message(text, components);
 	}
 	askQuestion(questionID, question, defaultValue);
 }
@@ -712,7 +713,16 @@ void CoreAdventureAI::showRecruitmentDialog(const CGDwelling * dwelling, const C
 					continue;
 				vstd::amin(amount, static_cast<int>(d->creatures[level].first));
 				vstd::amin(amount, cc->getResourceAmount().affordableCount(creature.toCreature()->getFullRecruitCost()));
-				if(amount > 0 && (creature.toCreature()->warMachine.hasValue() || recruiter->getSlotFor(creature).validSlot()))
+				const auto warMachine = creature.toCreature()->warMachine;
+				if(warMachine.hasValue())
+				{
+					const auto * hero = dynamic_cast<const CGHeroInstance *>(recruiter);
+					if(!hero || !hero->canRecruitWarMachine(warMachine))
+						amount = 0;
+					else
+						vstd::amin(amount, 1);
+				}
+				if(amount > 0 && (warMachine.hasValue() || recruiter->getSlotFor(creature).validSlot()))
 					cc->recruitCreatures(d, recruiter, creature, amount, static_cast<int>(level));
 				break;
 			}

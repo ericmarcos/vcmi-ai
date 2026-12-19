@@ -776,8 +776,13 @@ JsonNode PlayerView::routeBattles(const std::vector<RouteStep> & route) const
 			if(monster && cc.isVisible(monster->visitablePos()))
 				against.push_back(monster);
 		for(const auto * obj : cc.getVisitableObjs(step.tile))
-			if(obj && enemy(obj) && (obj->ID == Obj::HERO || obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2 || obj->ID == Obj::MONSTER))
+		{
+			if(!obj || !enemy(obj))
+				continue;
+			if(obj->ID == Obj::HERO || obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2 || obj->ID == Obj::MONSTER
+				|| obj->ID == Obj::MINE || obj->ID == Obj::ABANDONED_MINE || dynamic_cast<const CRewardableObject *>(obj))
 				against.push_back(obj);
+		}
 
 		JsonNode battle;
 		battle["tile"] = tileToJson(step.tile);
@@ -788,6 +793,9 @@ JsonNode PlayerView::routeBattles(const std::vector<RouteStep> & route) const
 				continue;
 			JsonNode seen;
 			describeOtherArmy(obj, seen, heroes);
+			const bool alwaysCombatant = obj->ID == Obj::HERO || obj->ID == Obj::TOWN || obj->ID == Obj::GARRISON || obj->ID == Obj::GARRISON2 || obj->ID == Obj::MONSTER;
+			if(!alwaysCombatant && seen["strength"].isNull())
+				continue;
 			JsonNode entry;
 			entry["id"].Integer() = obj->id.getNum();
 			entry["type"].String() = obj->getTypeName();
@@ -1006,25 +1014,35 @@ JsonNode PlayerView::describeGame() const
 		return std::string();
 	};
 	game["targets"].Vector();
+	bool skippedVictory = false;
+	bool skippedDefeat = false;
+	bool hasVictoryTarget = false;
+	bool hasDefeatTarget = false;
 	for(const auto & event : header->triggeredEvents)
 	{
 		const auto text = words(event.trigger.get(), false);
 		if(!text)
 		{
-			// The map's victory and defeat texts name special conditions that do not apply to this kind of player
 			if(event.effect.type == EventEffect::VICTORY)
-				game["victory"].String() = MetaString::createFromTextID("core.vcdesc.0").toString(&translator);
+				skippedVictory = true;
 			else
-				game["defeat"].String() = MetaString::createFromTextID("core.lcdesc.0").toString(&translator);
+				skippedDefeat = true;
 			continue;
 		}
 		if(text->empty())
 			continue;
+		const bool victory = event.effect.type == EventEffect::VICTORY;
+		(victory ? hasVictoryTarget : hasDefeatTarget) = true;
 		JsonNode target;
-		target["effect"].String() = event.effect.type == EventEffect::VICTORY ? "victory" : "defeat";
+		target["effect"].String() = victory ? "victory" : "defeat";
 		target["text"].String() = *text;
 		game["targets"].Vector().push_back(target);
 	}
+	// Reset to the standard text only when a special condition was skipped for this player kind and no other applies
+	if(skippedVictory && !hasVictoryTarget)
+		game["victory"].String() = MetaString::createFromTextID("core.vcdesc.0").toString(&translator);
+	if(skippedDefeat && !hasDefeatTarget)
+		game["defeat"].String() = MetaString::createFromTextID("core.lcdesc.0").toString(&translator);
 
 	game["enemies"].Vector();
 	game["allies"].Vector();
@@ -1088,7 +1106,7 @@ JsonNode PlayerView::describeGame() const
 	if(revealed > 0)
 	{
 		game["puzzle"]["revealed_percent"].Integer() = static_cast<int64_t>(revealed * 100);
-		if(revealed >= 1)
+		if(revealed >= 1 && cc.isInTheMap(grail))
 			game["puzzle"]["grail"] = tileToJson(grail);
 	}
 	return game;

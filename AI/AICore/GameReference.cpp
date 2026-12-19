@@ -84,9 +84,9 @@ std::string truncateText(const std::string & text, size_t maxChars, std::string_
 	if(suffixLength > maxChars)
 		return truncateText(std::string(suffix), maxChars, "");
 	size_t bytes = 0;
-	for(size_t i = 0; i < maxChars - suffixLength; ++i)
+	for(size_t i = 0; i < maxChars - suffixLength && bytes < text.size(); ++i)
 		bytes += TextOperations::getUnicodeCharacterSize(text[bytes]);
-	return text.substr(0, bytes) + std::string(suffix);
+	return text.substr(0, std::min(bytes, text.size())) + std::string(suffix);
 }
 
 namespace

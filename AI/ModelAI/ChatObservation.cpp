@@ -991,10 +991,13 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 	{
 		if(town >= 0)
 			armyTown[armyID] = town;
+		std::map<std::string, int> creatureStacks;
+		for(const auto & stack : army.Vector())
+			++creatureStacks[stack["creature"].String()];
 		const bool freeSlot = army.Vector().size() < GameConstants::ARMY_SIZE;
 		for(const auto & stack : army.Vector())
 		{
-			if(stack["count"].Integer() >= 2 && freeSlot)
+			if(stack["count"].Integer() >= 2 && (freeSlot || creatureStacks[stack["creature"].String()] >= 2))
 			{
 				allow("split_stack", "army", armyID);
 				allow("split_stack", "slot", stack["slot"].Integer());
@@ -1348,6 +1351,11 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 			if(!ok)
 			{
 				step.error = "'" + parameter.name + "' is not an integer";
+				return step;
+			}
+			if(parameter.kind == "count" && action[parameter.name].Integer() < 1)
+			{
+				step.error = "'" + parameter.name + "' must be at least 1";
 				return step;
 			}
 		}

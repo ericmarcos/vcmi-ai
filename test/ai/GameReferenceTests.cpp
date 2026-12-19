@@ -76,6 +76,17 @@ TEST(GameReferenceTest, abilitiesAreReadableLines)
 	}
 }
 
+TEST(GameReferenceTest, truncateTextHandlesMalformedUtf8)
+{
+	const std::string truncated = GameReference::truncateText(std::string("abcdefg") + "\xF0\x9F", 7, "...");
+	EXPECT_EQ(truncated, "abcd...");
+	// Malformed 4-byte UTF-8 lead byte at the end of a string that is truncated at the boundary
+	const std::string trailing = GameReference::truncateText(std::string("ab") + "\xF0" + "cd", 3, "");
+	EXPECT_EQ(trailing, std::string("ab") + "\xF0" + "cd");
+	const std::string shortTrailing = GameReference::truncateText(std::string("a") + "\xF0", 1, "");
+	EXPECT_EQ(shortTrailing, "a");
+}
+
 class GameReferenceTownTest : public TinyMapGameTest
 {
 protected:

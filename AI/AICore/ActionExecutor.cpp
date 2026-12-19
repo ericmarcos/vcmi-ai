@@ -240,6 +240,8 @@ std::string ActionExecutor::checkShape(const JsonNode & action)
 		else if(!value.isNumber() || !(value.Float() >= std::numeric_limits<int32_t>::min() && value.Float() <= std::numeric_limits<int32_t>::max())
 			|| std::trunc(value.Float()) != value.Float())
 			return "'" + parameter.name + "' must be a 32-bit integer";
+		else if(parameter.kind == "count" && value.Integer() < 1)
+			return "'" + parameter.name + "' must be at least 1";
 	}
 	return {};
 }
@@ -395,7 +397,11 @@ std::vector<ArtifactPosition> ActionExecutor::equipSlots(const CGHeroInstance * 
 	std::vector<ArtifactPosition> slots;
 	std::vector<ArtifactPosition> swaps;
 	const auto * type = artifact.toArtifact();
-	for(const auto & slot : type->getPossibleSlots().at(ArtBearer::HERO))
+	const auto & byBearer = type->getPossibleSlots();
+	const auto possible = byBearer.find(ArtBearer::HERO);
+	if(possible == byBearer.end())
+		return slots;
+	for(const auto & slot : possible->second)
 	{
 		if(type->canBePutAt(hero, slot))
 		{
@@ -481,11 +487,12 @@ std::string artifactKey(const ArtifactID & artifact)
 	return artifact.toArtifact()->getJsonKey();
 }
 
-/// Whether a key names the artifact, with or without the "core:" prefix the summary text drops
+/// Whether a key names the artifact, with or without the mod prefix the summary text drops
 bool namesArtifact(const ArtifactID & artifact, const std::string & key)
 {
 	const std::string full = artifactKey(artifact);
-	return full == key || (full.starts_with("core:") && full.substr(5) == key);
+	const auto colon = full.rfind(':');
+	return full == key || (colon != std::string::npos && full.substr(colon + 1) == key);
 }
 
 /// Moves count creatures from a slot of one army into another army, or into another slot of the same one,
