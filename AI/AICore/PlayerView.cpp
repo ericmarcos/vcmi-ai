@@ -276,6 +276,7 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 	result["id"].Integer() = hero->id.getNum();
 	result["name"].String() = hero->getHeroType()->getNameTranslated();
 	result["type"].String() = hero->getHeroType()->getJsonKey();
+	result["hero_class"].String() = hero->getHeroClass()->getJsonKey();
 	result["pos"] = tileToJson(hero->visitablePos());
 	result["movement"].Integer() = hero->movementPointsRemaining();
 	result["max_movement"].Integer() = hero->movementPointsLimit();

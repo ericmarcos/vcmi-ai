@@ -31,8 +31,8 @@ Model names steer the behaviour, so one server covers success and failure paths:
 Decisions pick the first option, or the option whose value contains "end_turn" if --prefer-end-turn;
 --decision-mode play varies the picks (and answers with low confidence now and then) so whole games run.
 
-Chat calls whose tools look like ModelAI's (a "note" tool for turn plans, "answer" for dialogs,
-"battle_action" for battles) get plausible replies, so full games run at no cost: a day's first reply
+Chat calls whose tools look like ModelAI's (a "note" tool for turn plans, "answer" or "recruit_creatures"
+for dialogs, "battle_action" for battles) get plausible replies, so full games run at no cost: a day's first reply
 is a note and a lookup; then a note and one call of every other offered tool with values taken in
 turn from the enums, twice, with end_turn the second time.
 --replay FILE.jsonl plays back the replies recorded in a ModelAI transcript instead (call lines with
@@ -286,6 +286,9 @@ class Handler(BaseHTTPRequestHandler):
             fn = tools[0]["function"]
             if fn["name"] in ("answer", "battle_action"):
                 call(fn["name"], args_for(fn))
+            elif fn["name"] == "recruit_creatures":  # every creature the dwelling has, cut by ModelAI to what it can pay for
+                props = fn.get("parameters", {}).get("properties", {})
+                call(fn["name"], {n: int(p.get("maximum", 0)) for n, p in props.items()})
             else:  # any other tool: as before, the first one with sample values
                 call(fn["name"], sample_for(fn.get("parameters", {"type": "object", "properties": {}})))
             return calls
@@ -333,7 +336,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _replayed(self, tools: list):
         names = {t["function"]["name"] for t in tools}
-        kind = "plan" if "note" in names else "dialog" if "answer" in names else "battle" if "battle_action" in names else None
+        kind = "plan" if "note" in names else "dialog" if names & {"answer", "recruit_creatures"} else "battle" if "battle_action" in names else None
         with self.server.lock:
             queue = self.server.replay.get(kind) or []
             return queue.pop(0) if queue else None

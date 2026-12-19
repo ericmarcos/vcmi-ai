@@ -214,8 +214,12 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	bool continueDay(const JsonNode & state, const std::string & interruption);
 	bool askForActions(const JsonNode & state, const ChatObservation & observation, const std::string & purpose);
 	bool lookupsLeft() const;
-	/// The result of a lookup call: the game data asked for, or why it was refused
+	/// The result of a lookup call of the turn: the game data asked for, or why it was refused
 	std::string answerLookup(const PlanStep & step);
+	/// The game data a lookup query ({kind, name, town}) asks for, cut to lookupMaxChars; any thread, game-state lock released
+	std::string lookupText(const JsonNode & query);
+	/// The scripted answer to a dwelling's "recruit" question
+	static JsonNode autoRecruit(const JsonNode & question);
 	/// The reply to a get_map or find_path call for the state the step runs in
 	AICore::MapReply answerMapQuery(const JsonNode & state, const PlanStep & step);
 	/// Ids of the visible monsters that attack the hero on today's part of the route of a move

@@ -110,3 +110,34 @@ std::string battleSkipReason(const JsonNode & state, const PlanStep & step, cons
 /// The messages to send for a day's next call: every user message but the last is replaced by a
 /// short line, so only the newest summary is sent in full (replies and tool results are kept)
 JsonNode compactConversation(const JsonNode & conversation);
+
+/// The lines of one of our heroes (a PlayerView hero) as the turn summary shows them; townNames name its town by id
+std::vector<std::string> heroSummaryLines(const JsonNode & hero, const PromptLibrary & prompts, const std::map<int64_t, std::string> & townNames);
+
+/// One line of an event of a state's "events" (AICore::SeenEvents)
+std::string eventText(const JsonNode & event);
+
+/// Event lines in the "lastTurn" line format, the newest maxLines of them; the older ones are counted in a first line
+std::string eventList(const std::vector<std::string> & events, const PromptLibrary & prompts, size_t maxLines, const std::string & empty);
+
+/// A dialog question as the chat-dialog prompt shows it: its values (question, choices, context, tool) and the tool
+/// that answers it: "answer" with one of the choices, or "recruit_creatures" with an amount per offer at a dwelling
+struct DialogPrompt
+{
+	std::map<std::string, std::string> values;
+	JsonNode tool;
+	std::string toolName;
+};
+DialogPrompt dialogPrompt(const JsonNode & question, const PromptLibrary & prompts);
+
+/// The lookup tool of dialog calls: creatures, spells, skills and artifacts
+JsonNode dialogLookupTool(const PromptLibrary & prompts);
+
+/// The recruit orders of a recruit_creatures call for a "recruit" question, in the order of its offers: each amount cut to
+/// what is available, what the resources left after the earlier orders pay for, and the hero's free slots
+struct RecruitOrders
+{
+	JsonNode orders; ///< [{creature (id), amount}]
+	std::string text; ///< e.g. "recruited 5 griffin, 2 griffin cut to what the resources pay for"
+};
+RecruitOrders recruitOrders(const JsonNode & question, const JsonNode & arguments);

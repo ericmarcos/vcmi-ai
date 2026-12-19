@@ -1027,3 +1027,115 @@ TEST(ModelAiTest, transcriptEntriesRecordTheAutomaticMapSetting)
 	EXPECT_EQ(off["template_version"].String(), "v");
 	EXPECT_EQ(off["auto_maps"].Integer(), 0);
 }
+
+namespace
+{
+/// chat.json with the shipped dialog prompt
+PromptLibrary dialogPrompts()
+{
+	std::ifstream settingsFile("config/ai/chat.json");
+	std::stringstream settingsText;
+	settingsText << settingsFile.rdbuf();
+	std::ifstream dialogFile("config/ai/prompts/chat-dialog.txt");
+	std::stringstream dialogText;
+	dialogText << dialogFile.rdbuf();
+	return PromptLibrary::fromData(parse(settingsText.str().empty() ? "{}" : settingsText.str()), {{"dialog", dialogText.str()}});
+}
+
+std::string renderDialog(const PromptLibrary & prompts, const DialogPrompt & dialog)
+{
+	std::map<std::string, std::string> values = dialog.values;
+	values["day"] = "9";
+	values["intent"] = "take the sawmill";
+	values["notes"] = "none yet";
+	values["lookup"] = "";
+	return PromptLibrary::render(prompts.prompt("dialog"), values);
+}
+}
+
+TEST(ModelAiTest, levelUpDialogsShowTheHeroAndWhatEachSkillChoiceDoes)
+{
+	const PromptLibrary prompts = dialogPrompts();
+	JsonNode question = parse(R"({"kind": "level_up", "hero": 12, "level": 4, "primary_skill": "attack", "max_skills": 8,
+		"choices": [{"value": 0, "label": "core:leadership", "current_level": "basic"}, {"value": 1, "label": "core:estates", "current_level": "none"}]})");
+	question["hero_state"] = sampleState()["heroes"][0];
+	question["hero_state"]["hero_class"].String() = "core:ranger";
+	const DialogPrompt dialog = dialogPrompt(question, prompts);
+	const std::string text = renderDialog(prompts, dialog);
+
+	EXPECT_NE(text.find("Gelu (ranger) reached level 4 (+1 attack)"), std::string::npos) << text;
+	EXPECT_NE(text.find("skills: basic leadership"), std::string::npos) << text;
+	EXPECT_NE(text.find("specialty Sharpshooters"), std::string::npos) << text;
+	EXPECT_NE(text.find("Secondary skills: 1 of 8 slots used"), std::string::npos) << text;
+	EXPECT_NE(text.find("0: leadership (upgrades basic to advanced)"), std::string::npos) << text;
+	EXPECT_NE(text.find("1: estates (new skill)"), std::string::npos) << text;
+	EXPECT_EQ(dialog.toolName, "answer");
+	EXPECT_EQ(dialog.tool["function"]["parameters"]["properties"]["value"]["enum"].Vector().size(), 2);
+}
+
+TEST(ModelAiTest, objectDialogsShowTheResourcesAndTheVisitingHerosArmy)
+{
+	const PromptLibrary prompts = dialogPrompts();
+	JsonNode question = parse(R"({"kind": "choose", "text": "{Treasure Chest}\nAfter scouring the area you find an old chest.", "components": ["resource:gold:1000", "experience:500"],
+		"choices": [{"value": 1, "label": "resource:gold:1000"}, {"value": 2, "label": "experience:500"}]})");
+	question["resources"] = sampleState()["resources"];
+	question["hero_state"] = sampleState()["heroes"][0];
+	const std::string text = renderDialog(prompts, dialogPrompt(question, prompts));
+
+	EXPECT_NE(text.find("Resources: gold 3000, wood 12, ore 9"), std::string::npos) << text;
+	EXPECT_NE(text.find("army 20 pikeman (1 of 7 slots, strength 1000)"), std::string::npos) << text;
+	EXPECT_NE(text.find("level 3 (700 experience to the next)"), std::string::npos) << text;
+	EXPECT_NE(text.find("The game asks: After scouring the area you find an old chest. (resource:gold:1000, experience:500)"), std::string::npos) << text;
+	EXPECT_EQ(text.find("{Treasure Chest}"), std::string::npos) << text;
+}
+
+TEST(ModelAiTest, dwellingRecruitsWhatIsAvailableAffordableAndFitsTheArmy)
+{
+	const PromptLibrary prompts = dialogPrompts();
+	JsonNode question = parse(R"({"kind": "recruit", "dwelling": 50, "hero": 12, "choices": [{"value": 0, "label": "close"}],
+		"resources": {"gold": 1000, "wood": 0, "ore": 0, "mercury": 0, "sulfur": 0, "crystal": 0, "gems": 0},
+		"offers": [{"creature": "griffin", "creature_id": 4, "available": 7, "cost": {"gold": 200}},
+			{"creature": "royalGriffin", "creature_id": 5, "available": 3, "cost": {"gold": 240}},
+			{"creature": "pikeman", "creature_id": 0, "available": 0, "cost": {"gold": 60}}]})");
+	question["hero_state"] = sampleState()["heroes"][0];
+	question["hero_state"]["slots_used"].Integer() = 6;
+	const DialogPrompt dialog = dialogPrompt(question, prompts);
+	const std::string text = renderDialog(prompts, dialog);
+
+	EXPECT_EQ(dialog.toolName, "recruit_creatures");
+	EXPECT_NE(text.find("griffin: 7 available, 200 gold each"), std::string::npos) << text;
+	EXPECT_EQ(text.find("pikeman: 0 available"), std::string::npos) << text;
+	EXPECT_NE(text.find("Answer with the recruit_creatures tool."), std::string::npos) << text;
+	EXPECT_EQ(dialog.tool["function"]["parameters"]["properties"]["griffin"]["maximum"].Integer(), 7);
+
+	// 4 griffins take the gold left for the royal griffins, which would also need a second free slot
+	const RecruitOrders orders = recruitOrders(question, parse(R"({"griffin": 9, "royalGriffin": 1})"));
+	ASSERT_EQ(orders.orders.Vector().size(), 1);
+	EXPECT_EQ(orders.orders[0]["creature"].Integer(), 4);
+	EXPECT_EQ(orders.orders[0]["amount"].Integer(), 5);
+	EXPECT_NE(orders.text.find("recruited 5 griffin"), std::string::npos) << orders.text;
+	EXPECT_NE(orders.text.find("cut"), std::string::npos) << orders.text;
+
+	EXPECT_TRUE(recruitOrders(question, parse(R"({"griffin": 0})")).orders.Vector().empty());
+}
+
+TEST(ModelAiTest, eventsBecomeShortLinesAndOldOnesAreCounted)
+{
+	const PromptLibrary prompts = dialogPrompts();
+	EXPECT_EQ(eventText(parse(R"({"type": "hero_moved", "player": "blue", "hero": "Sorsha", "from": [3, 4, 0], "to": [8, 4, 0], "from_fog": false, "into_fog": false, "strength": 800})")),
+		"blue hero Sorsha moved from 3,4,0 to 8,4,0 (strength ~800)");
+	EXPECT_EQ(eventText(parse(R"({"type": "hero_moved", "player": "blue", "hero": "Sorsha", "from": [3, 4, 0], "to": [5, 4, 0], "from_fog": true, "into_fog": true})")),
+		"blue hero Sorsha came out of the fog at 3,4,0 and moved to 5,4,0 and disappeared into the fog");
+	EXPECT_EQ(eventText(parse(R"({"type": "battle", "pos": [6, 5, 0], "hero": "Gelu", "enemy_player": "neutral", "outcome": "won",
+		"losses": [{"creature": "core:pikeman", "count": 3}], "enemy_losses": [{"creature": "core:wolf", "count": 12}], "experience": 240})")),
+		"battle at 6,5,0: your hero Gelu against neutral creatures: won; your losses: 3 pikeman; enemy losses: 12 wolf; +240 experience");
+	EXPECT_EQ(eventText(parse(R"({"type": "owner_changed", "id": 44, "object": "Ore Pit", "pos": [4, 4, 0], "owner": "blue"})")),
+		"your Ore Pit #44 at 4,4,0 was taken by blue");
+
+	std::vector<std::string> events;
+	for(int i = 0; i < 30; ++i)
+		events.push_back("event " + std::to_string(i));
+	const std::string list = eventList(events, prompts, 25, "nothing");
+	EXPECT_EQ(list.rfind("- (5 earlier events not shown)\n- event 5\n", 0), 0) << list;
+	EXPECT_EQ(eventList({}, prompts, 25, "nothing"), "nothing");
+}

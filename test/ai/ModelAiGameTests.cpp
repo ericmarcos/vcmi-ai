@@ -16,6 +16,7 @@
 #include "../../AI/AICore/MapGrid.h"
 #include "../../AI/AICore/OptionEnumerator.h"
 #include "../../AI/AICore/PlayerView.h"
+#include "../../AI/AICore/SeenEvents.h"
 #include "../../AI/AICore/ServerStatus.h"
 #include "../../AI/ModelAI/ChatObservation.h"
 #include "../../AI/ModelAI/PromptLibrary.h"
@@ -32,6 +33,7 @@
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/networkPacks/Component.h"
 #include "../../lib/networkPacks/PacksForClient.h"
 #include "../../lib/pathfinder/CGPathNode.h"
 #include "../../lib/pathfinder/PathfinderCache.h"
@@ -1070,4 +1072,133 @@ TEST_F(ModelAiGameTest, theThievesGuildShowsTheRowsOurTavernsOpen)
 	EXPECT_EQ(guild["rankings"]["gold"].isNull(), taverns < 2) << guild.toCompactString();
 	EXPECT_EQ(guild["rankings"]["income"].isNull(), taverns < 5);
 	EXPECT_EQ(guild["best_hero"]["blue"].isNull(), taverns < 1);
+}
+
+namespace
+{
+/// Calls the SeenEvents hooks of one player as its client calls them while applying the server's packs
+class SeenEventsTestServer : public GameHandlerTestServer
+{
+public:
+	SeenEventsTestServer(std::shared_ptr<CGameState> gameState, PlayerColor player, SeenEvents & seen)
+		: GameHandlerTestServer(gameState, player)
+		, gs(gameState)
+		, player(player)
+		, seen(seen)
+	{
+	}
+
+	void applyPack(CPackForClient & pack) override
+	{
+		auto * property = dynamic_cast<SetObjectProperty *>(&pack);
+		if(property && gs->isVisibleFor(gs->getObjInstance(property->id), player))
+			seen.ownerChanging(*property);
+		GameHandlerTestServer::applyPack(pack);
+		if(const auto * move = dynamic_cast<const TryMoveHero *>(&pack))
+		{
+			const auto * hero = gs->getHero(move->id);
+			if(gs->isVisibleFor(hero->convertToVisitablePos(move->start), player) || gs->isVisibleFor(hero->convertToVisitablePos(move->end), player))
+				seen.heroMoved(*move);
+		}
+	}
+
+private:
+	std::shared_ptr<CGameState> gs;
+	PlayerColor player;
+	SeenEvents & seen;
+};
+}
+
+TEST_F(ModelAiGameTest, enemyMovesAndCapturesSeenInTheirTurnAreListedTheNextDay)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue)
+		.hero(int3(6, 10, 0), HeroTypeID(0), red)
+		.mine(int3(16, 10, 0), MapObjectSubID(0), red)
+		.hero(int3(24, 12, 0), HeroTypeID(3), blue);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * enemy = findHeroByOwner(blue);
+	ASSERT_NE(enemy, nullptr);
+	const auto * mine = findObjectAt(int3(16, 10, 0));
+	ASSERT_NE(mine, nullptr);
+	ASSERT_EQ(mine->getOwner(), red);
+	const int3 start = enemy->visitablePos();
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	SeenEvents seen(*cc, view);
+	seen.rememberHeroes(view.describeState(JsonNode())["objects"]);
+
+	// Blue's turn: its hero walks one tile at a time onto the mine
+	SeenEventsTestServer server(gameState(), red, seen);
+	CGameHandler gameHandler(server, gameState());
+	int3 tile = start;
+	while(tile != mine->visitablePos())
+	{
+		// along the row first, then up onto the entrance from below
+		const int3 target = mine->visitablePos();
+		const int3 next = tile.x != target.x ? tile + int3(tile.x < target.x ? 1 : -1, 0, 0) : tile + int3(0, tile.y < target.y ? 1 : -1, 0);
+		enemy->setMovementPoints(enemy->movementPointsLimit());
+		ASSERT_TRUE(gameHandler.moveHero(enemy->id, enemy->convertFromVisitablePos(next), EMovementMode::STANDARD, false, blue, EPathfindingLayer::LAND)) << next.toString();
+		tile = next;
+	}
+	ASSERT_EQ(mine->getOwner(), blue);
+	seen.message("{Sign}\nBeware   of the\ndragons.", {});
+	seen.message("", {});
+
+	const JsonNode events = seen.take();
+	std::vector<std::string> lines;
+	for(const auto & event : events.Vector())
+		lines.push_back(eventText(event));
+	ASSERT_EQ(lines.size(), 3) << boost::algorithm::join(lines, "\n");
+	const std::string heroName = enemy->getHeroType()->getNameTranslated();
+	EXPECT_EQ(lines[0].rfind("blue hero " + heroName + " moved from " + std::to_string(start.x) + "," + std::to_string(start.y) + ",0 to ", 0), 0) << lines[0];
+	EXPECT_NE(lines[0].find(" to " + std::to_string(mine->visitablePos().x) + "," + std::to_string(mine->visitablePos().y) + ",0"), std::string::npos) << lines[0];
+	EXPECT_NE(lines[0].find("(strength ~"), std::string::npos) << lines[0];
+	EXPECT_EQ(lines[1].rfind("your ", 0), 0) << lines[1];
+	EXPECT_NE(lines[1].find("was taken by blue"), std::string::npos) << lines[1];
+	EXPECT_EQ(lines[2], "message: Beware of the dragons.");
+	EXPECT_TRUE(seen.take().Vector().empty());
+
+	// The next day's summary lists them
+	const PromptLibrary prompts = shippedPrompts();
+	const std::string yesterday = eventList(lines, prompts, 25, "nothing to report");
+	EXPECT_NE(yesterday.find("- blue hero " + heroName), std::string::npos) << yesterday;
+	EXPECT_NE(yesterday.find("was taken by blue"), std::string::npos) << yesterday;
+}
+
+TEST_F(ModelAiGameTest, enemyMovesOutsideTheExploredTilesAreNotListed)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue)
+		.hero(int3(6, 10, 0), HeroTypeID(0), red)
+		.hero(int3(24, 25, 0), HeroTypeID(3), blue);
+	startWithMap(std::move(builder));
+	auto * enemy = findHeroByOwner(blue);
+	ASSERT_NE(enemy, nullptr);
+	const int3 start = enemy->visitablePos();
+
+	auto cc = makeCallback(red);
+	ASSERT_FALSE(cc->isVisible(start));
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	SeenEvents seen(*cc, view);
+	seen.rememberHeroes(view.describeState(JsonNode())["objects"]);
+	// A client that is told about every move still lists only what its player sees
+	seen.heroMoved([&]()
+	{
+		GameHandlerTestServer server(gameState(), red);
+		CGameHandler gameHandler(server, gameState());
+		const int3 anchorBefore = enemy->anchorPos();
+		EXPECT_TRUE(gameHandler.moveHero(enemy->id, enemy->convertFromVisitablePos(start + int3(-1, 0, 0)), EMovementMode::STANDARD, false, blue, EPathfindingLayer::LAND));
+		TryMoveHero move;
+		move.id = enemy->id;
+		move.start = anchorBefore;
+		move.end = enemy->anchorPos();
+		move.result = TryMoveHero::SUCCESS;
+		return move;
+	}());
+	EXPECT_TRUE(seen.take().Vector().empty());
 }
