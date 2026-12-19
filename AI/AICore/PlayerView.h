@@ -12,6 +12,7 @@
 #include "../../lib/json/JsonNode.h"
 #include "../../lib/bonuses/BonusCustomTypes.h"
 #include "../../lib/int3.h"
+#include "../../lib/texts/CompositeTranslator.h"
 
 #include "MapGrid.h"
 
@@ -32,11 +33,13 @@ class PlayerView
 {
 	CCallback & cc;
 	PathfinderCache & paths;
+	CompositeTranslator translator;
 	int minimapCells = 24; ///< minimap cells across the longer side of the map, as map format 1 defaults it
 
 public:
 	PlayerView(CCallback & cc, PathfinderCache & paths);
 
+	const ITranslator & texts() const { return translator; }
 	void setMinimapCells(int cells) { minimapCells = cells; }
 
 	/// lastResult: outcome of the previous action, added as "last_result" when not null

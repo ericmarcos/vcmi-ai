@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "PromptLibrary.h"
+#include "../AICore/GameReference.h"
 
 #include "../../lib/filesystem/Filesystem.h"
 
@@ -84,6 +85,7 @@ void PromptLibrary::checkLimits(JsonNode & settings, std::vector<std::string> & 
 		{"dialogLookups", 0, std::numeric_limits<int16_t>::max()},
 		{"minimapCells", 1, std::numeric_limits<int32_t>::max()},
 		{"mapMaxChars", 1, std::numeric_limits<int32_t>::max()},
+		{"inspectMaxChars", 1, std::numeric_limits<int32_t>::max()},
 		{"autoMaps", 0, 1},
 		{"mapRadius", 0, std::numeric_limits<int16_t>::max()},
 		{"mapMergeMax", 1, std::numeric_limits<int16_t>::max()},
@@ -201,14 +203,7 @@ std::map<std::string, std::string> PromptLibrary::gameValues(const JsonNode & ga
 	const int64_t buildings = game["buildings_per_day"].Integer();
 	values["buildings_per_day"] = std::to_string(buildings) + (buildings == 1 ? " structure" : " structures");
 
-	// The map's own description, cut at a word near MAX_DESCRIPTION_CHARS
-	constexpr size_t MAX_DESCRIPTION_CHARS = 600;
-	std::string description = game["description"].String();
-	if(description.size() > MAX_DESCRIPTION_CHARS)
-	{
-		const size_t cut = description.rfind(' ', MAX_DESCRIPTION_CHARS);
-		description = description.substr(0, cut == std::string::npos ? MAX_DESCRIPTION_CHARS : cut) + " ...";
-	}
+	const std::string description = AICore::GameReference::truncateText(game["description"].String(), 600);
 	values["map_description"] = description.empty() ? "none" : description;
 
 	// Movement points by the speed of the slowest creature: "speed 0: 1300, 1: 1360, ..., 11 or more: 2000"

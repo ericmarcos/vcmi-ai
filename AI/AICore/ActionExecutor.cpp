@@ -87,6 +87,8 @@ int ActionExecutor::moveStacks(CCallback & cc, const CArmedInstance * from, cons
 	{
 		--left;
 		const CreatureID creature = stack->getCreature()->getId();
+		// A synchronous merge may remove the source stack before the callback returns.
+		const int count = stack->getCount();
 		const SlotID destination = slotFor(creature);
 		if(!destination.validSlot())
 			continue;
@@ -94,10 +96,10 @@ int ActionExecutor::moveStacks(CCallback & cc, const CArmedInstance * from, cons
 		if(lastOfArmy)
 		{
 			// a hero can't be left without troops: one creature stays
-			if(stack->getCount() < 2)
+			if(count < 2)
 				continue;
-			cc.splitStack(from, to, slot, destination, plannedCount[destination] + stack->getCount() - 1);
-			plannedCount[destination] += stack->getCount() - 1;
+			plannedCount[destination] += count - 1;
+			cc.splitStack(from, to, slot, destination, plannedCount[destination]);
 		}
 		else
 		{
@@ -105,7 +107,7 @@ int ActionExecutor::moveStacks(CCallback & cc, const CArmedInstance * from, cons
 				cc.mergeStacks(from, to, slot, destination);
 			else
 				cc.swapCreatures(from, to, slot, destination);
-			plannedCount[destination] += stack->getCount();
+			plannedCount[destination] += count;
 		}
 		planned[destination] = creature;
 		++moved;
@@ -234,8 +236,9 @@ std::string ActionExecutor::checkShape(const JsonNode & action)
 			if(!value.isString() || value.String().empty())
 				return "'" + parameter.name + "' must be " + (parameter.kind == "resource" ? "a resource" : "an artifact") + " key";
 		}
-		else if(!value.isNumber())
-			return "'" + parameter.name + "' must be an integer";
+		else if(!value.isNumber() || !(value.Float() >= std::numeric_limits<int32_t>::min() && value.Float() <= std::numeric_limits<int32_t>::max())
+			|| std::trunc(value.Float()) != value.Float())
+			return "'" + parameter.name + "' must be a 32-bit integer";
 	}
 	return {};
 }
@@ -303,6 +306,17 @@ bool ActionExecutor::canBuildWhenAffordable(const CCallback & cc, const CGTownIn
 	}
 }
 
+const CArmedInstance * ActionExecutor::recruitDestination(const CGTownInstance * town, const CreatureID & creature)
+{
+	const auto * upper = town->getUpperArmy();
+	if(upper->getSlotFor(creature).validSlot())
+		return upper;
+	const auto * visitor = town->getVisitingHero();
+	if(visitor && visitor->getOwner() == town->getOwner() && visitor->getSlotFor(creature).validSlot())
+		return visitor;
+	return nullptr;
+}
+
 std::string ActionExecutor::hireHeroProblem(const CCallback & cc, const CGTownInstance * town)
 {
 	const PlayerColor player = *cc.getPlayerID();
@@ -368,7 +382,7 @@ std::vector<std::pair<const IMarket *, const CGHeroInstance *>> ActionExecutor::
 			const auto * market = dynamic_cast<const IMarket *>(object);
 			if(!market || object == hero || object->ID == Obj::TOWN || !market->allowsTrade(EMarketMode::RESOURCE_RESOURCE))
 				continue;
-			if(object->getOwner().isValidPlayer() && cc.getPlayerRelations(object->getOwner(), hero->getOwner()) == PlayerRelations::ENEMIES)
+			if(object->getOwner().isValidPlayer() && object->getOwner() != hero->getOwner())
 				continue;
 			result.emplace_back(market, hero);
 		}
@@ -435,6 +449,8 @@ const CArmedInstance * ourArmy(const CCallback & cc, const JsonNode & id)
 	const auto * object = cc.tryGetObj(ObjectInstanceID(static_cast<int32_t>(id.Integer())));
 	if(!object || object->getOwner() != *cc.getPlayerID() || (object->ID != Obj::HERO && object->ID != Obj::TOWN))
 		return nullptr;
+	if(const auto * town = dynamic_cast<const CGTownInstance *>(object); town && town->getGarrisonHero())
+		return nullptr; // The garrison hero is the upper army. The town's own slots are hidden.
 	return dynamic_cast<const CArmedInstance *>(object);
 }
 
@@ -735,11 +751,8 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		if(amount <= 0)
 			return errorResult("nothing affordable to recruit");
 
-		// Into the garrison; when it has no slot for them, into the visiting hero (the town window's lower army)
-		const CArmedInstance * recruiter = town->getUpperArmy();
-		if(!recruiter->getSlotFor(creature).validSlot() && town->getVisitingHero() && town->getVisitingHero()->getSlotFor(creature).validSlot())
-			recruiter = town->getVisitingHero();
-		if(!recruiter->getSlotFor(creature).validSlot())
+		const auto * recruiter = recruitDestination(town, creature);
+		if(!recruiter)
 			return errorResult("no free army slot in the garrison or the visiting hero");
 
 		cc.recruitCreatures(town, recruiter, creature, amount, level);

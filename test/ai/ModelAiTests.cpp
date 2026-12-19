@@ -167,6 +167,19 @@ TEST(ModelAiTest, observationIsCompactAndListsKnownPlaces)
 	EXPECT_TRUE(observation.visibleEnemyHeroes.count(42));
 }
 
+TEST(ModelAiTest, alliedHeroesAreNotEnemiesOrBattles)
+{
+	auto state = sampleState();
+	state["game"]["allies"] = parse(R"(["blue"])");
+	state["game"]["enemies"] = parse(R"(["tan"])");
+	const auto observation = ChatObservation::build(state, shippedPrompts());
+	EXPECT_TRUE(observation.visibleEnemyHeroes.empty());
+	EXPECT_EQ(observation.values.at("threats"), "none in sight");
+	const auto move = toPlanStep(call("move", R"({"hero":12,"to":"12,12,0"})"), observation);
+	ASSERT_TRUE(move.error.empty());
+	EXPECT_TRUE(battleSkipReason(state, move, {}, 0.5).empty());
+}
+
 TEST(ModelAiTest, rulesComeFromTheGame)
 {
 	JsonNode game = sampleState()["game"];
@@ -327,7 +340,10 @@ TEST(ModelAiTest, laterRepliesOfADayStillShowTheNotes)
 	std::stringstream text;
 	text << file.rdbuf();
 	ASSERT_FALSE(text.str().empty());
-	EXPECT_NE(PromptLibrary::render(text.str(), {{"notes", "dragon at 7,7"}}).find("Your notes:\ndragon at 7,7\n"), std::string::npos);
+	const auto reply = PromptLibrary::render(text.str(), {{"notes", "dragon at 7,7"}, {"markets", "Market #3"},
+		{"puzzle", "Grail at 9,9,0"}, {"players", "enemies blue"}, {"targets", "Victory if you have 50000 gold"}});
+	for(const std::string detail : {"Your notes:\ndragon at 7,7\n", "Market #3", "Grail at 9,9,0", "enemies blue", "Victory if you have 50000 gold"})
+		EXPECT_NE(reply.find(detail), std::string::npos) << detail;
 }
 
 TEST(ModelAiTest, longNotesAreCutAndTheResultSaysSo)
@@ -336,6 +352,7 @@ TEST(ModelAiTest, longNotesAreCutAndTheResultSaysSo)
 	const auto [kept, result] = keptNotes(std::string(15, 'a'), 10);
 	EXPECT_EQ(kept, std::string(10, 'a'));
 	EXPECT_EQ(result, "noted (truncated from 15 to 10 characters)");
+	EXPECT_EQ(keptNotes("城堡🏰", 2), std::make_pair(std::string("城堡"), std::string("noted (truncated from 3 to 2 characters)")));
 }
 
 TEST(ModelAiTest, placesShowWhichHeroesVisitedThemAndWhatDwellingsRecruit)
@@ -427,6 +444,8 @@ TEST(ModelAiTest, exchangeAndGarrisonActionsBecomeTools)
 	eight["id"].Integer() = 8;
 	eight["strength"].Integer() = 10;
 	state["heroes"].Vector() = {seven, eight};
+	state["towns"][0]["garrison_hero"].Integer() = 7;
+	state["towns"][0]["visiting_hero"].Integer() = 8;
 	JsonNode swap;
 	swap["id"].String() = "swap_garrison:t3";
 	swap["type"].String() = "swap_garrison";
@@ -435,6 +454,10 @@ TEST(ModelAiTest, exchangeAndGarrisonActionsBecomeTools)
 	ChatObservation observation = ChatObservation::build(state, prompts);
 	JsonNode tools = buildPlanTools(state, prompts, false);
 
+	EXPECT_NE(observation.values.at("towns").find("garrison held by Gelu (#7)"), std::string::npos);
+	const auto * transfer = tool(tools, "transfer_stack");
+	ASSERT_NE(transfer, nullptr);
+	EXPECT_EQ((*transfer)["function"]["parameters"]["properties"]["to"]["enum"], parse("[7,8]"));
 	const JsonNode * exchangeTool = tool(tools, "exchange");
 	ASSERT_TRUE(exchangeTool);
 	const JsonNode & properties = (*exchangeTool)["function"]["parameters"]["properties"];
@@ -675,6 +698,9 @@ TEST(ModelAiTest, actionShapesAreChecked)
 	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type": "move", "hero": 1, "to": [1, 2]})")).empty());
 	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type": "build", "town": "x", "building": 1})")).empty());
 	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type": "dance"})")).empty());
+	EXPECT_FALSE(AICore::ActionExecutor::checkShape(parse(R"({"type":"dismiss_stack","army":4294967297,"slot":1})")).empty());
+	EXPECT_FALSE(toPlanStep(call("dismiss_stack", R"({"army":1,"slot":0.5})"), {}).error.empty());
+	EXPECT_FALSE(toPlanStep(call("dismiss_stack", R"({"army":1,"slot":"0x"})"), {}).error.empty());
 }
 
 TEST(ModelAiTest, battleOptionsArePrunedToListedOnes)
@@ -1183,7 +1209,7 @@ TEST(ModelAiTest, dwellingRecruitsWhatIsAvailableAffordableAndFitsTheArmy)
 	const PromptLibrary prompts = dialogPrompts();
 	JsonNode question = parse(R"({"kind": "recruit", "dwelling": 50, "hero": 12, "choices": [{"value": 0, "label": "close"}],
 		"resources": {"gold": 1000, "wood": 0, "ore": 0, "mercury": 0, "sulfur": 0, "crystal": 0, "gems": 0},
-		"offers": [{"creature": "griffin", "creature_id": 4, "available": 7, "cost": {"gold": 200}},
+		"offers": [{"creature": "griffin", "creature_id": 4, "available": 7, "speed": 6, "cost": {"gold": 200}},
 			{"creature": "royalGriffin", "creature_id": 5, "available": 3, "cost": {"gold": 240}},
 			{"creature": "pikeman", "creature_id": 0, "available": 0, "cost": {"gold": 60}}]})");
 	question["hero_state"] = sampleState()["heroes"][0];
@@ -1192,7 +1218,7 @@ TEST(ModelAiTest, dwellingRecruitsWhatIsAvailableAffordableAndFitsTheArmy)
 	const std::string text = renderDialog(prompts, dialog);
 
 	EXPECT_EQ(dialog.toolName, "recruit_creatures");
-	EXPECT_NE(text.find("griffin: 7 available, 200 gold each"), std::string::npos) << text;
+	EXPECT_NE(text.find("griffin: 7 available, 200 gold each, speed 6"), std::string::npos) << text;
 	EXPECT_EQ(text.find("pikeman: 0 available"), std::string::npos) << text;
 	EXPECT_NE(text.find("Answer with the recruit_creatures tool."), std::string::npos) << text;
 	EXPECT_EQ(dialog.tool["function"]["parameters"]["properties"]["griffin"]["maximum"].Integer(), 7);
@@ -1206,6 +1232,12 @@ TEST(ModelAiTest, dwellingRecruitsWhatIsAvailableAffordableAndFitsTheArmy)
 	EXPECT_NE(orders.text.find("cut"), std::string::npos) << orders.text;
 
 	EXPECT_TRUE(recruitOrders(question, parse(R"({"griffin": 0})")).orders.Vector().empty());
+
+	question["hero_state"]["slots_used"].Integer() = 7;
+	question["offers"].Vector().push_back(parse(R"({"creature":"ammoCart","creature_id":146,"available":1,"war_machine":true,"cost":{"gold":1000}})"));
+	const auto machine = recruitOrders(question, parse(R"({"griffin":1,"ammoCart":1})"));
+	ASSERT_EQ(machine.orders.Vector().size(), 1);
+	EXPECT_EQ(machine.orders[0]["creature"].Integer(), 146);
 }
 
 TEST(ModelAiTest, eventsBecomeShortLinesAndOldOnesAreCounted)

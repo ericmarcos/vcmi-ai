@@ -25,6 +25,9 @@ namespace AICore::GameReference
 /// line breaks and repeated spaces become single spaces
 std::string plainText(std::string text);
 
+/// Truncate at a UTF-8 character boundary, including the optional suffix in the limit.
+std::string truncateText(const std::string & text, size_t maxChars, std::string_view suffix = "...");
+
 /// Entity kinds lookup() takes
 const std::vector<std::string> & lookupKinds();
 

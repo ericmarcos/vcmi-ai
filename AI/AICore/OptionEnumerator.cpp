@@ -118,7 +118,7 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 			if(amount <= 0)
 				continue;
 			CreatureID creature(static_cast<int32_t>(offer["creature_id"].Integer()));
-			if(!townObject->getUpperArmy()->getSlotFor(creature).validSlot())
+			if(!ActionExecutor::recruitDestination(townObject, creature))
 				continue;
 			JsonNode option;
 			option["id"].String() = "recruit:t" + std::to_string(townID) + ":c" + std::to_string(creature.getNum());

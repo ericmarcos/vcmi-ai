@@ -159,7 +159,7 @@ void CoreAdventureAI::battleEnd(const BattleID & battleID, const BattleResult * 
 		summary["day"].Integer() = cc->getCalendar().getCurrentDay();
 		std::string enemy = "neutral";
 		if(battle && battle->battleHasHero(CBattleInfoEssentials::otherSide(battle->battleGetMySide())))
-			enemy = battle->battleGetEnemyHero().name.toString(LIBRARY->staticTexts());
+			enemy = battle->battleGetEnemyHero().name.toString(&view->texts());
 		summary["enemy"].String() = enemy;
 		onBattleResult(summary);
 	}
@@ -669,14 +669,26 @@ void CoreAdventureAI::showRecruitmentDialog(const CGDwelling * dwelling, const C
 	question["offers"].Vector();
 	for(size_t i = 0; i < dwelling->creatures.size(); ++i)
 	{
+		if(level >= 0 && i != static_cast<size_t>(level))
+			continue;
 		const auto & [available, creatureIDs] = dwelling->creatures[i];
 		for(const auto & creatureID : creatureIDs)
 		{
+			const auto * creature = creatureID.toCreature();
 			JsonNode offer;
-			offer["creature"].String() = creatureID.toCreature()->getJsonKey();
+			if(creature->warMachine.hasValue())
+			{
+				const auto * hero = dynamic_cast<const CGHeroInstance *>(dst);
+				if(!hero || !hero->canRecruitWarMachine(creature->warMachine))
+					continue;
+				offer["war_machine"].Bool() = true;
+			}
+			else
+				offer["speed"].Integer() = creature->getBaseSpeed();
+			offer["creature"].String() = creature->getJsonKey();
 			offer["creature_id"].Integer() = creatureID.getNum();
 			offer["available"].Integer() = available;
-			offer["cost"] = resourcesToJson(creatureID.toCreature()->getFullRecruitCost());
+			offer["cost"] = resourcesToJson(creature->getFullRecruitCost());
 			question["offers"].Vector().push_back(offer);
 		}
 	}
@@ -700,7 +712,7 @@ void CoreAdventureAI::showRecruitmentDialog(const CGDwelling * dwelling, const C
 					continue;
 				vstd::amin(amount, static_cast<int>(d->creatures[level].first));
 				vstd::amin(amount, cc->getResourceAmount().affordableCount(creature.toCreature()->getFullRecruitCost()));
-				if(amount > 0 && recruiter->getSlotFor(creature).validSlot())
+				if(amount > 0 && (creature.toCreature()->warMachine.hasValue() || recruiter->getSlotFor(creature).validSlot()))
 					cc->recruitCreatures(d, recruiter, creature, amount, static_cast<int>(level));
 				break;
 			}

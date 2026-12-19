@@ -807,20 +807,19 @@ MapReply findPath(int width, int height, int levels, const JsonNode & rawArgs, s
 			if(!fought.Vector().empty())
 				extra += ",\"battles\":" + compactJson(fought);
 		}
-		details.push_back(extra);
+		if(extra.empty())
+			continue;
+		if(single)
+			results.back().insert(results.back().size() - 1, extra);
+		else
+			details.push_back("{\"x\":" + number(target.x) + ",\"y\":" + number(target.y) + ",\"z\":" + number(target.z) + extra + "}");
 	}
-	const std::string text = single ? results.front() : "{\"paths\":[" + boost::algorithm::join(results, ",") + "]}";
+	std::string text = single ? results.front() : "{\"paths\":[" + boost::algorithm::join(results, ",") + "]}";
+	if(!details.empty())
+		text.insert(text.size() - 1, ",\"details\":[" + boost::algorithm::join(details, ",") + "]");
 	if(text.size() > maxChars)
 		return {"refused: the path reply is " + number(static_cast<int64_t>(text.size())) + " characters, over the limit of " + number(static_cast<int64_t>(maxChars)) + " characters", true};
-	if(single)
-		return {text.substr(0, text.size() - 1) + details.front() + "}", false};
-	std::vector<std::string> listed;
-	for(size_t i = 0; i < targets.size(); ++i)
-		if(!details[i].empty())
-			listed.push_back("{\"x\":" + number(targets[i].x) + ",\"y\":" + number(targets[i].y) + ",\"z\":" + number(targets[i].z) + details[i] + "}");
-	if(listed.empty())
-		return {text, false};
-	return {text.substr(0, text.size() - 1) + ",\"details\":[" + boost::algorithm::join(listed, ",") + "]}", false};
+	return {text, false};
 }
 
 MapReply inspectTiles(int width, int height, int levels, const JsonNode & rawArgs, size_t maxChars,

@@ -1,11 +1,11 @@
 {{interruption}}Since your last reply:
 {{events}}
 
-Day {{day}} (week {{week}}, day {{day_of_week}} of the week{{days_left}}), now:
+Day {{day}} (week {{week}}, day {{day_of_week}} of the week{{days_left}}). You play {{player}}. Other players: {{players}}.
 
-Resources: {{resources}}
+{{targets}}Resources: {{resources}}
 Income per day: {{income}}
-Mines: {{mines}}
+Mines: {{mines}}{{markets}}{{puzzle}}
 
 Your heroes:
 {{heroes}}

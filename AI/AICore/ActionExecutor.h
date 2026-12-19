@@ -20,6 +20,7 @@ class CGObjectInstance;
 class CGHeroInstance;
 class CGTownInstance;
 class BuildingID;
+class CreatureID;
 class ArtifactID;
 class ArtifactPosition;
 class IMarket;
@@ -89,6 +90,8 @@ public:
 	static bool canBuildNow(const CCallback & cc, const CGTownInstance * town, const BuildingID & building);
 	/// Whether canBuildNow would hold if the player could afford the building and the town had not built today
 	static bool canBuildWhenAffordable(const CCallback & cc, const CGTownInstance * town, const BuildingID & building);
+	/// Recruit into the town's upper army, then an owned visiting hero if the upper army has no slot.
+	static const CArmedInstance * recruitDestination(const CGTownInstance * town, const CreatureID & creature);
 	/// Why the server would refuse to hire a hero in our town now (the checks of HeroPoolProcessor::hireHero),
 	/// or an empty string if it would hire one
 	static std::string hireHeroProblem(const CCallback & cc, const CGTownInstance * town);

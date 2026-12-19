@@ -146,6 +146,8 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 			std::string cost;
 			for(const auto & town : state["towns"].Vector())
 			{
+				if(town["id"].Integer() != option["town"].Integer())
+					continue;
 				for(const auto & offer : town["recruit"].Vector())
 				{
 					if(offer["creature_id"].Integer() != option["creature"].Integer())
@@ -154,7 +156,8 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 					cost = " (" + resourcesText(offer["cost"]) + " each";
 					if(!offer["ai_value"].isNull())
 						cost += "; adds strength " + std::to_string(offer["ai_value"].Integer() * option["amount"].Integer());
-					cost += "; they join the town's garrison)";
+					cost += offer["into"].isNumber() && offer["into"] == town["visiting_hero"]
+						? "; they join visiting hero #" + std::to_string(offer["into"].Integer()) + ")" : "; they join the town's garrison)";
 				}
 			}
 			entry.description = "recruit " + std::to_string(option["amount"].Integer()) + " " + creature + " in town #" + std::to_string(option["town"].Integer()) + cost;

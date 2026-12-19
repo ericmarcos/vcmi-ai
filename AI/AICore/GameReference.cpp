@@ -24,6 +24,7 @@
 #include "../../lib/spells/CSpellHandler.h"
 #include "../../lib/spells/SpellSchoolHandler.h"
 #include "../../lib/texts/MetaString.h"
+#include "../../lib/texts/TextOperations.h"
 
 #include <vcmi/ArtifactService.h>
 #include <vcmi/CreatureService.h>
@@ -60,7 +61,7 @@ std::string plainText(std::string text)
 {
 	boost::algorithm::trim(text);
 	if(!text.empty() && text.front() == '{')
-		if(auto end = text.find('}'); end != std::string::npos && (end + 1 == text.size() || text[end + 1] == '\n'))
+		if(auto end = text.find('}'); end != std::string::npos && end + 1 < text.size() && text[end + 1] == '\n')
 			text = text.substr(end + 1);
 	std::erase_if(text, [](char c){ return c == '{' || c == '}'; });
 	std::string result;
@@ -73,6 +74,19 @@ std::string plainText(std::string text)
 	}
 	boost::algorithm::trim(result);
 	return result;
+}
+
+std::string truncateText(const std::string & text, size_t maxChars, std::string_view suffix)
+{
+	if(text.size() <= maxChars || TextOperations::getUnicodeCharactersCount(text) <= maxChars)
+		return text;
+	const size_t suffixLength = TextOperations::getUnicodeCharactersCount(suffix);
+	if(suffixLength > maxChars)
+		return truncateText(std::string(suffix), maxChars, "");
+	size_t bytes = 0;
+	for(size_t i = 0; i < maxChars - suffixLength; ++i)
+		bytes += TextOperations::getUnicodeCharacterSize(text[bytes]);
+	return text.substr(0, bytes) + std::string(suffix);
 }
 
 namespace

@@ -61,14 +61,6 @@ namespace AICore
 {
 namespace
 {
-/// Resolves the map's own texts (custom names, quests, description) before the game's
-CompositeTranslator mapTranslator(const CMapHeader & header)
-{
-	CompositeTranslator translator;
-	translator.install(header.texts);
-	return translator;
-}
-
 /// Ids of our heroes for which the object counts as visited (objects that track visits per hero or per hero's bonus)
 JsonNode visitedBy(const CGObjectInstance * obj, const std::vector<const CGHeroInstance *> & heroes)
 {
@@ -122,13 +114,13 @@ std::string buildingName(const BuildingID & building)
 std::string targetWords(CCallback & cc, const EventCondition & condition, const ITranslator & translator)
 {
 	const CGObjectInstance * target = condition.objectID.hasValue() ? cc.tryGetObj(condition.objectID) : nullptr;
-	if(target)
+	if(target && cc.isVisible(target->visitablePos()))
 	{
-		const std::string name = target->ID == Obj::HERO ? dynamic_cast<const CGHeroInstance *>(target)->getHeroType()->getNameTranslated()
+		const std::string name = target->ID == Obj::HERO ? translator.translate(dynamic_cast<const CGHeroInstance *>(target)->getNameTextID())
 			: GameReference::plainText(target->getObjectName().toString(&translator));
 		return name + " at " + tileWords(target->visitablePos());
 	}
-	if(cc.isInTheMap(condition.position) && cc.isVisible(condition.position))
+	if(!condition.objectID.hasValue() && cc.isInTheMap(condition.position) && cc.isVisible(condition.position))
 		return "at " + tileWords(condition.position);
 	return "at a place you have not explored";
 }
@@ -283,10 +275,10 @@ JsonNode upgradesToJson(const CCallback & cc, const CArmedInstance * army)
 }
 
 /// A hero of the tavern as its hero window shows it
-JsonNode tavernHero(const CGHeroInstance * hero)
+JsonNode tavernHero(const CGHeroInstance * hero, const ITranslator & translator)
 {
 	JsonNode result;
-	result["name"].String() = hero->getHeroType()->getNameTranslated();
+	result["name"].String() = translator.translate(hero->getNameTextID());
 	result["hero_class"].String() = hero->getHeroClass()->getJsonKey();
 	result["level"].Integer() = hero->level;
 	result["specialty"].String() = hero->getHeroType()->getSpecialtyNameTranslated();
@@ -302,13 +294,14 @@ PlayerView::PlayerView(CCallback & cc, PathfinderCache & paths)
 	: cc(cc)
 	, paths(paths)
 {
+	translator.install(cc.getMapHeader()->texts);
 }
 
 JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 {
 	JsonNode result;
 	result["id"].Integer() = hero->id.getNum();
-	result["name"].String() = hero->getHeroType()->getNameTranslated();
+	result["name"].String() = translator.translate(hero->getNameTextID());
 	result["type"].String() = hero->getHeroType()->getJsonKey();
 	result["hero_class"].String() = hero->getHeroClass()->getJsonKey();
 	result["pos"] = tileToJson(hero->visitablePos());
@@ -365,7 +358,7 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 {
 	JsonNode result;
 	result["id"].Integer() = town->id.getNum();
-	result["name"].String() = town->getObjectName().toString(LIBRARY->staticTexts());
+	result["name"].String() = town->getObjectName().toString(&translator);
 	result["faction"].String() = town->getFaction()->getJsonKey();
 	result["pos"] = tileToJson(town->visitablePos());
 	result["built_today"].Bool() = town->built >= cc.getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP);
@@ -394,7 +387,7 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 	{
 		result["tavern_heroes"].Vector();
 		for(const auto * hero : cc.getAvailableHeroes(town))
-			result["tavern_heroes"].Vector().push_back(tavernHero(hero));
+			result["tavern_heroes"].Vector().push_back(tavernHero(hero, translator));
 	}
 
 	// The scrolls of the mage guild window: the spells of each built level
@@ -463,6 +456,8 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 			entry["creature"].String() = creature->getJsonKey();
 			entry["creature_id"].Integer() = creatureID.getNum();
 			entry["available"].Integer() = available;
+			const auto * destination = ActionExecutor::recruitDestination(town, creatureID);
+			entry["into"].Integer() = destination ? destination->id.getNum() : -1;
 			entry["growth"].Integer() = town->creatureGrowth(static_cast<int>(level));
 			entry["cost"] = resourcesToJson(creature->getFullRecruitCost());
 			entry["ai_value"].Integer() = creature->getAIValue(); // per creature, the unit of "strength"
@@ -701,7 +696,7 @@ void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entr
 		if(cc.getHeroInfo(obj, info, viewer(BonusCustomSubtype::visionsHeroes)))
 		{
 			army = info.army;
-			entry["name"].String() = dynamic_cast<const CGHeroInstance *>(obj)->getHeroType()->getNameTranslated();
+			entry["name"].String() = info.name.toString(&translator);
 			if(info.hclass)
 				entry["hero_class"].String() = info.hclass->getJsonKey();
 			if(info.details)
@@ -837,7 +832,7 @@ JsonNode PlayerView::describeThievesGuild() const
 		if(!hero.hclass)
 			continue;
 		JsonNode & entry = result["best_hero"][colour.toString()];
-		entry["name"].String() = hero.name.toString(LIBRARY->staticTexts());
+		entry["name"].String() = hero.name.toString(&translator);
 		entry["hero_class"].String() = hero.hclass->getJsonKey();
 		if(hero.details)
 			entry["primary"] = primaryToJson(hero.details->primskills);
@@ -852,7 +847,6 @@ JsonNode PlayerView::describeTile(const int3 & tile) const
 {
 	const PlayerColor playerID = *cc.getPlayerID();
 	const auto heroes = cc.getHeroesInfo();
-	const CompositeTranslator translator = mapTranslator(*cc.getMapHeader());
 	const TerrainTile * terrain = cc.getTile(tile);
 
 	JsonNode result;
@@ -873,7 +867,7 @@ JsonNode PlayerView::describeTile(const int3 & tile) const
 	auto addObjects = [&](const std::vector<const CGObjectInstance *> & found)
 	{
 		for(const auto * obj : found)
-			if(obj && seen.insert(obj->id).second)
+			if(obj && (obj->ID != Obj::HERO || cc.isVisible(obj->visitablePos())) && seen.insert(obj->id).second)
 				objects.push_back(obj);
 	};
 	addObjects(cc.getVisitableObjs(tile));
@@ -888,11 +882,8 @@ JsonNode PlayerView::describeTile(const int3 & tile) const
 		entry["subtype"].String() = obj->getSubtypeName();
 		entry["name"].String() = GameReference::plainText(obj->getObjectName().toString(&translator));
 		entry["owner"].String() = obj->getOwner().isValidPlayer() ? obj->getOwner().toString() : "neutral";
-		if(obj->getOwner() == playerID)
-		{
-			result["objects"].Vector().push_back(entry);
-			continue;
-		}
+		if(JsonNode creatures = dwellingCreatures(obj, playerID); !creatures.Vector().empty())
+			entry["dwelling"] = std::move(creatures);
 		if(obj->wasVisited(playerID))
 			entry["visited"].Bool() = true;
 		else if(JsonNode visitors = visitedBy(obj, heroes); !visitors.Vector().empty())
@@ -946,8 +937,8 @@ JsonNode PlayerView::describeGame() const
 
 	JsonNode game;
 	game["map_size"].String() = std::to_string(header->width) + "x" + std::to_string(header->height) + (header->levels() > 1 ? ", " + std::to_string(header->levels()) + " levels" : "");
-	game["victory"].String() = header->victoryMessage.toString(LIBRARY->staticTexts());
-	game["defeat"].String() = header->defeatMessage.toString(LIBRARY->staticTexts());
+	game["victory"].String() = header->victoryMessage.toString(&translator);
+	game["defeat"].String() = header->defeatMessage.toString(&translator);
 	for(const auto & event : header->triggeredEvents)
 	{
 		if(event.effect.type != EventEffect::DEFEAT)
@@ -960,7 +951,6 @@ JsonNode PlayerView::describeGame() const
 		});
 	}
 
-	const CompositeTranslator translator = mapTranslator(*header);
 	if(const std::string description = GameReference::plainText(header->description.toString(&translator)); !description.empty())
 		game["description"].String() = description;
 
@@ -973,7 +963,7 @@ JsonNode PlayerView::describeGame() const
 		auto join = [&](const std::vector<EventExpression::Variant> & parts, bool partsNegated, bool all, const std::string & separator) -> std::optional<std::string>
 		{
 			std::vector<std::string> texts;
-			bool possible = !all;
+			bool possible = all;
 			for(const auto & part : parts)
 			{
 				const auto text = words(part, partsNegated);
@@ -994,16 +984,16 @@ JsonNode PlayerView::describeGame() const
 		if(const auto * value = std::get_if<EventCondition>(&expression))
 		{
 			if(value->condition == EventCondition::IS_HUMAN)
-				return human == (value->value == 1) ? std::optional<std::string>("") : std::nullopt;
+				return (human == (value->value == 1)) != negated ? std::optional<std::string>("") : std::nullopt;
 			return conditionWords(cc, *value, negated, translator);
 		}
 		// Negated parts swap "and" and "or"
 		if(const auto * all = std::get_if<EventExpression::OperatorAll>(&expression))
-			return join(all->expressions, negated, true, negated ? " or " : " and ");
+			return join(all->expressions, negated, !negated, negated ? " or " : " and ");
 		if(const auto * any = std::get_if<EventExpression::OperatorAny>(&expression))
-			return join(any->expressions, negated, false, negated ? " and " : " or ");
+			return join(any->expressions, negated, negated, negated ? " and " : " or ");
 		if(const auto * none = std::get_if<EventExpression::OperatorNone>(&expression))
-			return join(none->expressions, !negated, true, negated ? " or " : " and ");
+			return join(none->expressions, !negated, !negated, negated ? " or " : " and ");
 		return std::string();
 	};
 	game["targets"].Vector();
@@ -1014,9 +1004,9 @@ JsonNode PlayerView::describeGame() const
 		{
 			// The map's victory and defeat texts name special conditions that do not apply to this kind of player
 			if(event.effect.type == EventEffect::VICTORY)
-				game["victory"].String() = MetaString::createFromTextID("core.vcdesc.0").toString(LIBRARY->staticTexts());
+				game["victory"].String() = MetaString::createFromTextID("core.vcdesc.0").toString(&translator);
 			else
-				game["defeat"].String() = MetaString::createFromTextID("core.lcdesc.0").toString(LIBRARY->staticTexts());
+				game["defeat"].String() = MetaString::createFromTextID("core.lcdesc.0").toString(&translator);
 			continue;
 		}
 		if(text->empty())

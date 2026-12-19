@@ -899,7 +899,7 @@ TEST_F(ModelAiGameTest, townLinesShowTheTavernHeroesTheMageGuildAndGrowth)
 	state["day"].Integer() = 1;
 	state["towns"].Vector().push_back(townEntry);
 	const std::string towns = ChatObservation::build(state, shippedPrompts()).values.at("towns");
-	EXPECT_NE(towns.find("  tavern hero " + candidate["name"].String() + " ("), std::string::npos) << towns;
+	EXPECT_NE(towns.find("  tavern hero " + candidate["name"].String() + " (hero_index 0,"), std::string::npos) << towns;
 	EXPECT_NE(towns.find("  mage guild spells: level 1: "), std::string::npos) << towns;
 	EXPECT_NE(towns.find("not affordable yet: #" + std::to_string(BuildingID(BuildingID::MAGES_GUILD_2).getNum()) + " mageGuild2 ("), std::string::npos) << towns;
 	EXPECT_EQ(towns.find("tavern hero", towns.find("tavern hero") + 1), std::string::npos) << "the tavern heroes are listed once";
@@ -958,8 +958,9 @@ TEST_F(ModelAiGameTest, enemyTownsAndHeroesShowWhatTheirWindowsShow)
 	ASSERT_NE(town, nullptr);
 	town->addBuilding(BuildingID::FORT);
 	town->addBuilding(BuildingID::CITADEL);
-	const auto * enemyHero = findHeroByOwner(blue);
+	auto * enemyHero = findHeroByOwner(blue);
 	ASSERT_NE(enemyHero, nullptr);
+	enemyHero->nameCustomTextId = HeroTypeID(5).toHeroType()->getNameTextID();
 
 	auto cc = makeCallback(red);
 	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
@@ -978,11 +979,22 @@ TEST_F(ModelAiGameTest, enemyTownsAndHeroesShowWhatTheirWindowsShow)
 		if(object["id"].Integer() == enemyHero->id.getNum())
 		{
 			heroSeen = true;
-			EXPECT_EQ(object["name"].String(), enemyHero->getHeroType()->getNameTranslated());
+			EXPECT_EQ(object["name"].String(), HeroTypeID(5).toHeroType()->getNameTranslated());
 		}
 	}
 	EXPECT_TRUE(townSeen);
 	EXPECT_TRUE(heroSeen);
+
+	EventCondition target(EventCondition::DESTROY, 0, MapObjectID(Obj::HERO), enemyHero->anchorPos());
+	target.objectID = enemyHero->id;
+	TriggeredEvent victory;
+	victory.effect.type = EventEffect::VICTORY;
+	victory.trigger = EventExpression(target);
+	gameState()->getMap().triggeredEvents.push_back(victory);
+	hideTile(red, enemyHero->visitablePos());
+	const auto hidden = view.describeGame();
+	ASSERT_EQ(hidden["targets"].Vector().size(), 1);
+	EXPECT_EQ(hidden["targets"][0]["text"].String(), "the hero at a place you have not explored is defeated");
 }
 
 TEST_F(ModelAiGameTest, routesAndPlacesNameTheVisibleBattlesOnTheWay)
@@ -1029,9 +1041,9 @@ TEST_F(ModelAiGameTest, routesAndPlacesNameTheVisibleBattlesOnTheWay)
 	EXPECT_TRUE(exitListed);
 
 	HeroRoutes routes(*cc, hero, *cache.getPathsInfo(hero));
-	auto ask = [&](const JsonNode & args)
+	auto ask = [&](const JsonNode & args, size_t limit = 20000)
 	{
-		return findPath(36, 36, 1, args, 20000,
+		return findPath(36, 36, 1, args, limit,
 			[&](const JsonNode & id) -> std::optional<int3> { return id.Integer() == hero->id.getNum() ? std::optional(hero->visitablePos()) : std::nullopt; },
 			[&](const int3 & tile) { return cc->isVisible(tile); },
 			[&](const int3 & tile) { return routes.to(tile); },
@@ -1050,6 +1062,7 @@ TEST_F(ModelAiGameTest, routesAndPlacesNameTheVisibleBattlesOnTheWay)
 	EXPECT_EQ(result["battles"].Vector().front()["tile"].toCompactString(), tileJson(guarded).toCompactString());
 	EXPECT_EQ(result["battles"].Vector().front()["against"].Vector().front()["id"].Integer(), monster->id.getNum());
 	EXPECT_TRUE(result["day_stops"].isNull()) << "the route ends today";
+	EXPECT_TRUE(ask(args, reply.text.size() - 1).error) << "battle details count towards the limit";
 
 	// A batch keeps the format's results and lists the additions in details
 	JsonNode batch;
@@ -1068,6 +1081,7 @@ TEST_F(ModelAiGameTest, routesAndPlacesNameTheVisibleBattlesOnTheWay)
 	EXPECT_TRUE(result["paths"].Vector().front()["battles"].isNull());
 	ASSERT_EQ(result["details"].Vector().size(), 1) << reply.text;
 	EXPECT_EQ(result["details"].Vector().front()["x"].Integer(), guarded.x);
+	EXPECT_TRUE(ask(batch, reply.text.size() - 1).error) << "batch details count towards the limit";
 
 	// A monster the player can't see is no battle the player can foresee
 	hideTile(red, monster->visitablePos());
@@ -1211,12 +1225,13 @@ TEST_F(ModelAiGameTest, enemyMovesAndCapturesSeenInTheirTurnAreListedTheNextDay)
 	ASSERT_EQ(mine->getOwner(), blue);
 	seen.message("{Sign}\nBeware   of the\ndragons.", {});
 	seen.message("", {});
+	seen.message("{Beware!}", {});
 
 	const JsonNode events = seen.take();
 	std::vector<std::string> lines;
 	for(const auto & event : events.Vector())
 		lines.push_back(eventText(event));
-	ASSERT_EQ(lines.size(), 3) << boost::algorithm::join(lines, "\n");
+	ASSERT_EQ(lines.size(), 4) << boost::algorithm::join(lines, "\n");
 	const std::string heroName = enemy->getHeroType()->getNameTranslated();
 	EXPECT_EQ(lines[0].rfind("blue hero " + heroName + " moved from " + std::to_string(start.x) + "," + std::to_string(start.y) + ",0 to ", 0), 0) << lines[0];
 	EXPECT_NE(lines[0].find(" to " + std::to_string(mine->visitablePos().x) + "," + std::to_string(mine->visitablePos().y) + ",0"), std::string::npos) << lines[0];
@@ -1224,6 +1239,7 @@ TEST_F(ModelAiGameTest, enemyMovesAndCapturesSeenInTheirTurnAreListedTheNextDay)
 	EXPECT_EQ(lines[1].rfind("your ", 0), 0) << lines[1];
 	EXPECT_NE(lines[1].find("was taken by blue"), std::string::npos) << lines[1];
 	EXPECT_EQ(lines[2], "message: Beware of the dragons.");
+	EXPECT_EQ(lines[3], "message: Beware!");
 	EXPECT_TRUE(seen.take().Vector().empty());
 
 	// The next day's summary lists them
@@ -1301,6 +1317,12 @@ TEST_F(ModelAiGameTest, heroesHiredInOneTownTradeTroopsAndOneWalksOut)
 	const auto * second = town->getVisitingHero();
 	ASSERT_NE(second, nullptr);
 	ASSERT_NE(second, first);
+
+	// A garrison hero replaces the town army. A separate stack in the town would be invisible in the garrison window.
+	result = act({{"type", JsonNode("transfer_stack")}, {"from", JsonNode(first->id.getNum())}, {"to", townID},
+		{"slot", JsonNode(0)}, {"count", JsonNode(1)}});
+	EXPECT_FALSE(result["ok"].Bool());
+	EXPECT_EQ(town->stacksCount(), 0);
 
 	const int firstCount = creatureCount(first);
 	const int secondCount = creatureCount(second);
@@ -1432,6 +1454,15 @@ TEST_F(ModelAiGameTest, townsUpgradeRecruitSplitAndDismissStacks)
 	const std::vector<CreatureID> others = {CreatureID::ARCHER, CreatureID(3), CreatureID(4), CreatureID(5), CreatureID(6), CreatureID(7), CreatureID(8)};
 	for(int i = 0; i < GameConstants::ARMY_SIZE; ++i)
 		addStack(town, SlotID(i), others.at(i), 1);
+	JsonNode state = view.describeState(JsonNode());
+	state["options"] = enumerateAdventureOptions(*actor, state);
+	const auto tools = buildPlanTools(state, shippedPrompts(), false);
+	EXPECT_TRUE(std::ranges::any_of(tools.Vector(), [](const JsonNode & tool)
+	{
+		return tool["function"]["name"].String() == "recruit"
+			&& vstd::contains(tool["function"]["parameters"]["properties"]["creature"]["enum"].Vector(), JsonNode(0));
+	}));
+	EXPECT_NE(ChatObservation::build(state, shippedPrompts()).values.at("towns").find("into visiting hero"), std::string::npos);
 	result = act({{"type", JsonNode("recruit")}, {"town", townID}, {"creature", JsonNode(CreatureID(0).getNum())}, {"amount", JsonNode(5)}});
 	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
 	EXPECT_EQ(result["into"].Integer(), hero->id.getNum());

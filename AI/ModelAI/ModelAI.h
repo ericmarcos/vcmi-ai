@@ -205,7 +205,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	void stopModels(const std::string & reason);
 
 	// Chat turns
-	JsonNode chooseChatAction(const JsonNode & state);
+	JsonNode chooseChatAction(const JsonNode & state, const std::string & interruption);
 	/// Asks for a plan (reason empty) or a re-plan; false if no usable plan came back
 	/// Chat models play a day as a tool loop: the first call gets the day's summary; each later call
 	/// gets the results of the previous reply's tool calls and a new summary. False if the call failed.

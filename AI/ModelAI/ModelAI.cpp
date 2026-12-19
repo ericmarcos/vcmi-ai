@@ -63,9 +63,7 @@ std::string plainLine(const std::string & text, size_t maxChars)
 			result += c;
 	}
 	boost::algorithm::trim(result);
-	if(result.size() > maxChars)
-		result = result.substr(0, maxChars - 3) + "...";
-	return result;
+	return AICore::GameReference::truncateText(result, maxChars);
 }
 
 std::string fileSafe(const std::string & text)
@@ -325,7 +323,7 @@ void ModelAI::loadMemory()
 	notes = saved["notes"].String();
 	intent = saved["intent"].String();
 	for(const auto & event : saved["last_turn"].Vector())
-		lastTurnEvents.push_back(event.String());
+		turnEvents.push_back(event.String());
 	if(saved["transcript_lines"].isNumber())
 		savedTranscriptLines = static_cast<uint64_t>(saved["transcript_lines"].Integer());
 	const double spent = saved["budget"]["spent_usd"].Float();
@@ -350,7 +348,8 @@ void ModelAI::saveMemory()
 			memory["last_turn"].Vector().emplace_back(event);
 	}
 	// Seen since the last state: the next turn's summary lists them, so a game loaded from this save does too
-	for(const auto & event : pendingSeenEvents().Vector())
+	const JsonNode pending = pendingSeenEvents();
+	for(const auto & event : pending.Vector())
 		memory["last_turn"].Vector().emplace_back(eventText(event));
 	JsonNode spent = budget->toJson();
 	memory["budget"]["spent_usd"] = spent["spent_usd"];
@@ -486,7 +485,7 @@ JsonNode ModelAI::chooseAction(const JsonNode & state)
 {
 	if(id && id->kind() == AiRouter::ModelKind::DECISION)
 		return chooseDecisionAction(state);
-	return chooseChatAction(state);
+	return chooseChatAction(state, checkPendingResult(state));
 }
 
 JsonNode ModelAI::fallbackAction(const JsonNode & state, const std::string & reason)
@@ -506,28 +505,28 @@ JsonNode ModelAI::fallbackAction(const JsonNode & state, const std::string & rea
 std::string ModelAI::checkPendingResult(const JsonNode & state)
 {
 	// What the player saw since the last state follows the pending step in the day's events ("Since your last reply")
-	auto addSeen = [&]()
+	auto finishStep = [&]()
 	{
 		for(const auto & event : state["events"].Vector())
-			addEvent(eventText(event));
+		{
+			const std::string text = eventText(event);
+			addEvent(text);
+			if(turn.pending && event["type"].String() == "message")
+				turn.callResults[turn.pending->callId] += "\n" + text;
+		}
+		turn.pending.reset();
 	};
 	if(!turn.pending)
 	{
-		addSeen();
+		finishStep();
 		return {};
 	}
 	const PlanStep step = *turn.pending;
-	turn.pending.reset();
 
 	const JsonNode & result = state["last_result"];
-	JsonNode entry;
+	JsonNode entry = result;
 	entry["step"].String() = step.label;
-	entry["action"] = step.action;
-	entry["ok"].Bool() = result["ok"].Bool();
-	for(const std::string key : {"error", "arrived", "hero_alive", "steps", "amount", "mana", "movement", "pos", "view"})
-		if(!result[key].isNull())
-			entry[key] = result[key];
-	turn.log.push_back(entry);
+	turn.log.push_back(std::move(entry));
 
 	if(!result["ok"].Bool())
 	{
@@ -538,7 +537,7 @@ std::string ModelAI::checkPendingResult(const JsonNode & state)
 		turn.callResults[step.callId] = "failed: " + result["error"].String();
 		const std::string what = step.label + " failed: " + result["error"].String();
 		addEvent(what);
-		addSeen();
+		finishStep();
 		return what;
 	}
 	std::string done = "done";
@@ -556,9 +555,12 @@ std::string ModelAI::checkPendingResult(const JsonNode & state)
 		if(!result["view"].isNull())
 			done += ". Revealed positions by type and owner: " + result["view"]["objects"].toCompactString();
 	}
+	for(const std::string key : {"into", "sold", "bought", "cost", "creature", "moved", "to_slot", "to_backpack", "found_grail", "stacks_moved", "artifacts_moved"})
+		if(!result[key].isNull())
+			done += "; " + key + " " + result[key].toCompactString();
 	turn.callResults[step.callId] = done;
 	addEvent(step.label + (result["arrived"].isNull() || result["arrived"].Bool() ? "" : " (still on the way)"));
-	addSeen();
+	finishStep();
 	if(step.tool == "build")
 		turn.builtTowns.insert(step.action["town"].Integer());
 
@@ -574,7 +576,8 @@ std::string ModelAI::checkPendingResult(const JsonNode & state)
 	const std::string me = state["player"].String();
 	for(const auto & object : state["objects"].Vector())
 	{
-		if(object["type"].String() != "hero" || object["owner"].String() == me || object["owner"].String() == "neutral")
+		if(object["type"].String() != "hero" || object["owner"].String() == me || object["owner"].String() == "neutral"
+			|| vstd::contains(state["game"]["allies"].Vector(), object["owner"]))
 			continue;
 		const int64_t enemyID = object["id"].Integer();
 		if(turn.enemyHeroesAtPlan.count(enemyID))
@@ -587,7 +590,7 @@ std::string ModelAI::checkPendingResult(const JsonNode & state)
 	return {};
 }
 
-JsonNode ModelAI::chooseChatAction(const JsonNode & state)
+JsonNode ModelAI::chooseChatAction(const JsonNode & state, const std::string & interruption)
 {
 	if(stopped())
 		return fallbackAction(state, "the game's AI budget is used up");
@@ -614,7 +617,6 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state)
 	if(rateLimited())
 		return fallbackAction(state, "the provider reported a rate limit");
 
-	const std::string interruption = checkPendingResult(state);
 	if(!turn.planned)
 	{
 		// After three failed turns in a row (router down, model gone), try again only every fourth
@@ -716,7 +718,7 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state)
 	if(!turn.ended && turn.stepsTaken < maxSteps && (turn.lookupsOnly || turn.noteOnly || turn.replans < static_cast<int>(prompts.limit("maxRepliesPerDay", 8)) - 1))
 	{
 		if(continueDay(state, "") && !turn.ended)
-			return chooseChatAction(state);
+			return chooseChatAction(state, {});
 	}
 
 	// Reported in the next day's summary, as a fact
@@ -998,9 +1000,7 @@ std::string ModelAI::lookupText(const JsonNode & query)
 		answer = AICore::GameReference::lookup(query["kind"].String(), query["name"].String(), town);
 	}
 	const auto maxChars = static_cast<size_t>(prompts.limit("lookupMaxChars", 1500));
-	if(answer.size() > maxChars)
-		answer = answer.substr(0, maxChars) + "...";
-	return answer;
+	return AICore::GameReference::truncateText(answer, maxChars);
 }
 
 JsonNode ModelAI::systemMessage(const std::string & text) const
@@ -1283,6 +1283,7 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 		v["notes"] = notes.empty() ? "none yet" : notes;
 	}
 	const int maxLookups = static_cast<int>(prompts.limit("dialogLookups", 2));
+	int remainingLookups = maxLookups;
 	v["lookup"] = maxLookups > 0 ? " You may call lookup first for the game's data on something named here." : "";
 	JsonNode messages;
 	messages.Vector() = {systemMessage(systemText), userMessage(PromptLibrary::render(prompts.prompt("dialog"), v))};
@@ -1293,6 +1294,8 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 			return "the model called no tool";
 		for(const auto & call : response.toolCalls)
 		{
+			if(!call.arguments.isStruct())
+				return "tool arguments must be an object";
 			if(call.name == "lookup" && lookupsAllowed)
 				continue;
 			if(call.name != dialog.toolName)
@@ -1300,12 +1303,16 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 			if(recruit)
 			{
 				for(const auto & [name, amount] : call.arguments.Struct())
-					if(!amount.isNumber() || amount.Integer() < 0)
+				{
+					if(dialog.tool["function"]["parameters"]["properties"][name].isNull())
+						return "unknown creature " + name;
+					if(amount.getType() != JsonNode::JsonType::DATA_INTEGER || amount.Integer() < 0)
 						return "the amount of " + name + " is not a whole number of at least 0";
+				}
 				return "";
 			}
 			for(const auto & choice : choices)
-				if(call.arguments["value"].isNumber() && choice["value"].Integer() == call.arguments["value"].Integer())
+				if(call.arguments["value"].getType() == JsonNode::JsonType::DATA_INTEGER && choice["value"].Integer() == call.arguments["value"].Integer())
 					return "";
 			return "the answer is not one of the choices";
 		}
@@ -1315,7 +1322,7 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 	// Lookups first, then the answer: each reply with only lookups gets their results and the question goes on
 	for(int round = 0; round <= maxLookups; ++round)
 	{
-		const bool lookupsAllowed = round < maxLookups;
+		const bool lookupsAllowed = remainingLookups > 0;
 		JsonNode tools;
 		tools.Vector().push_back(dialog.tool);
 		if(lookupsAllowed)
@@ -1364,7 +1371,17 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 			JsonNode answer;
 			answer["role"].String() = "tool";
 			answer["tool_call_id"].String() = callId;
-			answer["content"].String() = query["kind"].isString() && query["name"].isString() ? lookupText(query) : "refused: lookup needs kind and name";
+			if(!remainingLookups)
+				answer["content"].String() = "refused: no lookups left for this dialog";
+			else
+			{
+				--remainingLookups;
+				const JsonNode & kind = query["kind"];
+				if(!kind.isString() || kind.String() == "building" || !vstd::contains(AICore::GameReference::lookupKinds(), kind.String()) || !query["name"].isString())
+					answer["content"].String() = "refused: lookup needs a listed kind and a name";
+				else
+					answer["content"].String() = lookupText(query);
+			}
 			answers.push_back(answer);
 		}
 		messages.Vector().push_back(assistant);

@@ -15,11 +15,9 @@
 #include "PlayerView.h"
 
 #include "../../lib/CCreatureHandler.h"
-#include "../../lib/GameLibrary.h"
 #include "../../lib/battle/CPlayerBattleCallback.h"
 #include "../../lib/battle/IBattleState.h"
 #include "../../lib/callback/CCallback.h"
-#include "../../lib/entities/hero/CHero.h"
 #include "../../lib/gameState/InfoAboutArmy.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
@@ -78,7 +76,7 @@ void SeenEvents::remember(const CGHeroInstance & hero)
 	JsonNode seen;
 	view.describeOtherArmy(&hero, seen, cc.getHeroesInfo());
 	KnownHero & known = knownHeroes[hero.id];
-	known.name = hero.getHeroType()->getNameTranslated();
+	known.name = seen["name"].String();
 	known.owner = hero.getOwner();
 	known.strength = seen["strength"].isNumber() ? seen["strength"].Integer() : -1;
 	known.offset = hero.pos - hero.visitablePos();
@@ -100,14 +98,16 @@ void SeenEvents::rememberHeroes(const JsonNode & objects)
 
 void SeenEvents::heroMoved(const TryMoveHero & move)
 {
-	if(move.result == TryMoveHero::FAILED || move.start == move.end)
+	if(move.result == TryMoveHero::FAILED || move.result == TryMoveHero::BLOCKING_VISIT || move.start == move.end)
 		return;
 	const PlayerColor me = *cc.getPlayerID();
 	std::lock_guard lock(mutex);
 
 	// The hero object is readable only while the player sees it; a hero walking into the fog is known from earlier sightings
 	const auto * hero = dynamic_cast<const CGHeroInstance *>(cc.tryGetObj(move.id));
-	if(hero && cc.getPlayerRelations(me, hero->getOwner()) == PlayerRelations::ENEMIES)
+	if(hero && cc.getPlayerRelations(me, hero->getOwner()) != PlayerRelations::ENEMIES)
+		return;
+	if(hero)
 		remember(*hero);
 	const auto known = knownHeroes.find(move.id);
 	if(known == knownHeroes.end() || cc.getPlayerRelations(me, known->second.owner) != PlayerRelations::ENEMIES)
@@ -160,7 +160,7 @@ void SeenEvents::ownerChanging(const SetObjectProperty & property)
 	JsonNode event;
 	event["type"].String() = "owner_changed";
 	event["id"].Integer() = object->id.getNum();
-	event["object"].String() = object->getObjectName().toString(LIBRARY->staticTexts());
+	event["object"].String() = object->getObjectName().toString(&view.texts());
 	event["pos"] = tileToJson(object->visitablePos());
 	// The new flag shows only where the player sees the object
 	if(cc.isVisible(object->visitablePos()))
@@ -178,12 +178,12 @@ void SeenEvents::battleEnded(const CPlayerBattleCallback & battle, const BattleR
 	event["type"].String() = "battle";
 	event["pos"] = tileToJson(battle.getBattle()->getLocation());
 	if(const auto * hero = battle.battleGetMyHero())
-		event["hero"].String() = hero->getHeroType()->getNameTranslated();
+		event["hero"].String() = view.texts().translate(hero->getNameTextID());
 	if(const auto * town = battle.battleGetDefendedTown())
-		event["town"].String() = town->getObjectName().toString(LIBRARY->staticTexts());
+		event["town"].String() = town->getObjectName().toString(&view.texts());
 	event["enemy_player"].String() = colourName(battle.sideToPlayer(other));
 	if(battle.battleHasHero(other))
-		event["enemy_hero"].String() = battle.battleGetEnemyHero().name.toString(LIBRARY->staticTexts());
+		event["enemy_hero"].String() = battle.battleGetEnemyHero().name.toString(&view.texts());
 
 	std::string outcome = "draw";
 	if(result.winner == mine)
@@ -202,9 +202,7 @@ void SeenEvents::battleEnded(const CPlayerBattleCallback & battle, const BattleR
 
 void SeenEvents::message(const std::string & text, const std::vector<Component> & components)
 {
-	std::string plain = GameReference::plainText(text);
-	if(plain.size() > MAX_MESSAGE_CHARS)
-		plain = plain.substr(0, MAX_MESSAGE_CHARS - 3) + "...";
+	const std::string plain = GameReference::truncateText(GameReference::plainText(text), MAX_MESSAGE_CHARS);
 	if(plain.empty() && components.empty())
 		return;
 

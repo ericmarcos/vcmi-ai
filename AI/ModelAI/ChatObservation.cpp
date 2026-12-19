@@ -16,6 +16,7 @@
 #include "../AICore/GameReference.h"
 #include "../AICore/MapGrid.h"
 #include "../../lib/ai/AiTypes.h"
+#include "../../lib/texts/TextOperations.h"
 
 namespace
 {
@@ -467,7 +468,8 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		const int64_t visiting = town["visiting_hero"].Integer();
 		v["visiting"] = result.heroNames.count(visiting) ? ", visited by " + result.heroNames[visiting] + " (#" + std::to_string(visiting) + ")" : "";
 		const int64_t garrisoned = town["garrison_hero"].Integer();
-		v["garrison_hero"] = result.heroNames.count(garrisoned) ? ", garrison hero " + result.heroNames[garrisoned] + " (#" + std::to_string(garrisoned) + ")" : "";
+		if(result.heroNames.count(garrisoned))
+			v["garrison"] = "held by " + result.heroNames[garrisoned] + " (#" + std::to_string(garrisoned) + ")";
 		v["built_today"] = town["built_today"].Bool() ? ", already built today" : "";
 		townLines.push_back(PromptLibrary::fill(prompts.line("town"), v));
 		if(!town["hire_hero"].isNull())
@@ -492,9 +494,11 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		if(!tavernShown && !town["tavern_heroes"].Vector().empty())
 		{
 			tavernShown = true;
+			size_t index = 0;
 			for(const auto & candidate : town["tavern_heroes"].Vector())
 			{
 				std::map<std::string, std::string> c;
+				c["index"] = std::to_string(index++);
 				c["name"] = candidate["name"].String();
 				c["hero_class"] = shortKey(candidate["hero_class"].String());
 				c["level"] = std::to_string(candidate["level"].Integer());
@@ -536,10 +540,20 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		for(const auto & offer : town["recruit"].Vector())
 		{
 			const std::string id = "#" + std::to_string(offer["creature_id"].Integer());
-			if(offer["available"].Integer() <= 0)
+			std::string status;
+			if(offer["available"].Integer() > 0)
+			{
+				if(offer["into"].isNumber() && offer["into"].Integer() < 0)
+					status = ", no army slot";
+				else if(!vstd::contains(recruitable[townID], id))
+					status = ", not affordable";
+				else if(offer["into"].isNumber() && offer["into"].Integer() == visiting)
+					status = ", into visiting hero #" + std::to_string(visiting);
+			}
+			else if(offer["growth"].Integer() <= 0)
 				continue;
 			creatures.push_back(id + " " + shortKey(offer["creature"].String()) + " x" + std::to_string(offer["available"].Integer())
-				+ " (" + costText(offer["cost"]) + " each" + (vstd::contains(recruitable[townID], id) ? "" : ", not affordable")
+				+ " (" + costText(offer["cost"]) + " each" + status
 				+ (offer["growth"].isNull() ? "" : ", +" + std::to_string(offer["growth"].Integer()) + " a week") + ")");
 		}
 		if(!creatures.empty())
@@ -659,7 +673,7 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 	{
 		const std::string owner = object["owner"].String();
 		const std::string type = object["type"].String();
-		const bool enemy = owner != me && owner != "neutral" && !owner.empty();
+		const bool enemy = owner != me && owner != "neutral" && !owner.empty() && !vstd::contains(state["game"]["allies"].Vector(), object["owner"]);
 		if(type == "hero" && owner == me)
 			continue;
 		if(type == "mine" && owner == me)
@@ -831,13 +845,17 @@ JsonNode functionTool(const std::string & name, const std::string & description,
 
 int64_t parseInt(const JsonNode & value, bool & ok)
 {
-	if(value.isNumber())
+	if(value.isNumber() && value.Float() >= std::numeric_limits<int32_t>::min() && value.Float() <= std::numeric_limits<int32_t>::max()
+		&& std::trunc(value.Float()) == value.Float())
 		return value.Integer();
 	if(value.getType() == JsonNode::JsonType::DATA_STRING)
 	{
 		try
 		{
-			return std::stoll(value.String());
+			size_t used = 0;
+			const int parsed = std::stoi(value.String(), &used);
+			if(used == value.String().size())
+				return parsed;
 		}
 		catch(const std::exception &)
 		{
@@ -881,7 +899,10 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 			allowed["recruit.creature"].insert(option["creature"].Integer());
 		}
 		else if(type == "recruit_hero")
+		{
 			allowed["recruit_hero.town"].insert(option["town"].Integer());
+			allowed["recruit_hero.hero_index"].insert(option["hero_index"].Integer());
+		}
 		else if(type == "transfer_army")
 		{
 			allowed["transfer_army.town"].insert(option["town"].Integer());
@@ -974,7 +995,8 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 	for(const auto & town : state["towns"].Vector())
 	{
 		const int64_t townID = town["id"].Integer();
-		addArmy(townID, town["garrison"], town["upgrades"], false, townID);
+		if(town["garrison_hero"].isNull() || town["garrison_hero"].Integer() < 0)
+			addArmy(townID, town["garrison"], town["upgrades"], false, townID);
 		for(const auto & item : town["for_sale"].Vector())
 		{
 			allow("buy_artifact", "hero", item["hero"].Integer());
@@ -1112,12 +1134,6 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 			{
 				property["type"].String() = "integer";
 				property["minimum"].Integer() = 1;
-			}
-			else if(parameter.kind == "index")
-			{
-				property["type"].String() = "integer";
-				property["minimum"].Integer() = 0;
-				property["maximum"].Integer() = 1;
 			}
 			else if(parameter.kind == "direction")
 			{
@@ -1389,9 +1405,10 @@ AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const C
 
 std::pair<std::string, std::string> keptNotes(const std::string & notes, size_t maxChars)
 {
-	if(notes.size() <= maxChars)
+	const auto kept = AICore::GameReference::truncateText(notes, maxChars, "");
+	if(kept.size() == notes.size())
 		return {notes, "noted"};
-	return {notes.substr(0, maxChars), "noted (truncated from " + std::to_string(notes.size()) + " to " + std::to_string(maxChars) + " characters)"};
+	return {kept, "noted (truncated from " + std::to_string(TextOperations::getUnicodeCharactersCount(notes)) + " to " + std::to_string(maxChars) + " characters)"};
 }
 
 bool nextReplyCounts(bool queriesOnly, bool noteOnly, const std::string & interruption)
@@ -1436,6 +1453,8 @@ std::string battleSkipReason(const JsonNode & state, const PlanStep & step, cons
 	const JsonNode * guard = nullptr;
 	for(const auto & object : state["objects"].Vector())
 	{
+		if(vstd::contains(state["game"]["allies"].Vector(), object["owner"]))
+			continue;
 		if(object["pos"] == step.action["to"] && object["owner"].String() != me && object["strength"].Integer() > 0
 			&& (!defender || object["strength"].Integer() > (*defender)["strength"].Integer()))
 			defender = &object;
@@ -1616,7 +1635,12 @@ DialogPrompt dialogPrompt(const JsonNode & question, const PromptLibrary & promp
 			if(offer["available"].Integer() <= 0)
 				continue;
 			const std::string name = parameterName(offer["creature"].String());
-			offers.push_back(name + ": " + std::to_string(offer["available"].Integer()) + " available, " + costText(offer["cost"]) + " each");
+			std::string line = name + ": " + std::to_string(offer["available"].Integer()) + " available, " + costText(offer["cost"]) + " each";
+			if(offer["war_machine"].Bool())
+				line += ", war machine (no army slot)";
+			else if(offer["speed"].isNumber())
+				line += ", speed " + std::to_string(offer["speed"].Integer());
+			offers.push_back(line);
 			properties[name]["type"].String() = "integer";
 			properties[name]["minimum"].Integer() = 0;
 			properties[name]["maximum"].Integer() = offer["available"].Integer();
@@ -1643,9 +1667,7 @@ DialogPrompt dialogPrompt(const JsonNode & question, const PromptLibrary & promp
 	}
 	else
 	{
-		std::string text = AICore::GameReference::plainText(question["text"].String());
-		if(text.size() > 600)
-			text = text.substr(0, 597) + "...";
+		std::string text = AICore::GameReference::truncateText(AICore::GameReference::plainText(question["text"].String()), 600);
 		std::vector<std::string> components;
 		for(const auto & component : question["components"].Vector())
 			components.push_back(component.String());
@@ -1711,7 +1733,7 @@ RecruitOrders recruitOrders(const JsonNode & question, const JsonNode & argument
 		for(const auto & resource : RESOURCE_ORDER)
 			if(const int64_t price = offer["cost"][resource].Integer(); price > 0)
 				amount = std::min(amount, left[resource].Integer() / price);
-		const bool newStack = !armyCreatures.count(offer["creature"].String());
+		const bool newStack = !offer["war_machine"].Bool() && !armyCreatures.count(offer["creature"].String());
 		if(newStack && freeSlots <= 0)
 			amount = 0;
 		cut = cut || amount < asked.Integer();
