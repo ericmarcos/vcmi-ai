@@ -93,9 +93,18 @@ std::string resourcesText(const JsonNode & resources)
 {
 	static const std::vector<std::string> ORDER = {"gold", "wood", "ore", "mercury", "sulfur", "crystal", "gems"};
 	std::string text;
+	auto append = [&](const std::string & resource, const JsonNode & amount)
+	{
+		if(!amount.isNumber() || amount.Integer() == 0)
+			return;
+		const auto key = decisionKey(resource);
+		text += (text.empty() ? "" : " ") + std::to_string(amount.Integer()) + " " + (key.empty() ? "unknown resource" : key);
+	};
 	for(const auto & resource : ORDER)
-		if(resources[resource].Integer() != 0)
-			text += (text.empty() ? "" : " ") + std::to_string(resources[resource].Integer()) + " " + resource;
+		append(resource, resources[resource]);
+	for(const auto & [resource, amount] : resources.Struct())
+		if(!vstd::contains(ORDER, resource))
+			append(resource, amount);
 	return text;
 }
 

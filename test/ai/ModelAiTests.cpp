@@ -1245,6 +1245,30 @@ TEST(ModelAiTest, decisionGroupsOfferSpellsTradesUpgradesAndOwnedPlaces)
 	EXPECT_NE(menu.groupOptions.at("upgrade:a3").front().description.find("4 archer to marksman"), std::string::npos);
 }
 
+TEST(ModelAiTest, upgradePricesIncludeCustomResourcesAndNeverExposeFreeText)
+{
+	auto state = sampleState();
+	state["towns"].Vector().front()["upgrades"] = parse(R"([{"slot":1,"creature":"core:archer","count":4,"to":[
+		{"creature":"core:marksman","creature_id":3,"cost":{"gold":0,"silver":4}}
+	]}])");
+	state["options"] = parse(R"([{"id":"upgrade:a3:s1:c3","type":"upgrade_creature","army":3,"slot":1,"creature":3}])");
+	auto label = [&]()
+	{
+		const auto menu = buildAdventureMenu(state, 40, {});
+		return menu.groupOptions.at("upgrade:a3").at(0).description;
+	};
+	EXPECT_TRUE(label().ends_with("(4 silver)"));
+	auto & cost = state["towns"].Vector().front()["upgrades"].Vector().front()["to"].Vector().front()["cost"];
+	cost = parse(R"({"silver":4,"gold":200,"mod:oreDust":2,"private text":1})");
+	const auto mixed = label();
+	EXPECT_NE(mixed.find("200 gold"), std::string::npos);
+	EXPECT_NE(mixed.find("4 silver"), std::string::npos);
+	EXPECT_NE(mixed.find("2 oreDust"), std::string::npos);
+	EXPECT_EQ(mixed.find("private"), std::string::npos);
+	cost = parse(R"({"gold":0,"silver":0})");
+	EXPECT_TRUE(label().ends_with("(free)"));
+}
+
 TEST(ModelAiTest, battleDecisionsUseVisibleAbilityKeysAndKeepDamagePreviews)
 {
 	const auto battle = parse(R"({
