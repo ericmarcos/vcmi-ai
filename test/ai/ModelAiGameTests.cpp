@@ -1989,6 +1989,48 @@ TEST_F(ModelAiBattleTest, heroCanRaiseDeadStacksFromTheMenu)
 	EXPECT_TRUE(fallen->alive());
 }
 
+TEST_F(ModelAiBattleTest, overlappingCorpsesAreLabeledByTheSpellThatRaisesThem)
+{
+	startGame();
+	teachSpell(attackerSideHero, SpellID::RESURRECTION);
+	teachSpell(attackerSideHero, SpellID::ANIMATE_DEAD);
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	const BattleHex hex(6, 5);
+	auto * skeleton = addStack(BattleSide::ATTACKER, creatureByName("core:skeleton"), hex, 10);
+	beginCombat();
+	injure(skeleton, skeleton->getAvailableHealth());
+	auto * pikeman = addStack(BattleSide::ATTACKER, CreatureID(0), hex, 10);
+	injure(pikeman, pikeman->getAvailableHealth());
+
+	const auto options = optionsFor(active);
+	JsonNode resurrection;
+	bool canAnimate = false;
+	for(const auto & choice : pruneBattleOptions(options.message, 32))
+	{
+		if(choice.reply["type"].String() != "cast" || choice.reply["target_hex"].Integer() != hex.toInt())
+			continue;
+		if(choice.reply["spell"].Integer() == SpellID::RESURRECTION)
+		{
+			EXPECT_NE(choice.description.find("#" + std::to_string(pikeman->unitId()) + " dead pikeman"), std::string::npos) << choice.description;
+			resurrection = choice.reply;
+		}
+		if(choice.reply["spell"].Integer() == SpellID::ANIMATE_DEAD)
+		{
+			EXPECT_NE(choice.description.find("#" + std::to_string(skeleton->unitId()) + " dead skeleton"), std::string::npos) << choice.description;
+			canAnimate = true;
+		}
+	}
+	EXPECT_TRUE(canAnimate);
+	ASSERT_FALSE(resurrection.isNull());
+	CPlayerBattleCallback cb(battle(), red);
+	const auto result = options.decide(resurrection, *gameState(), cb, active);
+	ASSERT_EQ(result.kind, BattleTurnOptions::Kind::HERO_SPELL) << result.error;
+	ASSERT_TRUE(act(result.action));
+	EXPECT_TRUE(pikeman->alive());
+	EXPECT_FALSE(skeleton->alive());
+}
+
 TEST_F(ModelAiBattleTest, fireballPrefersAnEmptyCenterThatHitsTwoEnemies)
 {
 	startGame();

@@ -576,6 +576,16 @@ void addBattleSpell(BattleTurnOptions & options, const IGameInfoCallback & game,
 
 		JsonNode item;
 		item["hex"].Integer() = hex;
+		// Several corpses can share a hex. The spell effect selects the eligible one.
+		if(unit && !unit->alive())
+		{
+			const auto affected = mechanics->getAffectedStacks(target);
+			const auto hit = std::ranges::find_if(affected, [&](const CStack * stack)
+			{
+				return stack && stack->coversPos(target.back().hexValue);
+			});
+			unit = hit == affected.end() ? nullptr : *hit;
+		}
 		if(unit)
 			item["unit"].Integer() = unit->unitId();
 		if(source >= 0)
@@ -601,11 +611,7 @@ void addBattleSpell(BattleTurnOptions & options, const IGameInfoCallback & game,
 	};
 
 	// Mirror the client's clicks. A two-step spell locks the first unit by ID.
-	auto stacks = battle.battleGetAllStacks();
-	std::erase_if(stacks, [&](const CStack * unit)
-	{
-		return battle.battleGetUnitOrCorpseByPos(unit->getPosition()) != unit;
-	});
+	const auto stacks = battle.battleGetAllStacks();
 	auto finish = [&](battle::Target target)
 	{
 		target.emplace_back();
@@ -648,6 +654,8 @@ void addBattleSpell(BattleTurnOptions & options, const IGameInfoCallback & game,
 	{
 		for(const auto * unit : stacks)
 		{
+			if(battle.battleGetUnitOrCorpseByPos(unit->getPosition()) != unit)
+				continue;
 			battle::Target first{battle::Destination(unit)};
 			if(mechanics->canBeCastAt(first))
 				finish(first);
