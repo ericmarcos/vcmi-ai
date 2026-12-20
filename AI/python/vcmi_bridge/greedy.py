@@ -106,7 +106,7 @@ class GreedyBot(BaseBot):
             spell = spells.get(wanted)
             if not spell:
                 continue
-            targets = [t for t in spell["targets"] if t["unit"] in units and not units[t["unit"]]["mine"]]
+            targets = [t for t in spell["targets"] if t.get("unit") in units and not units[t["unit"]]["mine"]]
             if targets:
                 best = max(targets, key=lambda t: threat(units[t["unit"]]))
                 return {"type": "cast", "spell": spell["id"], "target_hex": best["hex"]}

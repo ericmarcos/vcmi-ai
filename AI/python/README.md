@@ -139,13 +139,17 @@ An answer that isn't one of the choices falls back to `default`. Market, tavern 
 
 One `battle` message per turn of each of your units:
 
-- `my_side` and `active` (the unit to act).
-- `units`: id, creature, side, `mine`, count, health, `pos` (hex), attack, defense, damage, speed, `shooter`, `waited`, `turret`.
+- `my_side`, `active` (the unit to act), `round` and `turn_order` (remaining unit IDs this round).
+- `terrain` lists visible hex IDs by kind (`blocked`, `moat`, `spell`, `wall`, `damaged`, `open`). Hex ID is `17*y+x` with playable columns 1–15 and rows 0–10.
+- `hero` and `enemy_hero` when present include primary skills, mana and whether they cast this round. Your hero also shows school levels and `can_cast_this_round`.
+- `units`: id, creature, side, `mine`, count, health, `pos` (hex), attack, defense, damage, speed, `shooter`, `waited`, `moved`, `turret`. A wide unit also gives `back_hex`, a turret gives `tower_hex`. Health fields are `available_health` now, `total_health` at the start, `hp_per_creature` and `first_hp_left`. `effects` maps active spell keys to remaining rounds. `shots_left` and `retaliations_left` use -1 for unlimited. Shooters also give `melee_blocked`.
 - `moves`: reachable hexes.
-- `melee`: `[{target, from}]` (move to `from` and attack).
-- `ranged`: targets the unit can shoot.
-- `spells`: hero spells castable now, each with `id`, `name`, `cost` and `targets: [{hex, unit}]`.
-- `can_wait`, `can_retreat`, `hero_mana`.
+- `melee`: `[{target, from, preview}]`. The preview estimates damage, kills and retaliation damage as min/max pairs.
+- `ranged`: targets the unit can shoot. `shot_previews` maps target IDs to damage and kill ranges and a range/wall penalty flag.
+- `corpses` lists fallen stacks by ID, creature, side, ownership and hex.
+- `spells` and `unit_spells` list hero and active creature spells with `id`, `name` and `targets`. Hero spells include mana `cost`. The random beneficial creature spell uses ID -1.
+- Each target has a `hex` (-1 for automatic targeting). A stack target has a `unit` ID. Two-step spells also have a `source_unit` ID for the first selection. Direct damage estimates give total `damage` and `kills`. Area damage includes the IDs of affected stacks in `hits`.
+- `can_wait`, `can_retreat`, `can_surrender`, `hero_mana`. The `surrender_cost` in gold is shown when surrender can be negotiated. The action requires enough gold.
 - `last_result`: the outcome of your previous battle action.
 
 Every listed option passes the check the server itself makes (`BattleActionType::validate`), and a reply is checked again before it is sent, so the server never refuses one (a refused action would cost the unit its turn). An invalid reply is reported in the next `last_result` and the battle AI plays that unit turn.
@@ -155,7 +159,9 @@ Every listed option passes the check the server itself makes (`BattleActionType:
 | `move` | `hex` (from `moves`) |
 | `melee` | `target`, `from` (a pair from `melee`) |
 | `shoot` | `target` (from `ranged`) |
-| `cast` | `spell`, `target_hex` (from that spell's `targets`). The same unit is then asked again for its own action |
+| `cast` | `spell`, `target_hex` and `source_unit` if listed in the chosen target. The same unit is asked again for its own action |
+| `unit_cast` | Same fields as `cast`, taken from `unit_spells`. Uses the active creature's ability |
+| `surrender` | Only when `can_surrender` is true. Pay `surrender_cost` and keep the surviving army |
 | `wait`, `defend`, `retreat` | |
 | `auto` | VCMI's BattleAI acts for this unit |
 

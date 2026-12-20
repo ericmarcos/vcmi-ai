@@ -1329,7 +1329,7 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 		JsonNode tools;
 		tools.Vector().push_back(dialog.tool);
 		if(lookupsAllowed)
-			tools.Vector().push_back(dialogLookupTool(prompts));
+			tools.Vector().push_back(referenceLookupTool(prompts));
 		CallResult result = callChat("dialog", messages, tools, static_cast<int>(prompts.limit("dialogMaxTokens", 300)),
 			[&](const AiRouter::ChatResponse & response) { return valid(response, lookupsAllowed); });
 		if(!result.ok)
@@ -1354,45 +1354,50 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 			return reply;
 		}
 
-		JsonNode assistant = result.response.message;
-		assistant["role"].String() = "assistant";
-		assistant["tool_calls"].Vector().clear();
-		std::vector<JsonNode> answers;
-		for(size_t i = 0; i < result.response.toolCalls.size(); ++i)
-		{
-			const auto & call = result.response.toolCalls[i];
-			const std::string callId = call.id.empty() ? "dialog_" + std::to_string(round) + "_" + std::to_string(i) : call.id;
-			JsonNode entry;
-			entry["id"].String() = callId;
-			entry["type"].String() = "function";
-			entry["function"]["name"].String() = call.name;
-			entry["function"]["arguments"].String() = call.rawArguments.empty() ? call.arguments.toCompactString() : call.rawArguments;
-			assistant["tool_calls"].Vector().push_back(entry);
-			JsonNode query;
-			query["kind"] = call.arguments["kind"];
-			query["name"] = call.arguments["name"];
-			JsonNode answer;
-			answer["role"].String() = "tool";
-			answer["tool_call_id"].String() = callId;
-			if(!remainingLookups)
-				answer["content"].String() = "refused: no lookups left for this dialog";
-			else
-			{
-				--remainingLookups;
-				const JsonNode & kind = query["kind"];
-				if(!kind.isString() || kind.String() == "building" || !vstd::contains(AICore::GameReference::lookupKinds(), kind.String())
-					|| !query["name"].isString() || query["name"].String().empty())
-					answer["content"].String() = "refused: lookup needs a listed kind and a name";
-				else
-					answer["content"].String() = lookupText(query);
-			}
-			answers.push_back(answer);
-		}
-		messages.Vector().push_back(assistant);
-		for(auto & answer : answers)
-			messages.Vector().push_back(std::move(answer));
+		appendLookupResults(messages, result.response, remainingLookups, "dialog", round);
 	}
 	return recruit ? autoRecruit(question) : JsonNode();
+}
+
+void ModelAI::appendLookupResults(JsonNode & messages, const AiRouter::ChatResponse & response, int & remainingLookups, const std::string & context, int round)
+{
+	JsonNode assistant = response.message;
+	assistant["role"].String() = "assistant";
+	assistant["tool_calls"].Vector().clear();
+	std::vector<JsonNode> answers;
+	for(size_t i = 0; i < response.toolCalls.size(); ++i)
+	{
+		const auto & call = response.toolCalls[i];
+		const std::string callId = call.id.empty() ? context + "_" + std::to_string(round) + "_" + std::to_string(i) : call.id;
+		JsonNode entry;
+		entry["id"].String() = callId;
+		entry["type"].String() = "function";
+		entry["function"]["name"].String() = call.name;
+		entry["function"]["arguments"].String() = call.rawArguments.empty() ? call.arguments.toCompactString() : call.rawArguments;
+		assistant["tool_calls"].Vector().push_back(entry);
+		JsonNode query;
+		query["kind"] = call.arguments["kind"];
+		query["name"] = call.arguments["name"];
+		JsonNode answer;
+		answer["role"].String() = "tool";
+		answer["tool_call_id"].String() = callId;
+		if(!remainingLookups)
+			answer["content"].String() = "refused: no lookups left for this " + context;
+		else
+		{
+			--remainingLookups;
+			const JsonNode & kind = query["kind"];
+			if(!kind.isString() || kind.String() == "building" || !vstd::contains(AICore::GameReference::lookupKinds(), kind.String())
+				|| !query["name"].isString() || query["name"].String().empty())
+				answer["content"].String() = "refused: lookup needs a listed kind and a name";
+			else
+				answer["content"].String() = lookupText(query);
+		}
+		answers.push_back(answer);
+	}
+	messages.Vector().push_back(assistant);
+	for(auto & answer : answers)
+		messages.Vector().push_back(std::move(answer));
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,6 +1460,8 @@ JsonNode ModelAI::chatBattleAction(const JsonNode & battle, const std::vector<Ba
 		std::lock_guard lock(memoryMutex);
 		v["intent"] = intent.empty() ? "none yet" : intent;
 	}
+	int remainingLookups = static_cast<int>(prompts.limit("battleLookups", 2));
+	v["lookup"] = remainingLookups > 0 ? " You may first call lookup for a creature, spell, skill or artifact." : "";
 	JsonNode messages;
 	messages.Vector() = {systemMessage(systemText), userMessage(PromptLibrary::render(prompts.prompt("battle"), v))};
 
@@ -1466,29 +1473,47 @@ JsonNode ModelAI::chatBattleAction(const JsonNode & battle, const std::vector<Ba
 	tool["function"]["parameters"]["properties"]["option"]["type"].String() = "string";
 	tool["function"]["parameters"]["properties"]["option"]["enum"] = ids;
 	tool["function"]["parameters"]["required"].Vector().emplace_back("option");
-	JsonNode tools;
-	tools.Vector().push_back(tool);
 
 	auto findChoice = [&](const AiRouter::ChatResponse & response) -> const BattleChoice *
 	{
-		if(response.toolCalls.empty())
+		if(response.toolCalls.size() != 1)
 			return nullptr;
-		const std::string picked = response.toolCalls.front().arguments["option"].String();
+		const auto & call = response.toolCalls.front();
+		if(call.name != "battle_action" || !call.arguments.isStruct() || !call.arguments["option"].isString())
+			return nullptr;
 		for(const auto & choice : choices)
-			if(choice.id == picked)
+			if(choice.id == call.arguments["option"].String())
 				return &choice;
 		return nullptr;
 	};
-	CallResult result = callChat("battle", messages, tools, static_cast<int>(prompts.limit("battleMaxTokens", 300)),
-		[&](const AiRouter::ChatResponse & response) -> std::string { return findChoice(response) ? "" : "not one of the listed battle options"; },
-		std::chrono::milliseconds(static_cast<int64_t>(prompts.limit("battleCallTimeoutS", 10) * 1000)));
-	if(!result.ok)
-		return useBattleAI();
-	const BattleChoice * picked = findChoice(result.response);
-	stageBattleReasoning(battle, picked->description, result.response.content);
-	std::lock_guard lock(statsMutex);
-	++battleDecisions;
-	return picked->reply;
+	for(int round = 0;; ++round)
+	{
+		JsonNode tools;
+		tools.Vector().push_back(tool);
+		if(remainingLookups > 0)
+			tools.Vector().push_back(referenceLookupTool(prompts));
+		auto valid = [&](const AiRouter::ChatResponse & response) -> std::string
+		{
+			if(findChoice(response))
+				return {};
+			if(remainingLookups > 0 && !response.toolCalls.empty() && std::all_of(response.toolCalls.begin(), response.toolCalls.end(),
+				[](const auto & call){ return call.name == "lookup" && call.arguments.isStruct(); }))
+				return {};
+			return "choose one listed battle action or request lookups first";
+		};
+		CallResult result = callChat("battle", messages, tools, static_cast<int>(prompts.limit("battleMaxTokens", 300)), valid,
+			std::chrono::milliseconds(static_cast<int64_t>(prompts.limit("battleCallTimeoutS", 10) * 1000)));
+		if(!result.ok)
+			return useBattleAI();
+		if(const auto * picked = findChoice(result.response))
+		{
+			stageBattleReasoning(battle, picked->description, result.response.content);
+			std::lock_guard lock(statsMutex);
+			++battleDecisions;
+			return picked->reply;
+		}
+		appendLookupResults(messages, result.response, remainingLookups, "battle", round);
+	}
 }
 
 void ModelAI::stageBattleReasoning(const JsonNode & battle, const std::string & actionDesc, const std::string & reasoningText,

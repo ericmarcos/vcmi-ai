@@ -417,7 +417,7 @@ JsonNode battleDecisionState(const JsonNode & battle)
 		entry["creature"].String() = safeKey(unit["creature"].String());
 		entry["mine"] = unit["mine"];
 		entry["count"] = unit["count"];
-		entry["health"] = unit["total_health"];
+		entry["health"] = unit["available_health"].isNull() ? unit["total_health"] : unit["available_health"];
 		entry["hex"] = unit["pos"];
 		entry["speed"] = unit["speed"];
 		entry["attack"] = unit["attack"];

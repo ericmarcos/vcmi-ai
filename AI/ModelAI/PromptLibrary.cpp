@@ -82,6 +82,7 @@ void PromptLibrary::checkLimits(JsonNode & settings, std::vector<std::string> & 
 	// Limits with a range: name, smallest and largest value; a bad value falls back to the default of its reader
 	const std::vector<std::tuple<std::string, int64_t, int64_t>> ranges = {
 		{"maxEventLines", 1, std::numeric_limits<int32_t>::max()},
+		{"battleLookups", 0, std::numeric_limits<int16_t>::max()},
 		{"dialogLookups", 0, std::numeric_limits<int16_t>::max()},
 		{"minimapCells", 1, std::numeric_limits<int32_t>::max()},
 		{"mapMaxChars", 1, std::numeric_limits<int32_t>::max()},

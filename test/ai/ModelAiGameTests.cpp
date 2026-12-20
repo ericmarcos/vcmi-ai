@@ -12,6 +12,10 @@
 #include "../mock/GameHandlerTestClient.h"
 #include "../mock/GameHandlerTestServer.h"
 #include "../mock/TinyMapGameTest.h"
+#include "../server/battles/BattleTestFixture.h"
+#include "../../lib/battle/BattleAttackInfo.h"
+#include "../../lib/battle/CPlayerBattleCallback.h"
+#include "../../AI/ModelAI/BattleOptions.h"
 
 #include "../../AI/AICore/ActionExecutor.h"
 #include "../../AI/AICore/MapGrid.h"
@@ -1671,4 +1675,333 @@ TEST_F(ModelAiGameTest, heroesDigOnlyWithTheirFullMovement)
 	EXPECT_FALSE(view.describeHero(hero)["can_dig"].Bool());
 	result = act(dig);
 	EXPECT_FALSE(result["ok"].Bool());
+}
+
+class ModelAiBattleTest : public BattleTestFixture
+{
+protected:
+	BattleTurnOptions optionsFor(const CStack * unit)
+	{
+		battle()->activeStack = unit->unitId();
+		CPlayerBattleCallback cb(battle(), red);
+		return enumerateBattleTurn(*gameState(), BattleID(0), cb, unit);
+	}
+
+	JsonNode observe(const CStack * unit)
+	{
+		return optionsFor(unit).message;
+	}
+};
+
+TEST_F(ModelAiBattleTest, battlefieldShowsVisibleTerrainAndCurrentQueue)
+{
+	startGame();
+	NewStructures citadel;
+	citadel.tid = findFirst<CGTownInstance>()->id;
+	citadel.bid = {BuildingID::CITADEL};
+	apply(citadel);
+	startSiege();
+	auto * archer = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(4, 5), 10);
+	addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(12, 5), 20);
+	beginCombat();
+	addMoat(BattleHex(8, 3));
+	addQuicksand(BattleHex(4, 4));
+	addForceField(BattleHex(5, 4));
+	const JsonNode state = observe(archer);
+	EXPECT_EQ(state["round"].Integer(), 1);
+	EXPECT_EQ(state["turn_order"][0].Integer(), archer->unitId());
+	EXPECT_TRUE(state["enemy_hero"].isNull());
+	EXPECT_FALSE(state["terrain"]["wall"].Vector().empty());
+	ASSERT_EQ(state["terrain"]["spell"].Vector().size(), 1);
+	EXPECT_EQ(state["terrain"]["spell"][0].Integer(), BattleHex(5, 4).toInt());
+	const auto text = describeBattleUnits(state);
+	EXPECT_NE(text.find(" ~"), std::string::npos) << text;
+	EXPECT_NE(text.find(" ="), std::string::npos);
+	EXPECT_NE(text.find(" *"), std::string::npos);
+	EXPECT_NE(text.find("shots " + std::to_string(archer->shots.available())), std::string::npos) << text;
+	EXPECT_NE(text.find("turret at hex"), std::string::npos) << text;
+	for(const auto & unit : state["units"].Vector())
+		if(unit["turret"].Bool())
+			for(const auto & option : state["melee"].Vector())
+				EXPECT_NE(option["target"], unit["id"]);
+}
+
+TEST_F(ModelAiBattleTest, attackPreviewsMatchTheBattleCalculator)
+{
+	startGame();
+	startBattle();
+	auto * archer = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	auto * target = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(14, 5), 20);
+	beginCombat();
+	const auto ranged = observe(archer);
+	const auto & shot = ranged["shot_previews"][std::to_string(target->unitId())];
+	ASSERT_FALSE(shot.isNull());
+	const auto expected = battle()->calculateDmgRange(BattleAttackInfo(archer, target, 0, true));
+	EXPECT_EQ(shot["damage_min"].Integer(), expected.damage.min);
+	EXPECT_EQ(shot["damage_max"].Integer(), expected.damage.max);
+	EXPECT_EQ(shot["kills_min"].Integer(), expected.kills.min);
+	EXPECT_EQ(shot["kills_max"].Integer(), expected.kills.max);
+	EXPECT_TRUE(shot["penalty"].Bool());
+
+	auto * attacker = addStack(BattleSide::ATTACKER, CreatureID(0), BattleHex(13, 5), 12);
+	const auto melee = observe(attacker);
+	DamageEstimation retaliation;
+	const auto hit = battle()->battleEstimateDamage(BattleAttackInfo(attacker, target, 0, false), &retaliation);
+	ASSERT_GT(retaliation.damage.max, 0);
+	for(const auto & option : melee["melee"].Vector())
+	{
+		if(option["target"].Integer() != target->unitId() || option["from"].Integer() != attacker->getPosition().toInt())
+			continue;
+		const auto & preview = option["preview"];
+		EXPECT_EQ(preview["damage_min"].Integer(), hit.damage.min);
+		EXPECT_EQ(preview["kills_max"].Integer(), hit.kills.max);
+		EXPECT_EQ(preview["retaliation_max"].Integer(), retaliation.damage.max);
+		return;
+	}
+	FAIL() << "missing melee option";
+}
+
+TEST_F(ModelAiBattleTest, blindShowsDurationAndRemovesTheStackFromTheQueue)
+{
+	startGame();
+	teachSpell(attackerSideHero, SpellID::BLIND);
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	auto * target = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(12, 5), 20);
+	beginCombat();
+	ASSERT_TRUE(castOn(attackerSideHero, SpellID::BLIND, target));
+	const auto state = observe(active);
+	for(const auto & id : state["turn_order"].Vector())
+		EXPECT_NE(id.Integer(), target->unitId());
+	EXPECT_NE(describeBattleUnits(state).find("blind ("), std::string::npos) << describeBattleUnits(state);
+	EXPECT_FALSE(state["enemy_hero"].isNull());
+}
+
+TEST_F(ModelAiBattleTest, magicArrowPreviewMatchesDamageAndKills)
+{
+	startGame();
+	teachSpell(attackerSideHero, SpellID::MAGIC_ARROW);
+	attackerSideHero->setPrimarySkill(PrimarySkill::SPELL_POWER, 3, ChangeValueMode::ABSOLUTE);
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	auto * target = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(12, 5), 20);
+	beginCombat();
+	const auto state = observe(active);
+	ASSERT_TRUE(state["hero"]["can_cast_this_round"].Bool());
+	for(const auto & spell : state["spells"].Vector())
+	{
+		if(spell["id"].Integer() != SpellID::MAGIC_ARROW)
+			continue;
+		for(const auto & aim : spell["targets"].Vector())
+		{
+			if(aim["unit"].Integer() != target->unitId())
+				continue;
+			const auto hp = target->getAvailableHealth();
+			const auto count = target->getCount();
+			ASSERT_TRUE(castOn(attackerSideHero, SpellID::MAGIC_ARROW, target));
+			EXPECT_GT(aim["damage"].Integer(), 0);
+			EXPECT_EQ(aim["damage"].Integer(), hp - target->getAvailableHealth());
+			EXPECT_EQ(aim["kills"].Integer(), count - target->getCount());
+			const auto after = observe(active);
+			EXPECT_NE(describeBattleUnits(after).find("HP " + std::to_string(target->getAvailableHealth()) + " (first"), std::string::npos);
+			return;
+		}
+	}
+	FAIL() << "no Magic Arrow on target";
+}
+
+TEST_F(ModelAiBattleTest, heroCanRaiseDeadStacksFromTheMenu)
+{
+	startGame();
+	teachSpell(attackerSideHero, SpellID::RESURRECTION);
+	teachSpell(attackerSideHero, SpellID::ANIMATE_DEAD);
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	auto * fallen = addStack(BattleSide::ATTACKER, CreatureID(0), BattleHex(5, 5), 10);
+	auto * undead = addStack(BattleSide::ATTACKER, creatureByName("core:skeleton"), BattleHex(6, 5), 10);
+	beginCombat();
+	injure(fallen, fallen->getAvailableHealth());
+	injure(undead, undead->getAvailableHealth());
+	const auto options = optionsFor(active);
+	ASSERT_EQ(options.message["corpses"].Vector().size(), 2);
+	CPlayerBattleCallback cb(battle(), red);
+	std::map<int64_t, BattleAction> actions;
+	for(const auto & choice : pruneBattleOptions(options.message, 32))
+	{
+		if(choice.reply["type"].String() != "cast")
+			continue;
+		const auto id = choice.reply["spell"].Integer();
+		if(id != SpellID::RESURRECTION && id != SpellID::ANIMATE_DEAD)
+			continue;
+		EXPECT_NE(choice.description.find("dead "), std::string::npos);
+		EXPECT_EQ(choice.reply["target_hex"].Integer(), (id == SpellID::RESURRECTION ? fallen : undead)->getPosition().toInt());
+		const auto result = options.decide(choice.reply, *gameState(), cb, active);
+		ASSERT_EQ(result.kind, BattleTurnOptions::Kind::HERO_SPELL) << result.error;
+		actions[id] = result.action;
+	}
+	ASSERT_EQ(actions.size(), 2);
+	ASSERT_TRUE(act(actions.at(SpellID::RESURRECTION)));
+	EXPECT_TRUE(fallen->alive());
+}
+
+TEST_F(ModelAiBattleTest, fireballPrefersAnEmptyCenterThatHitsTwoEnemies)
+{
+	startGame();
+	teachSpell(attackerSideHero, SpellID::FIREBALL);
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	auto * left = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(9, 5), 20);
+	auto * right = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(11, 5), 20);
+	beginCombat();
+	const auto options = optionsFor(active);
+	CPlayerBattleCallback cb(battle(), red);
+	for(const auto & choice : pruneBattleOptions(options.message, 5))
+	{
+		if(choice.reply["type"].String() != "cast")
+			continue;
+		ASSERT_EQ(choice.reply["spell"].Integer(), SpellID::FIREBALL);
+		EXPECT_EQ(choice.reply["target_hex"].Integer(), BattleHex(10, 5).toInt()) << choice.description;
+		EXPECT_EQ(choice.description.find("ally #"), std::string::npos);
+		const auto result = options.decide(choice.reply, *gameState(), cb, active);
+		ASSERT_EQ(result.kind, BattleTurnOptions::Kind::HERO_SPELL) << result.error;
+		const auto hp = left->getAvailableHealth();
+		ASSERT_TRUE(act(result.action));
+		EXPECT_LT(left->getAvailableHealth(), hp);
+		EXPECT_LT(right->getAvailableHealth(), hp);
+		return;
+	}
+	FAIL() << "missing Fireball";
+}
+
+TEST_F(ModelAiBattleTest, areaSpellsReportAffectedStacksAtAnEmptyHex)
+{
+	startGame();
+	for(auto id : {SpellID::INFERNO, SpellID::METEOR_SHOWER, SpellID::FROST_RING})
+		teachSpell(attackerSideHero, id);
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	auto * left = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(9, 5), 20);
+	auto * right = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(11, 5), 20);
+	beginCombat();
+	const auto state = observe(active);
+	std::set<int64_t> found;
+	for(const auto & spell : state["spells"].Vector())
+	{
+		for(const auto & aim : spell["targets"].Vector())
+		{
+			if(aim["hex"].Integer() != BattleHex(10, 5).toInt())
+				continue;
+			found.insert(spell["id"].Integer());
+			ASSERT_EQ(aim["hits"].Vector().size(), 2) << spell["name"].String();
+			EXPECT_EQ(aim["hits"][0].Integer(), left->unitId());
+			EXPECT_EQ(aim["hits"][1].Integer(), right->unitId());
+			EXPECT_GT(aim["damage"].Integer(), 0);
+		}
+	}
+	EXPECT_EQ(found, (std::set<int64_t>{SpellID::INFERNO, SpellID::METEOR_SHOWER, SpellID::FROST_RING}));
+}
+
+TEST_F(ModelAiBattleTest, locationAndAutomaticSpellsKeepTheirEngineDestinations)
+{
+	startGame();
+	for(auto id : {SpellID::TELEPORT, SpellID::FIRE_WALL, SpellID::FORCE_FIELD, SpellID::QUICKSAND, SpellID::LAND_MINE, SpellID::SUMMON_FIRE_ELEMENTAL})
+		teachSpell(attackerSideHero, id);
+	attackerSideHero->setPrimarySkill(PrimarySkill::SPELL_POWER, 3, ChangeValueMode::ABSOLUTE);
+	startBattle();
+	// Adding a stack mid-battle would count as an earlier summon.
+	const auto attackers = battle()->battleAliveUnits(BattleSide::ATTACKER);
+	ASSERT_EQ(attackers.size(), 1);
+	const auto * active = battle()->getStack(attackers.front()->unitId());
+	beginCombat();
+	const auto options = optionsFor(active);
+	CPlayerBattleCallback cb(battle(), red);
+	std::set<int64_t> found;
+	JsonNode teleport;
+	for(const auto & choice : pruneBattleOptions(options.message, 32))
+	{
+		if(choice.reply["type"].String() != "cast")
+			continue;
+		const auto id = choice.reply["spell"].Integer();
+		found.insert(id);
+		const auto result = options.decide(choice.reply, *gameState(), cb, active);
+		ASSERT_EQ(result.kind, BattleTurnOptions::Kind::HERO_SPELL) << choice.description << result.error;
+		if(id == SpellID::TELEPORT && choice.reply["source_unit"].Integer() == active->unitId())
+			teleport = choice.reply;
+		if(id == SpellID::QUICKSAND || id == SpellID::LAND_MINE || id == SpellID::SUMMON_FIRE_ELEMENTAL)
+			EXPECT_EQ(choice.reply["target_hex"].Integer(), BattleHex::INVALID);
+		else
+			EXPECT_GE(choice.reply["target_hex"].Integer(), 0);
+	}
+	EXPECT_EQ(found, (std::set<int64_t>{SpellID::TELEPORT, SpellID::FIRE_WALL, SpellID::FORCE_FIELD, SpellID::QUICKSAND, SpellID::LAND_MINE, SpellID::SUMMON_FIRE_ELEMENTAL}));
+	ASSERT_FALSE(teleport.isNull());
+	JsonNode bad = teleport;
+	bad["source_unit"].Integer() = 99999;
+	EXPECT_EQ(options.decide(bad, *gameState(), cb, active).kind, BattleTurnOptions::Kind::INVALID);
+	ASSERT_TRUE(act(options.decide(teleport, *gameState(), cb, active).action));
+	EXPECT_EQ(active->getPosition().toInt(), teleport["target_hex"].Integer());
+}
+
+TEST_F(ModelAiBattleTest, surrenderUsesExactPriceAndRechecksGold)
+{
+	startGame();
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	beginCombat();
+	CPlayerBattleCallback cb(battle(), red);
+	const int price = cb.battleGetSurrenderCost();
+	ASSERT_GT(price, 0);
+	auto & gold = gameState()->players.at(red).resources[EGameResID::GOLD];
+	gold = price;
+	const auto options = optionsFor(active);
+	for(const auto & choice : pruneBattleOptions(options.message, 32))
+	{
+		if(choice.id != "surrender")
+			continue;
+		EXPECT_NE(choice.description.find(std::to_string(price) + " gold"), std::string::npos);
+		EXPECT_EQ(options.decide(choice.reply, *gameState(), cb, active).kind, BattleTurnOptions::Kind::UNIT_ACTION);
+		--gold;
+		EXPECT_EQ(options.decide(choice.reply, *gameState(), cb, active).kind, BattleTurnOptions::Kind::INVALID);
+		EXPECT_FALSE(observe(active)["can_surrender"].Bool());
+		return;
+	}
+	FAIL() << "missing surrender";
+}
+
+TEST_F(ModelAiBattleTest, creatureAbilitiesAreLegalUnitActions)
+{
+	startGame();
+	startBattle();
+	auto * fallen = addStack(BattleSide::ATTACKER, CreatureID(0), BattleHex(6, 5), 20);
+	addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(12, 5), 30);
+	beginCombat();
+	injure(fallen, fallen->getAvailableHealth());
+	CPlayerBattleCallback cb(battle(), red);
+	int row = 1;
+	for(const std::string name : {"masterGenie", "ogreMage", "fairieDragon", "pitLord", "archangel"})
+	{
+		SCOPED_TRACE(name);
+		auto * active = addStack(BattleSide::ATTACKER, creatureByName("core:" + name), BattleHex(4, row++), 10);
+		const auto options = optionsFor(active);
+		const auto & spells = options.message["unit_spells"];
+		ASSERT_EQ(spells.Vector().size(), 1);
+		EXPECT_EQ(observe(active)["unit_spells"], spells);
+		bool offered = false;
+		for(const auto & choice : pruneBattleOptions(options.message, 32))
+		{
+			if(choice.reply["type"].String() != "unit_cast")
+				continue;
+			offered = true;
+			const auto result = options.decide(choice.reply, *gameState(), cb, active);
+			ASSERT_EQ(result.kind, BattleTurnOptions::Kind::UNIT_ACTION) << result.error;
+			if(name == "archangel" || name == "pitLord")
+				EXPECT_EQ(choice.reply["target_hex"].Integer(), fallen->getPosition().toInt());
+			if(name == "archangel")
+			{
+				ASSERT_TRUE(act(result.action));
+				EXPECT_TRUE(fallen->alive());
+				break;
+			}
+		}
+		EXPECT_TRUE(offered);
+	}
 }

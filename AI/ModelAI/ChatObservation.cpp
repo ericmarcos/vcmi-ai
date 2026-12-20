@@ -1741,7 +1741,7 @@ DialogPrompt dialogPrompt(const JsonNode & question, const PromptLibrary & promp
 	return result;
 }
 
-JsonNode dialogLookupTool(const PromptLibrary & prompts)
+JsonNode referenceLookupTool(const PromptLibrary & prompts)
 {
 	JsonNode properties;
 	properties["kind"]["type"].String() = "string";
@@ -1749,7 +1749,7 @@ JsonNode dialogLookupTool(const PromptLibrary & prompts)
 		if(kind != "building")
 			properties["kind"]["enum"].Vector().emplace_back(kind);
 	properties["name"]["type"].String() = "string";
-	properties["name"]["description"].String() = "its name, or its key as the question writes it";
+	properties["name"]["description"].String() = "name or key shown in the prompt";
 	return functionTool("lookup", prompts.toolDescription("dialog_lookup"), properties, {"kind", "name"});
 }
 

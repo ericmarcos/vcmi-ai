@@ -284,7 +284,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if "note" not in by_name:
             fn = tools[0]["function"]
-            if fn["name"] in ("answer", "battle_action"):
+            if fn["name"] == "battle_action" and self.server.args.battle_lookups and "lookup" in by_name:
+                # The default budget allows two. A third call must get a matching refusal.
+                call("lookup", {"kind": "creature", "name": "pikeman"})
+                call("lookup", {"kind": "spell", "name": "haste"})
+                call("lookup", {"kind": "skill", "name": "wisdom"})
+            elif fn["name"] in ("answer", "battle_action"):
                 call(fn["name"], args_for(fn))
             elif fn["name"] == "recruit_creatures":  # every creature the dwelling has, cut by ModelAI to what it can pay for
                 props = fn.get("parameters", {}).get("properties", {})
@@ -598,6 +603,7 @@ def main() -> int:
     p.add_argument("--no-model-group-info", action="store_true", help="404 on /model_group/info, like old proxies")
     p.add_argument("--decision-cost-header", action="store_true",
                    help="add x-litellm-response-cost to /v1/decisions replies (LiteLLM routing)")
+    p.add_argument("--battle-lookups", action="store_true", help="request three lookups before each battle action")
     p.add_argument("--chat-mode", choices=["play", "note-first", "first"], default="play",
                    help="play: ModelAI-shaped plans and answers (default); note-first: as play, but a day's first "
                         "reply is a note alone; first: one call of the first tool")

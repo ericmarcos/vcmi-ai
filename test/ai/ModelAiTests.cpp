@@ -749,6 +749,67 @@ TEST(ModelAiTest, actionShapesAreChecked)
 	EXPECT_FALSE(toPlanStep(call("split_stack", R"({"army":1,"slot":0,"count":0})"), {}).error.empty());
 }
 
+TEST(ModelAiTest, battleGridStaggersRowsAndMarksBothHexesOfWideStacks)
+{
+	const JsonNode battle = parse(R"({
+		"active": 3, "round": 4, "turn_order": [3, 5],
+		"terrain": {"blocked": [5], "moat": [7], "wall": [8], "damaged": [9], "open": [10], "spell": [11]},
+		"units": [
+			{"id": 3, "mine": true, "creature": "core:centaur", "count": 5, "pos": 2, "double_wide": true, "back_hex": 1},
+			{"id": 5, "mine": false, "creature": "core:cavalier", "count": 2, "pos": 18, "double_wide": true, "back_hex": 19}
+		],
+		"moves": [20],
+		"melee": [{"target": 5, "from": 2, "preview": {"damage_min": 7, "damage_max": 8, "kills_min": 0, "kills_max": 1, "retaliation_max": 0}}]
+	})");
+	const auto text = describeBattleUnits(battle);
+	EXPECT_NE(text.find("Round 4, remaining order: #3 #5"), std::string::npos);
+	EXPECT_NE(text.find("\n 0   A A - - # - ~ = : . * - - - -\n 1  1 1 "), std::string::npos) << text;
+	EXPECT_NE(text.find("hex 18 (1,1) + hex 19 (2,1)"), std::string::npos);
+	const auto options = pruneBattleOptions(battle, 32);
+	ASSERT_EQ(options.size(), 3);
+	EXPECT_NE(options.front().description.find("est. 7-8 dmg, 0-1 kills, no retaliation"), std::string::npos);
+	EXPECT_NE(options.back().description.find("hex 20 (3,1)"), std::string::npos);
+}
+
+TEST(ModelAiTest, battleMenuKeepsAllSingleTargetsAndRanksFriendlyFire)
+{
+	const auto battle = parse(R"({
+		"active": 0,
+		"units": [{"id": 0, "mine": true, "pos": 1}, {"id": 1, "pos": 10}, {"id": 2, "pos": 11},
+			{"id": 3, "pos": 12}, {"id": 4, "pos": 13}, {"id": 5, "pos": 14}],
+		"spells": [
+			{"id": 1, "name": "slow", "targets": [{"unit": 1, "hex": 10}, {"unit": 2, "hex": 11},
+				{"unit": 3, "hex": 12}, {"unit": 4, "hex": 13}, {"unit": 5, "hex": 14}]},
+			{"id": 2, "name": "fireball", "targets": [{"hex": 28, "hits": [0,1,2], "damage": 150},
+				{"hex": 29, "hits": [1,2], "damage": 100}]}
+		]
+	})");
+	const auto choices = pruneBattleOptions(battle, 32);
+	EXPECT_EQ(std::count_if(choices.begin(), choices.end(), [](const auto & choice){ return choice.id.starts_with("cast:1:"); }), 5);
+	const auto limited = pruneBattleOptions(battle, 3);
+	ASSERT_EQ(limited.size(), 3);
+	EXPECT_EQ(limited[1].id, "cast:2:29");
+}
+
+TEST(ModelAiTest, movesIncludeKitingShieldingAndCrossingABreach)
+{
+	const auto battle = parse(R"({
+		"active": 0,
+		"units": [{"id": 0, "mine": true, "pos": 87}, {"id": 1, "mine": true, "shooter": true, "pos": 88},
+			{"id": 2, "pos": 100, "speed": 5}],
+		"terrain": {"open": [95]},
+		"moves": [89,90,91,92,93,94,95,96,97,98,99]
+	})");
+	std::set<int64_t> moves;
+	for(const auto & choice : pruneBattleOptions(battle, 32))
+		if(choice.reply["type"].String() == "move")
+			moves.insert(choice.reply["hex"].Integer());
+	EXPECT_EQ(moves.size(), 6);
+	EXPECT_TRUE(moves.count(93));
+	EXPECT_TRUE(moves.count(89));
+	EXPECT_TRUE(moves.count(96));
+}
+
 TEST(ModelAiTest, battleOptionsArePrunedToListedOnes)
 {
 	JsonNode battle = parse(R"({

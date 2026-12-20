@@ -23,6 +23,7 @@ namespace AICore
 /// Version of the JSON protocol spoken by ExternalAI and used for observations
 constexpr int PROTOCOL_VERSION = 2;
 
+JsonNode primaryToJson(const std::vector<si32> & values);
 JsonNode tileToJson(const int3 & tile);
 /// Reads [x, y, z]; returns false unless the node holds three whole numbers in the 32-bit range
 bool tileFromJson(const JsonNode & node, int3 & tile);

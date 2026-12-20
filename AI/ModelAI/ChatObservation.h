@@ -131,8 +131,8 @@ struct DialogPrompt
 };
 DialogPrompt dialogPrompt(const JsonNode & question, const PromptLibrary & prompts);
 
-/// The lookup tool of dialog calls: creatures, spells, skills and artifacts
-JsonNode dialogLookupTool(const PromptLibrary & prompts);
+/// Shared lookup tool for dialogs and battles: creatures, spells, skills and artifacts
+JsonNode referenceLookupTool(const PromptLibrary & prompts);
 
 /// The recruit orders of a recruit_creatures call for a "recruit" question, in the order of its offers: each amount cut to
 /// what is available, what the resources left after the earlier orders pay for, and the hero's free slots

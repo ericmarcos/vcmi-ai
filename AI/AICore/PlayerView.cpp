@@ -174,14 +174,6 @@ const char * fortName(int level)
 	return names.at(std::clamp(level, 0, 3));
 }
 
-JsonNode primaryToJson(const std::vector<si32> & values)
-{
-	JsonNode result;
-	for(size_t i = 0; i < NPrimarySkill::names.size() && i < values.size(); ++i)
-		result[NPrimarySkill::names[i]].Integer() = values[i];
-	return result;
-}
-
 std::vector<si32> primarySkills(const CGHeroInstance * hero)
 {
 	std::vector<si32> values;

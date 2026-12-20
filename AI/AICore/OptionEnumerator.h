@@ -41,7 +41,10 @@ struct BattleTurnOptions
 	std::set<uint32_t> ranged;
 	bool canWait = false;
 	bool canRetreat = false;
-	std::map<int, std::set<int>> spellTargets; ///< spell id -> hexes it can target
+	bool canSurrender = false;
+	/// Creature cast, spell, final hex and optional first unit. Keep the exact validated destinations.
+	using CastKey = std::tuple<bool, int64_t, int64_t, int64_t>;
+	std::map<CastKey, BattleAction> casts;
 
 	/// How a reply is carried out
 	enum class Kind

@@ -217,6 +217,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	/// The result of a lookup call of the turn: the game data asked for, or why it was refused
 	std::string answerLookup(const PlanStep & step);
 	/// The game data a lookup query ({kind, name, town}) asks for, cut to lookupMaxChars; any thread, game-state lock released
+	void appendLookupResults(JsonNode & messages, const AiRouter::ChatResponse & response, int & remainingLookups, const std::string & context, int round);
 	std::string lookupText(const JsonNode & query);
 	/// The scripted answer to a dwelling's "recruit" question
 	static JsonNode autoRecruit(const JsonNode & question);

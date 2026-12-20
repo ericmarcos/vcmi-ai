@@ -2,7 +2,7 @@
 // Edit and restart the game to tune them; no rebuild needed. See docs/ai/PLAN-ai-opponents.md (W6, D10).
 // "version" goes into every transcript line, so change it whenever a prompt or template changes.
 {
-	"version" : "chat-v18.2",
+	"version" : "chat-v19",
 
 	"prompts" : {
 		"rules" : "config/ai/prompts/rules.txt",
@@ -43,6 +43,7 @@
 		"mapMergeMax" : 31,         // overlapping windows merge while the merged one fits in this many tiles across
 		"decisionMapMaxTiles" : 10368, // decision models get the whole map up to this many tiles (all levels), else windows and minimaps
 		"intentMaxChars" : 240,     // the intent shown in the in-game chat
+		"battleLookups" : 2,       // lookup calls per active stack decision
 		"battleOptions" : 32,       // battle options offered per unit turn, after pruning
 		"battleRatioToEngage" : 1.0, // chat models: a move onto an army stronger than this times the hero's needs accept_battle
 
@@ -92,7 +93,7 @@
 		"inspect_tile" : "What the game shows of explored tiles when you right-click them: the terrain and its movement cost, the road, each object on the tile (type, owner, whether you or which of your heroes visited it, the text and items of its window: a scouted bank's guards, a dwelling's creatures, a hut's quest, and the like; for heroes and towns what their info window shows), and guarded_by: the ids of the monsters that attack a hero stepping onto the tile. Give x, y (and z on maps with more than one level), or tiles: a list of 1 to 10 tiles. Takes no action.",
 		"answer" : "Answer the question with one of the listed values.",
 		"recruit_creatures" : "Recruit creatures at the dwelling the hero visits: for each kind listed, how many to recruit (0 or left out: none). Each creature costs the listed price; a new creature type needs a free army slot. War machines use equipment slots.",
-		"dialog_lookup" : "The game's data on a creature, spell, skill or artifact named in the question: a creature's stats, abilities, cost and upgrades, a spell's mana cost and effect, a skill's or artifact's effects. Takes no action; answer the question afterwards.",
+		"dialog_lookup" : "Look up creature stats, costs and abilities, spell costs and effects, or skill and artifact effects before choosing.",
 		"battle_action" : "Choose what the active unit does now."
 	}
 }
