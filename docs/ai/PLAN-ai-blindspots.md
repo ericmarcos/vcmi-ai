@@ -77,6 +77,7 @@ Low-risk fixes for the sharpest current bugs and information dropouts.
    - Stop skipping `owner == me` for external dwellings (`creatureGenerator*`) when they have `available > 0` creatures to recruit.
 
 ### Acceptance criteria
+
 - Unit tests in `ModelAiTests.cpp` verify per-hero `visited_by`, round-robin object selection (no alphabetical starvation), `inspect_tile` output & fog-of-war rejection on unexplored tiles, notes persistence across `compactConversation()`, truncation warning, and special victory target extraction.
 - Integration test in `ModelAiGameTests.cpp` confirms a hero visiting a Learning Stone sees `(visited by ...)` on the same turn while a second hero does not.
 
@@ -120,6 +121,7 @@ Give the AI the same high-signal information a human sees at a glance in the Tav
    - Extend `find_path` JSON output with optional `battles` (visible monsters/defenders triggered on the path with their tile and strength) and `day_stops` (last tile reached on Day 0, Day 1, ...).
 
 ### Acceptance criteria
+
 - Tests confirm tavern hero details appear in town lines, Mage Guild spells appear after building Mage Guild, hero line shows `movement/max`, `mana/max`, backpack artifacts, and active buffs, enemy towns show fort level, and `find_path` + `objects` flag adjacent monster Zone-of-Control battles.
 
 ---
@@ -148,6 +150,7 @@ Eliminate the blackout between turns and give dialog calls the context humans se
    - Instead of unconditionally buying every affordable creature on dwelling visit, ask the model via dialog (when `dialogs != "default"`) with current gold, hero army/slots, and creature speed/cost—or provide a clear `recruit_dwelling` choice (buy all / skip / buy specific tier). Keep the current auto-buy behavior only as fallback when `dialogs == "default"` or budget/calls are exhausted.
 
 ### Acceptance criteria
+
 - Game test where an enemy captures an undefended mine and passes through visible tiles confirms both appear in `Yesterday:` on the next day.
 - Unit tests verify `chat-dialog.txt` includes hero skills/slots on level-up, resources/army on chest/join prompts, and Signpost text appears in `turnEvents`.
 
@@ -185,6 +188,7 @@ Give the AI the core adventure/town controls a human uses every game.
    - Add `dig(hero)` action + Obelisk/puzzle visibility summary so Grail victory scenarios are playable.
 
 ### Acceptance criteria
+
 - `ModelAiGameTests.cpp` end-to-end tests covering: in-town hero exchange (hire tavern hero → swap to garrison → exchange troops → move out), hero-to-hero chaining (`take`), Marketplace resource trade, creature upgrade in town, stack splitting/dismissal, recruiting into a visiting hero when garrison is full, backpack artifact equipping, and buying a Spellbook.
 
 ---
@@ -224,6 +228,7 @@ Close the gap when `battles == "model"` (chat battle mode and composite battle m
    - **Improve move pruning:** Keep tactical hexes beyond uniform distance sampling—specifically hexes that stay just outside the fastest enemy's reach (kiting), protect own shooters, or step through a broken gate/wall—and offer `lookup` during chat battles.
 
 ### Acceptance criteria
+
 - Battle lab (`AI/python/bench/battles/`) tests verify ASCII battlefield rendering (open field + siege with walls/moat), Blinded units clearly flagged, damage/kill previews match VCMI's calculator, Resurrection targets a dead stack, AoE spells can hit an empty center hex hitting multiple stacks, and Surrender appears with gold cost against enemy heroes.
 
 ---
@@ -242,6 +247,7 @@ Bring decision models (`DecisionOptions.cpp`) into parity with the improved adve
    - Include `round`, `hero_mana`, `min_damage`/`max_damage`, `first_hp_left`, `waited`, `retaliated`, `shots_left`, active buffs/debuffs, creature `abilities`, and the damage/kill preview text on battle choices.
 
 ### Acceptance criteria
+
 - `ModelAiTests.cpp` verifies sanitized `adventureDecisionState` and `battleDecisionState` fields (no free-text leakage) and two-step menu inclusion of the new options.
 
 ---

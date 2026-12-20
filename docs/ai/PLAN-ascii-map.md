@@ -21,7 +21,7 @@ Out of scope: converting full game state between the engines (rules differ; see 
 | --- | --- | --- |
 | Map in each turn's prompt | none; a list of places with coordinates and travel days | none; observation JSON with objects and coordinates, no distances |
 | Map on request | none | `get_map {x0?, y0?, x1?, y1?}`: whole map up to 60×60, else a 41×41 window around the first hero; refuses replies over 20,000 characters |
-| Column numbers | — | `x_header` rows next to `  9|` row prefixes (since 0.8.3) |
+| Column numbers | — | `x_header` rows next to right-aligned row numbers followed by a vertical bar (since 0.8.3) |
 | Routes | travel days per listed place | `find_path {hero, x, y}` or `{hero, targets}` (up to 20) |
 | Objects with travel cost | in the summary | `get_objects {hero, only_new, reachable_only, max_results}` |
 | Underground | coordinate `z` | to the right of a rock column: `x > level_width` |
@@ -119,10 +119,15 @@ The legend is sent once per game so it is cached: either static in the system pr
 
 ### 1.3 Text layout
 
-- Column numbers above, one row per digit, after a `   |` prefix: units on every column, tens on every tenth column and on the first column of a window that starts at `x >= 10`, hundreds likewise from 100. This is heroes-bench's `_format_x_header` from 0.8.3. For minimaps (`step > 1`), tens and hundreds print on the first column with `x >= unit` and whenever `x // 10` changes from the previous column (which matches `_format_x_header` when `step == 1`).
-- Each map row starts with its `y` right-aligned in three characters and `|`: `  9|..#^^`.
+- Column numbers above, one row per digit, after three spaces and a `|` separator: units on every column, tens on every tenth column and on the first column of a window that starts at `x >= 10`, hundreds likewise from 100. This is heroes-bench's `_format_x_header` from 0.8.3. For minimaps (`step > 1`), tens and hundreds print on the first column with `x >= unit` and whenever `x // 10` changes from the previous column (which matches `_format_x_header` when `step == 1`).
+- Each map row starts with its `y` right-aligned in three characters, followed by `|`. For example, row 9 starts with two spaces.
+
+  ```text
+    9|..#^^
+  ```
+
 - One row per line. A window on level `z >= 1` is headed `z=<z>`. `docs/map_format.md` fixes the exact header lines (window bounds, `z=1` placement, and separator between merged windows) so conformance fixtures match byte for byte.
-- heroes-bench change: the CLI's `  9 ` prefix becomes `  9|`, so people and models see one layout.
+- The heroes-bench CLI replaces the space after the row number with `|` to match the model output.
 
 ### 1.4 Map replies and decision states as text
 
@@ -189,7 +194,7 @@ When automatic maps are enabled, include the following in each VCMI chat summary
 - A minimap of the whole map, about 24 cells across: block size `step = max(1, ceil(max(width, height) / minimapCells))` (3×3 on a 72-tile map, 6×6 on a 144-tile map, 2×2 on a 36-tile map; edge blocks clamp to map bounds).
   - Use the first visible symbol present in the order `H > E > T > t`. Leave a block blank if every tile is unexplored. Otherwise use the most common underlying terrain among explored tiles, rock included, breaking ties by the terrain table's fixed order in 1.2.
   - Compute the minimap from the explored terrain and visible overlays before rendering rows. Roads, obstacles and objects hide terrain in the final ASCII grid. Both engines must keep the underlying terrain available until aggregation is complete.
-  - Axes carry tile-scale coordinate labels (each block's starting `x` in the column header using the §1.3 `step > 1` rule, and starting `y` in the `  y|` row prefix) so models can translate minimap features directly into `get_map` bounds.
+  - Axes carry tile-scale coordinate labels (each block's starting `x` in the column header using the §1.3 `step > 1` rule, and starting `y` in the row prefix defined in §1.3) so models can translate minimap features directly into `get_map` bounds.
   - One minimap per level in `z` order; those for `z >= 1` are headed `z=<z>`.
   - Terrain is counted per symbol, so all `+` terrains count together.
 
@@ -208,7 +213,7 @@ Size estimates made before implementation; the measured sizes are in the table a
 ### heroes-bench
 
 1. Write `docs/map_format.md`, `map_symbols.json` and the shared rendering and path fixtures for map format 1. Include the window merge order, minimap rules and single and batch responses.
-2. Return `get_map` as multiline text and use the `  9|` prefix in the CLI.
+2. Return `get_map` as multiline text and use the row prefix from §1.3 in the CLI.
 3. Move to protocol 31 and bump the save format. Add `z` to map and path tools, objects, heroes, towns, boats and rivals. Update `move`, `cast` (its optional `x`, `y`), `legal_actions`, `agents/fog_honest.py`, `agents/decision_menu.py`, `harbor/exporter.py`, `arena/extract.py`, `arena/export.py`, `heroes-web` and `apps/web`. Keep side-by-side drawing for people. Normalize portal steps and validate path requests and replies as in §2.1.
 4. Split `T` (your town) and `t` (other town), relabel `k` “troop bank” and reserve `!`, `+`, `x`, `I` and `?`. Keep `system.md` static across runs.
 5. Compute the minimap in the engine while explored terrain is available and provide it alongside the rows for the harness, accepting an optional `minimap_cells` parameter (default 24) on the `map` protocol query. Add optional windows and minimaps to the turn message, off by default until measured.
