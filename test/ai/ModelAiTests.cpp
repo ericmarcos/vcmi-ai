@@ -1121,13 +1121,41 @@ TEST(ModelAiTest, decisionMenuUsesNoFreeTextAndSharesRoom)
 		for(const auto & option : options)
 			EXPECT_TRUE(grouped.actions.count(option.value)) << option.value;
 	EXPECT_EQ(grouped.groupOptions.at("hero:h12").size(), 3) << "the mine, the monster and the exploration tile";
-	EXPECT_EQ(buildAdventureMenu(state, 2, {}).groupOptions.at("hero:h12").size(), 2) << "a group holds at most maxOptions";
+	const auto paged = buildAdventureMenu(state, 2, {});
+	EXPECT_EQ(paged.groupOptions.at("hero:h12:p1").size(), 2);
+	ASSERT_EQ(paged.groupOptions.at("hero:h12:p2").size(), 1);
+	EXPECT_EQ(paged.groupOptions.at("hero:h12:p2").front().value, "move:h12:t9_9_0");
 
 	JsonNode compact = adventureDecisionState(state);
 	EXPECT_EQ(compact.toCompactString().find("Ignore"), std::string::npos);
 	EXPECT_EQ(compact.toCompactString().find("Evil"), std::string::npos);
 	EXPECT_EQ(compact["enemies"].Vector().size(), 2); // the blue hero and the blue town
 	EXPECT_EQ(compact["income_per_day"]["gold"].Integer(), 1000);
+}
+
+TEST(ModelAiTest, twoStepMenusKeepAllExchangesDestinationsAndExplorationTiles)
+{
+	auto state = sampleState();
+	state["options"] = parse(R"([
+		{"id":"exchange:h12:h13","type":"exchange","hero":12,"other":13},
+		{"id":"move:h12:o40","type":"move","hero":12,"target":40,"target_type":"mine","to":[6,5,0]},
+		{"id":"move:h12:t9_9_0","type":"move","hero":12,"target_type":"explore","to":[9,9,0]},
+		{"id":"end_turn","type":"end_turn"}
+	])");
+	const auto menu = buildAdventureMenu(state, 2, {});
+	ASSERT_EQ(menu.groups.size(), 3);
+	EXPECT_EQ(menu.groups.back().value, "end_turn");
+	std::vector<std::string> values;
+	for(const auto & group : menu.groups)
+	{
+		if(group.value == "end_turn")
+			continue;
+		const auto & page = menu.groupOptions.at(group.value);
+		EXPECT_LE(page.size(), 2);
+		for(const auto & entry : page)
+			values.push_back(entry.value);
+	}
+	EXPECT_EQ(values, (std::vector<std::string>{"exchange:h12:h13", "move:h12:o40", "move:h12:t9_9_0"}));
 }
 
 TEST(ModelAiTest, adventureDecisionsKeepArmyAndSpellFactsWithoutMapText)

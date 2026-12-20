@@ -439,37 +439,16 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 			menu.actions[entry.value] = action;
 	for(const auto & key : groupOrder)
 	{
-		auto & options = grouped[key];
-		// Split long destination lists into bounded menus without losing any landing tiles.
-		if(titles.count(key))
-		{
-			const auto pageSize = std::max<size_t>(1, maxOptions);
-			for(size_t start = 0; start < options.size(); start += pageSize)
-			{
-				const auto end = std::min(start + pageSize, options.size());
-				std::string page = key;
-				std::string title = titles.at(key);
-				if(options.size() > pageSize)
-				{
-					page += ":p" + std::to_string(start / pageSize + 1);
-					title += " (choices " + std::to_string(start + 1) + "-" + std::to_string(end) + ")";
-					const auto & first = menu.actions.at(options.at(start).value);
-					const auto & last = menu.actions.at(options.at(end - 1).value);
-					if(first["to"].isVector())
-						title += " from " + tileText(first["to"]) + " through " + tileText(last["to"]);
-				}
-				menu.groups.push_back({page, title});
-				menu.groupOptions[page].assign(options.begin() + start, options.begin() + end);
-			}
-			continue;
-		}
+		const auto & options = grouped.at(key);
 		const std::string id = key.substr(key.find(':') + 2);
 		auto count = [&](const std::string & one, const std::string & many)
 		{
 			return std::to_string(options.size()) + " " + (options.size() == 1 ? one : many);
 		};
 		std::string description;
-		if(boost::algorithm::starts_with(key, "hero:"))
+		if(titles.count(key))
+			description = titles.at(key);
+		else if(boost::algorithm::starts_with(key, "hero:"))
 		{
 			auto hero = heroes.find(std::stoll(id));
 			description = "act with hero #" + id + (hero == heroes.end() ? "" : " (strength " + std::to_string((*hero->second)["strength"].Integer())
@@ -485,10 +464,25 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 			description = "move troops or heroes between town #" + id + "'s garrison and its heroes: " + count("way", "ways");
 		else
 			description = "build a boat at #" + id;
-		if(options.size() > maxOptions)
-			options.resize(maxOptions);
-		menu.groups.push_back({key, description});
-		menu.groupOptions[key] = options;
+
+		const auto pageSize = std::max<size_t>(1, maxOptions);
+		for(size_t start = 0; start < options.size(); start += pageSize)
+		{
+			const auto end = std::min(start + pageSize, options.size());
+			std::string page = key;
+			std::string title = description;
+			if(options.size() > pageSize)
+			{
+				page += ":p" + std::to_string(start / pageSize + 1);
+				title += " (choices " + std::to_string(start + 1) + "-" + std::to_string(end) + ")";
+				const auto & first = menu.actions.at(options.at(start).value);
+				const auto & last = menu.actions.at(options.at(end - 1).value);
+				if(first["to"].isVector() && last["to"].isVector())
+					title += " from " + tileText(first["to"]) + " through " + tileText(last["to"]);
+			}
+			menu.groups.push_back({page, title});
+			menu.groupOptions[page].assign(options.begin() + start, options.begin() + end);
+		}
 	}
 	if(endTurn)
 		menu.groups.push_back({endTurn->first.value, endTurn->first.description});
