@@ -792,6 +792,25 @@ TEST(ModelAiTest, battleMenuKeepsAllSingleTargetsAndRanksFriendlyFire)
 	EXPECT_EQ(limited[1].id, "cast:2:29");
 }
 
+TEST(ModelAiTest, chainLightningRanksSaferCastsAndKeepsDistinctFirstTargets)
+{
+	const auto battle = parse(R"({
+		"active": 0,
+		"units": [{"id": 0, "mine": true, "pos": 1}, {"id": 1, "pos": 10}, {"id": 2, "pos": 11},
+			{"id": 3, "pos": 12}, {"id": 4, "pos": 13}, {"id": 5, "pos": 14}],
+		"spells": [{"id": 1, "name": "chainLightning", "targets": [
+			{"unit": 1, "hex": 10, "hits": [0,1,2,3], "damage": 150},
+			{"unit": 2, "hex": 11, "hits": [0,1,2,3], "damage": 120},
+			{"unit": 5, "hex": 14, "hits": [2,3,4,5], "damage": 100}
+		]}]
+	})");
+	const auto choices = pruneBattleOptions(battle, 32);
+	ASSERT_GE(choices.size(), 3);
+	EXPECT_EQ(choices[0].id, "cast:1:14");
+	EXPECT_EQ(choices[1].id, "cast:1:10");
+	EXPECT_EQ(choices[2].id, "cast:1:11");
+}
+
 TEST(ModelAiTest, movesIncludeKitingShieldingAndCrossingABreach)
 {
 	const auto battle = parse(R"({

@@ -1925,6 +1925,36 @@ TEST_F(ModelAiBattleTest, magicArrowPreviewMatchesDamageAndKills)
 	FAIL() << "no Magic Arrow on target";
 }
 
+TEST_F(ModelAiBattleTest, chainLightningWarnsAboutFriendlyFire)
+{
+	startGame();
+	teachSpell(attackerSideHero, SpellID::CHAIN_LIGHTNING);
+	attackerSideHero->setPrimarySkill(PrimarySkill::KNOWLEDGE, 5, ChangeValueMode::ABSOLUTE);
+	attackerSideHero->mana = 50;
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(5, 5), 50);
+	auto * enemy = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(6, 5), 10);
+	beginCombat();
+	const auto options = optionsFor(active);
+	CPlayerBattleCallback cb(battle(), red);
+	for(const auto & choice : pruneBattleOptions(options.message, 32))
+	{
+		if(choice.reply["type"].String() != "cast" || choice.reply["spell"].Integer() != SpellID::CHAIN_LIGHTNING
+			|| choice.reply["target_hex"].Integer() != enemy->getPosition().toInt())
+			continue;
+		const auto allies = choice.description.find(", ally ");
+		ASSERT_NE(allies, std::string::npos) << choice.description;
+		EXPECT_NE(choice.description.find("#" + std::to_string(active->unitId()), allies), std::string::npos) << choice.description;
+		const auto result = options.decide(choice.reply, *gameState(), cb, active);
+		ASSERT_EQ(result.kind, BattleTurnOptions::Kind::HERO_SPELL) << result.error;
+		const auto hp = active->getAvailableHealth();
+		ASSERT_TRUE(act(result.action));
+		EXPECT_LT(active->getAvailableHealth(), hp);
+		return;
+	}
+	FAIL() << "missing Chain Lightning on the enemy stack";
+}
+
 TEST_F(ModelAiBattleTest, heroCanRaiseDeadStacksFromTheMenu)
 {
 	startGame();

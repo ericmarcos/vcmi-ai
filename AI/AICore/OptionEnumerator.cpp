@@ -586,12 +586,12 @@ void addBattleSpell(BattleTurnOptions & options, const IGameInfoCallback & game,
 			const auto estimate = battle.getSpellEffectValue(spell, caster, mode, target);
 			item["damage"].Integer() = -estimate->hpDelta;
 			item["kills"].Integer() = -estimate->unitsDelta;
-			if(!unit)
+			std::set<int64_t> affected;
+			for(const auto * hit : mechanics->getAffectedStacks(target))
+				if(hit)
+					affected.insert(hit->unitId());
+			if(!unit || affected.size() > 1)
 			{
-				std::set<int64_t> affected;
-				for(const auto * hit : mechanics->getAffectedStacks(target))
-					if(hit)
-						affected.insert(hit->unitId());
 				item["hits"].Vector();
 				for(auto hit : affected)
 					item["hits"].Vector().emplace_back(hit);

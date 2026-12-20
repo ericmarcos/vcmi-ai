@@ -138,8 +138,11 @@ std::vector<BattleChoice> spellChoices(const JsonNode & battle, const UnitMap & 
 				if(!target["hits"].isNull() && target["hits"].Vector().empty() && target["hex"].Integer() >= 0)
 					continue;
 				if(!target["unit"].isNull() && !target["damage"].isNull())
+				{
+					// Chain damage is highest on the first target.
 					if(const auto hit = units.find(target["unit"].Integer()); hit != units.end())
-						score = (*hit->second)["mine"].Bool() ? -1 : 1;
+						score += (*hit->second)["mine"].Bool() ? -1 : 1;
+				}
 				if(target["unit"].isNull() && target["hits"].isNull() && target["hex"].Integer() >= 0)
 				{
 					// Prefer location spells near the fighting over empty corners.
@@ -166,7 +169,7 @@ std::vector<BattleChoice> spellChoices(const JsonNode & battle, const UnitMap & 
 				std::erase_if(pool, [&](const Aim & aim)
 				{
 					const auto & hits = (*aim.target)["hits"];
-					return !hits.isNull() && !seen.insert(hits.toCompactString()).second;
+					return (*aim.target)["unit"].isNull() && !hits.isNull() && !seen.insert(hits.toCompactString()).second;
 				});
 				pools.push_back(std::move(pool));
 			}
