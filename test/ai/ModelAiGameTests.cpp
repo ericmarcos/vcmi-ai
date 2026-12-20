@@ -1813,6 +1813,32 @@ TEST_F(ModelAiBattleTest, battlefieldShowsVisibleTerrainAndCurrentQueue)
 				EXPECT_NE(option["target"], unit["id"]);
 }
 
+TEST_F(ModelAiBattleTest, removeObstacleOnlyOffersVisibleTargets)
+{
+	startGame();
+	teachSpell(attackerSideHero, SpellID::REMOVE_OBSTACLE);
+	setMagicMastery(attackerSideHero, 3);
+	startBattle();
+	auto * active = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 10);
+	beginCombat();
+	addQuicksand(BattleHex(4, 4));
+	const BattleHex visible(6, 4);
+	addForceField(visible);
+
+	const auto state = observe(active);
+	ASSERT_EQ(state["terrain"]["spell"].Vector().size(), 1);
+	EXPECT_EQ(state["terrain"]["spell"][0].Integer(), visible.toInt());
+	for(const auto & spell : state["spells"].Vector())
+	{
+		if(spell["id"].Integer() != SpellID::REMOVE_OBSTACLE)
+			continue;
+		ASSERT_EQ(spell["targets"].Vector().size(), 1);
+		EXPECT_EQ(spell["targets"][0]["hex"].Integer(), visible.toInt());
+		return;
+	}
+	FAIL() << "missing Remove Obstacle on the visible force field";
+}
+
 TEST_F(ModelAiBattleTest, attackPreviewsMatchTheBattleCalculator)
 {
 	startGame();

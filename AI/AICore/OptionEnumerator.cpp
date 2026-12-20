@@ -617,7 +617,8 @@ void addBattleSpell(BattleTurnOptions & options, const IGameInfoCallback & game,
 				offer(target, unit);
 			}
 		}
-		else if(types.back() == spells::AimType::OBSTACLE)
+		// BaseMechanics normalizes obstacle clicks to locations. Only probe visible obstacles.
+		else if(spell->getTargetType() == spells::AimType::OBSTACLE || types.back() == spells::AimType::OBSTACLE)
 		{
 			const auto & terrain = options.message["terrain"];
 			for(const auto & kind : {"blocked", "spell", "moat"})
