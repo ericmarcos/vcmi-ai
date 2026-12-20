@@ -32,7 +32,7 @@ std::string truncateText(const std::string & text, size_t maxChars, std::string_
 const std::vector<std::string> & lookupKinds();
 
 /// The creature's abilities, one line each: its visible bonuses as the creature window describes them
-std::vector<std::string> creatureAbilities(const CCreature & creature);
+std::vector<std::string> creatureAbilities(const CCreature & creature, std::set<std::string> * keys = nullptr);
 /// The creature a dwelling building of the town recruits, or nullptr if the building is not a dwelling
 const CCreature * dwellingCreature(const CGTownInstance & town, const BuildingID & building);
 

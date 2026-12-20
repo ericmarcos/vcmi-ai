@@ -174,6 +174,7 @@ TEST(ModelAiTest, alliedHeroesAreNotEnemiesOrBattles)
 	state["game"]["enemies"] = parse(R"(["tan"])");
 	const auto observation = ChatObservation::build(state, shippedPrompts());
 	EXPECT_TRUE(observation.visibleEnemyHeroes.empty());
+	EXPECT_TRUE(adventureDecisionState(state)["enemies"].Vector().empty());
 	EXPECT_EQ(observation.values.at("threats"), "none in sight");
 	const auto move = toPlanStep(call("move", R"({"hero":12,"to":"12,12,0"})"), observation);
 	ASSERT_TRUE(move.error.empty());
@@ -1108,6 +1109,127 @@ TEST(ModelAiTest, decisionMenuUsesNoFreeTextAndSharesRoom)
 	EXPECT_EQ(compact.toCompactString().find("Evil"), std::string::npos);
 	EXPECT_EQ(compact["enemies"].Vector().size(), 2); // the blue hero and the blue town
 	EXPECT_EQ(compact["income_per_day"]["gold"].Integer(), 1000);
+}
+
+TEST(ModelAiTest, adventureDecisionsKeepArmyAndSpellFactsWithoutMapText)
+{
+	auto state = sampleState();
+	state["day_of_week"].Integer() = 3;
+	state["week"].Integer() = 2;
+	auto & hero = state["heroes"].Vector().front();
+	hero["primary"]["description"].String() = "private text";
+	hero["army"].Vector().front()["name"].String() = "private text";
+	hero["adventure_spells"] = parse(R"([{"name":"core:dimensionDoor","id":8,"cost":20,"remaining":2,"movement":200,
+		"targets":[[9,9,0],[8,9,0]],"guarded":[[3,3,0]],"description":"private text"}])");
+	auto & town = state["towns"].Vector().front();
+	town["hire_hero"].String() = "private text";
+	town["visiting_hero"].Integer() = 12;
+	town["garrison_hero"].Integer() = 13;
+	town["garrison"] = parse(R"([{"slot":1,"creature":"core:archer","count":7,"text":"private text"}])");
+	state["objects"].Vector().back()["fort_level"].Integer() = 2;
+	state["resources"]["label"].String() = "private text";
+	const auto compact = adventureDecisionState(state);
+	EXPECT_EQ(compact["day_of_week"].Integer(), 3);
+	EXPECT_EQ(compact["week"].Integer(), 2);
+	const auto & h = compact["heroes"][0];
+	EXPECT_EQ(h["mana"].Integer(), 10);
+	EXPECT_EQ(h["max_mana"].Integer(), 20);
+	EXPECT_EQ(h["primary"]["defence"].Integer(), 1);
+	EXPECT_EQ(h["army"][0]["creature"].String(), "pikeman");
+	EXPECT_EQ(h["army"][0]["count"].Integer(), 20);
+	EXPECT_EQ(h["adventure_spells"][0]["name"].String(), "dimensionDoor");
+	EXPECT_EQ(h["adventure_spells"][0]["targets"].Integer(), 2);
+	EXPECT_EQ(h["adventure_spells"][0]["guarded"].Integer(), 1);
+	const auto & t = compact["towns"][0];
+	EXPECT_EQ(t["faction"].String(), "castle");
+	EXPECT_EQ(t["visiting_hero"].Integer(), 12);
+	EXPECT_EQ(t["garrison_hero"].Integer(), 13);
+	EXPECT_EQ(t["garrison"][0]["creature"].String(), "archer");
+	EXPECT_FALSE(t["hire_hero"].Bool());
+	EXPECT_EQ(compact["enemies"][1]["fort_level"].Integer(), 2);
+	for(const auto * text : {"Gelu", "Steadwick", "Sorsha", "private", "core:"})
+		EXPECT_EQ(compact.toCompactString().find(text), std::string::npos) << text;
+}
+
+TEST(ModelAiTest, decisionGroupsOfferSpellsTradesUpgradesAndOwnedPlaces)
+{
+	auto state = sampleState();
+	state["heroes"].Vector().front()["adventure_spells"] = parse(R"([{"name":"core:dimensionDoor","id":8,"cost":20}])");
+	state["markets"] = parse(R"([{"id":3,"rates":{"wood":{"gold":[1,25]}}}])");
+	state["towns"].Vector().front()["upgrades"] = parse(R"([{"slot":1,"creature":"core:archer","count":4,
+		"to":[{"creature":"core:marksman","creature_id":3,"cost":{"gold":200}}]}])");
+	state["options"] = parse(R"([
+		{"id":"cast:h12:s8:t3_3_0","type":"cast_adventure_spell","hero":12,"spell":8,"to":[3,3,0],"target_type":"guarded"},
+		{"id":"cast:h12:s8:t4_3_0","type":"cast_adventure_spell","hero":12,"spell":8,"to":[4,3,0]},
+		{"id":"cast:h12:s8:t7_3_0","type":"cast_adventure_spell","hero":12,"spell":8,"to":[7,3,0],"target_type":"blind"},
+		{"id":"trade:m3:wood:gold","type":"trade_resources","market":3,"sell":"wood","buy":"gold","amount":25},
+		{"id":"upgrade:a3:s1:c3","type":"upgrade_creature","army":3,"slot":1,"creature":3},
+		{"id":"move:h12:o44","type":"move","hero":12,"target":44,"target_type":"mine","to":[4,4,0]},
+		{"id":"end_turn","type":"end_turn"}
+	])");
+	for(auto & option : state["options"].Vector())
+		option["desc"].String() = "private text";
+	const auto menu = buildAdventureMenu(state, 2, {});
+	EXPECT_EQ(menu.options.size(), 2);
+	EXPECT_EQ(menu.groups.back().value, "end_turn");
+	std::set<std::string> values;
+	for(const auto & group : menu.groups)
+	{
+		if(group.value == "end_turn")
+			continue;
+		EXPECT_EQ(group.description.find("private"), std::string::npos);
+		const auto & options = menu.groupOptions.at(group.value);
+		EXPECT_LE(options.size(), 2);
+		for(const auto & option : options)
+		{
+			EXPECT_TRUE(values.insert(option.value).second);
+			EXPECT_EQ(option.description.find("private"), std::string::npos);
+			const auto & action = menu.actions.at(option.value);
+			EXPECT_TRUE(action["desc"].isNull());
+			EXPECT_TRUE(AICore::ActionExecutor::checkShape(action).empty()) << option.value;
+		}
+	}
+	EXPECT_EQ(values.size(), 6);
+	EXPECT_TRUE(values.count("move:h12:o44"));
+	EXPECT_EQ(menu.actions.at("cast:h12:s8:t7_3_0")["to"], parse("[7,3,0]"));
+	EXPECT_NE(menu.groupOptions.at("cast:h12:s8:p1").front().description.find("guarded"), std::string::npos);
+	EXPECT_NE(menu.groupOptions.at("cast:h12:s8:p2").front().description.find("may fail"), std::string::npos);
+	EXPECT_NE(menu.groupOptions.at("trade:m3:wood").front().description.find("1 wood for 25 gold"), std::string::npos);
+	EXPECT_NE(menu.groupOptions.at("upgrade:a3").front().description.find("4 archer to marksman"), std::string::npos);
+}
+
+TEST(ModelAiTest, battleDecisionsUseVisibleAbilityKeysAndKeepDamagePreviews)
+{
+	const auto battle = parse(R"({
+		"my_side":"left","active":2,"round":4,"hero_mana":15,"turn_order":[2,4],
+		"hero":{"name":"private text"},"abilities":{"core:archer":["private text"]},
+		"ability_keys":{"core:archer":["SHOOTER","private text"]},
+		"units":[{"id":2,"creature":"core:archer","mine":true,"count":3,"pos":20,"total_health":50,"available_health":25,
+			"first_hp_left":5,"hp_per_creature":10,"min_damage":2,"max_damage":3,"shooter":true,"shots_left":8,
+			"waited":true,"retaliated":true,"effects":{"core:bless":2,"private text":3,"description":"private text"}},
+			{"id":4,"creature":"private text","mine":false,"count":8,"pos":30,"effects":{"core:slow":1}}],
+		"ranged":[4],"shot_previews":{"4":{"damage_min":7,"damage_max":9,"kills_min":1,"kills_max":2,"penalty":false}}
+	})");
+	const auto compact = battleDecisionState(battle);
+	EXPECT_EQ(compact["round"].Integer(), 4);
+	EXPECT_EQ(compact["hero_mana"].Integer(), 15);
+	EXPECT_EQ(compact["turn_order"], battle["turn_order"]);
+	EXPECT_EQ(compact["abilities"]["archer"], parse(R"(["SHOOTER"])"));
+	const auto & unit = compact["units"][0];
+	EXPECT_EQ(unit["health"].Integer(), 25);
+	EXPECT_EQ(unit["first_hp_left"].Integer(), 5);
+	EXPECT_EQ(unit["shots_left"].Integer(), 8);
+	EXPECT_EQ(unit["min_damage"].Integer(), 2);
+	EXPECT_EQ(unit["max_damage"].Integer(), 3);
+	EXPECT_TRUE(unit["waited"].Bool());
+	EXPECT_TRUE(unit["retaliated"].Bool());
+	EXPECT_EQ(unit["effects"]["bless"].Integer(), 2);
+	EXPECT_EQ(compact["units"][1]["effects"]["slow"].Integer(), 1);
+	EXPECT_EQ(compact.toCompactString().find("private"), std::string::npos);
+	const auto choices = pruneBattleOptions(battle, 32);
+	ASSERT_FALSE(choices.empty());
+	EXPECT_EQ(choices.front().description.find("private"), std::string::npos);
+	EXPECT_NE(choices.front().description.find("est. 7-9 dmg, 1-2 kills"), std::string::npos);
 }
 
 TEST(ModelAiTest, queriesTakeTheDaysBudgetAndQueuedOnesGiveItBack)

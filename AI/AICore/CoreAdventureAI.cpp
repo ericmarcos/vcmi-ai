@@ -213,9 +213,9 @@ void CoreAdventureAI::setMinimapCells(int cells)
 	view->setMinimapCells(cells);
 }
 
-JsonNode CoreAdventureAI::describeGame() const
+JsonNode CoreAdventureAI::describeGame(bool includeMapText) const
 {
-	return view->describeGame();
+	return view->describeGame(includeMapText);
 }
 
 JsonNode CoreAdventureAI::describeTile(const int3 & tile) const

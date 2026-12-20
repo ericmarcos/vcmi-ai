@@ -111,13 +111,15 @@ std::string buildingName(const BuildingID & building)
 }
 
 /// The object a victory or defeat condition names, with its place, if the player can see it; else that it is not explored
-std::string targetWords(CCallback & cc, const EventCondition & condition, const ITranslator & translator)
+std::string targetWords(CCallback & cc, const EventCondition & condition, const ITranslator * translator)
 {
 	const CGObjectInstance * target = condition.objectID.hasValue() ? cc.tryGetObj(condition.objectID) : nullptr;
 	if(target && cc.isVisible(target->visitablePos()))
 	{
-		const std::string name = target->ID == Obj::HERO ? translator.translate(dynamic_cast<const CGHeroInstance *>(target)->getNameTextID())
-			: GameReference::plainText(target->getObjectName().toString(&translator));
+		if(!translator)
+			return "at " + tileWords(target->visitablePos());
+		const std::string name = target->ID == Obj::HERO ? translator->translate(dynamic_cast<const CGHeroInstance *>(target)->getNameTextID())
+			: GameReference::plainText(target->getObjectName().toString(translator));
 		return name + " at " + tileWords(target->visitablePos());
 	}
 	if(!condition.objectID.hasValue() && cc.isInTheMap(condition.position) && cc.isVisible(condition.position))
@@ -126,7 +128,7 @@ std::string targetWords(CCallback & cc, const EventCondition & condition, const 
 }
 
 /// One condition of a victory or defeat event in words; empty for conditions the rules already state
-std::string conditionWords(CCallback & cc, const EventCondition & condition, bool negated, const ITranslator & translator)
+std::string conditionWords(CCallback & cc, const EventCondition & condition, bool negated, const ITranslator * translator)
 {
 	const std::string no = negated ? "not: " : "";
 	switch(condition.condition)
@@ -475,7 +477,10 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 	JsonNode state;
 	state["type"].String() = "state";
 	state["player"].String() = playerID.toString();
-	state["day"].Integer() = cc.getCalendar().getCurrentDay();
+	const auto calendar = cc.getCalendar();
+	state["day"].Integer() = calendar.getCurrentDay();
+	state["day_of_week"].Integer() = calendar.getDayOfWeek();
+	state["week"].Integer() = (calendar.getCurrentDay() - 1) / calendar.getDaysInWeek() + 1;
 	state["resources"] = resourcesToJson(cc.getResourceAmount());
 	if(!lastResult.isNull())
 		state["last_result"] = lastResult;
@@ -720,6 +725,7 @@ void PlayerView::describeOtherArmy(const CGObjectInstance * obj, JsonNode & entr
 				if(info.tType)
 					entry["faction"].String() = info.tType->getFaction()->getJsonKey();
 				entry["fort"].String() = fortName(info.fortLevel);
+				entry["fort_level"].Integer() = info.fortLevel;
 				if(info.details)
 				{
 					entry["hall_level"].Integer() = info.details->hallLevel;
@@ -943,17 +949,20 @@ JsonNode PlayerView::describeTile(const int3 & tile) const
 	return result;
 }
 
-JsonNode PlayerView::describeGame() const
+JsonNode PlayerView::describeGame(bool includeMapText) const
 {
 	const PlayerColor playerID = *cc.getPlayerID();
 	const CMapHeader * header = cc.getMapHeader();
 
 	JsonNode game;
 	game["map_size"].String() = std::to_string(header->width) + "x" + std::to_string(header->height) + (header->levels() > 1 ? ", " + std::to_string(header->levels()) + " levels" : "");
-	game["victory"].String() = header->victoryMessage.toString(&translator);
-	game["defeat"].String() = header->defeatMessage.toString(&translator);
-	if(const std::string description = GameReference::plainText(header->description.toString(&translator)); !description.empty())
-		game["description"].String() = description;
+	if(includeMapText)
+	{
+		game["victory"].String() = header->victoryMessage.toString(&translator);
+		game["defeat"].String() = header->defeatMessage.toString(&translator);
+		if(const std::string description = GameReference::plainText(header->description.toString(&translator)); !description.empty())
+			game["description"].String() = description;
+	}
 
 	// Special victory and defeat conditions, besides the standard ones the rules state; a branch that holds
 	// only for human (or only for AI) players is left out for the other kind
@@ -999,7 +1008,7 @@ JsonNode PlayerView::describeGame() const
 				standardWin = true;
 			if(value->condition == EventCondition::DAYS_WITHOUT_TOWN && !negated)
 				daysWithoutTown = value->value;
-			return conditionWords(cc, *value, negated, translator);
+			return conditionWords(cc, *value, negated, includeMapText ? &translator : nullptr);
 		}
 		// Negated parts swap "and" and "or"
 		if(const auto * all = std::get_if<EventExpression::OperatorAll>(&expression))
@@ -1030,7 +1039,7 @@ JsonNode PlayerView::describeGame() const
 		if(!text)
 			continue;
 		if(victory && standardWin)
-			outcome.conditions.push_back(MetaString::createFromTextID("core.vcdesc.0").toString(&translator));
+			outcome.conditions.push_back(includeMapText ? MetaString::createFromTextID("core.vcdesc.0").toString(&translator) : "defeat all enemies");
 		if(!victory && daysWithoutTown)
 			game["days_without_town_limit"].Integer() = *daysWithoutTown;
 		if(text->empty())
@@ -1041,11 +1050,14 @@ JsonNode PlayerView::describeGame() const
 		target["text"].String() = *text;
 		game["targets"].Vector().push_back(target);
 	}
-	if(win.filtered)
+	if(win.filtered || !includeMapText)
 		game["victory"].String() = boost::algorithm::join(win.conditions, " or ");
-	if(loss.filtered)
-		game["defeat"].String() = loss.conditions.empty() ? MetaString::createFromTextID("core.lcdesc.0").toString(&translator)
-			: boost::algorithm::join(loss.conditions, " or ");
+	if(loss.filtered || !includeMapText)
+	{
+		if(loss.conditions.empty())
+			loss.conditions.push_back(includeMapText ? MetaString::createFromTextID("core.lcdesc.0").toString(&translator) : "lose all your towns and heroes");
+		game["defeat"].String() = boost::algorithm::join(loss.conditions, " or ");
+	}
 
 	game["enemies"].Vector();
 	game["allies"].Vector();

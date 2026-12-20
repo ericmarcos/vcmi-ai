@@ -15,6 +15,7 @@
 #include "../AICore/ActionExecutor.h"
 #include "../AICore/GameReference.h"
 #include "../AICore/MapGrid.h"
+#include "../AICore/OptionEnumerator.h"
 #include "../../lib/ai/AiTypes.h"
 #include "../../lib/texts/TextOperations.h"
 
@@ -421,8 +422,8 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 	const int64_t day = state["day"].Integer();
 	auto & values = result.values;
 	values["day"] = std::to_string(day);
-	values["week"] = std::to_string((day - 1) / 7 + 1);
-	values["day_of_week"] = std::to_string((day - 1) % 7 + 1);
+	values["week"] = std::to_string(state["week"].isNumber() ? state["week"].Integer() : (day - 1) / 7 + 1);
+	values["day_of_week"] = std::to_string(state["day_of_week"].isNumber() ? state["day_of_week"].Integer() : (day - 1) % 7 + 1);
 	values["player"] = me;
 
 	std::string resources;
@@ -963,22 +964,12 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 	for(const auto & hero : state["heroes"].Vector())
 	{
 		const int64_t heroID = hero["id"].Integer();
-		// exchange: two heroes in one town trade there; a hero that can walk meets another of ours it reaches today
-		// outside towns and boats. No other preference: both directions and every pair are offered.
 		for(const auto & other : state["heroes"].Vector())
 		{
-			const int64_t otherID = other["id"].Integer();
-			if(otherID == heroID)
-				continue;
-			bool possible = hero["in_town"].Integer() >= 0 && hero["in_town"].Integer() == other["in_town"].Integer();
-			if(!possible && hero["movement"].Integer() > 0 && !hero["in_garrison"].Bool() && other["in_town"].Integer() < 0 && !other["in_boat"].Bool())
-				for(const auto & object : state["objects"].Vector())
-					if(object["id"].Integer() == otherID && !object["reach"][std::to_string(heroID)].isNull())
-						possible = object["reach"][std::to_string(heroID)]["turns"].Integer() == 0;
-			if(possible)
+			if(AICore::canExchange(state, hero, other))
 			{
 				allow("exchange", "hero", heroID);
-				allow("exchange", "other", otherID);
+				allow("exchange", "other", other["id"].Integer());
 			}
 		}
 		for(const auto & key : hero["equippable"].Vector())

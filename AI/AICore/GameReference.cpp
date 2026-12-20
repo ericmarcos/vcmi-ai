@@ -157,7 +157,7 @@ const std::vector<std::string> & lookupKinds()
 	return kinds;
 }
 
-std::vector<std::string> creatureAbilities(const CCreature & creature)
+std::vector<std::string> creatureAbilities(const CCreature & creature, std::set<std::string> * keys)
 {
 	std::vector<std::string> result;
 	std::set<std::tuple<int, int, std::string>> seen;
@@ -170,6 +170,13 @@ std::vector<std::string> creatureAbilities(const CCreature & creature)
 			: LIBRARY->bth->bonusToString(bonus));
 		if(text.empty())
 			continue;
+		if(keys)
+		{
+			if(bonus->type == BonusType::COMBAT_EVENT_TRIGGER)
+				keys->insert(ScriptID::encode(bonus->subtype.getNum()));
+			else
+				keys->insert(LIBRARY->bth->bonusToString(bonus->type));
+		}
 		if(seen.insert(std::make_tuple(static_cast<int>(bonus->type), bonus->subtype.getNum(), text)).second)
 			result.push_back(text);
 	}

@@ -24,6 +24,7 @@
 #include "../../AI/AICore/SeenEvents.h"
 #include "../../AI/AICore/ServerStatus.h"
 #include "../../AI/ModelAI/ChatObservation.h"
+#include "../../AI/ModelAI/DecisionOptions.h"
 #include "../../AI/ModelAI/PromptLibrary.h"
 #include "../../lib/CPlayerState.h"
 #include "../../lib/GameLibrary.h"
@@ -156,6 +157,14 @@ protected:
 		actor = makeCallback(red, client.get());
 		actorPaths = std::make_unique<PathfinderCache>(actor.get(), PathfinderOptions(*actor));
 		executor = std::make_unique<ActionExecutor>(*actor, *actorPaths, actorStatus);
+	}
+
+	DecisionMenu decisionMenu()
+	{
+		PlayerView view(*actor, *actorPaths);
+		auto state = view.describeState(JsonNode());
+		state["options"] = enumerateAdventureOptions(*actor, state);
+		return buildAdventureMenu(state, 40, {});
 	}
 
 	JsonNode act(const JsonMap & fields)
@@ -829,6 +838,10 @@ TEST_F(ModelAiGameTest, specialConditionsNameTheTargetsThePlayerSees)
 	defeat.trigger = EventExpression(humanOnly);
 	gameState()->getMap().triggeredEvents.push_back(victory);
 	gameState()->getMap().triggeredEvents.push_back(defeat);
+	auto & map = gameState()->getMap();
+	map.description = MetaString::createFromRawString("private map description");
+	map.victoryMessage = MetaString::createFromRawString("private victory");
+	map.defeatMessage = MetaString::createFromRawString("private defeat");
 
 	auto cc = makeCallback(red);
 	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
@@ -842,6 +855,10 @@ TEST_F(ModelAiGameTest, specialConditionsNameTheTargetsThePlayerSees)
 	EXPECT_TRUE(text.starts_with("you own the town ")) << text;
 	EXPECT_TRUE(text.ends_with(" at " + std::to_string(town->visitablePos().x) + "," + std::to_string(town->visitablePos().y) + ",0 or you have 50000 gold")) << text;
 	EXPECT_GT(text.size(), std::string("you own the town  at 10,10,0 or you have 50000 gold").size()) << "the town is named";
+	const auto decisionGame = view.describeGame(false);
+	EXPECT_EQ(decisionGame.toCompactString().find("private"), std::string::npos);
+	EXPECT_NE(decisionGame["victory"].String().find("you own the town at 10,10,0 or you have 50000 gold"), std::string::npos);
+	EXPECT_EQ(game["description"].String(), "private map description");
 	if(isHuman)
 		EXPECT_EQ(targets[1]["text"].String(), "day 30 has passed");
 	else
@@ -1418,6 +1435,20 @@ TEST_F(ModelAiGameTest, heroesHiredInOneTownTradeTroopsAndOneWalksOut)
 	EXPECT_FALSE(result["ok"].Bool());
 	EXPECT_EQ(town->stacksCount(), 0);
 
+	const auto compact = adventureDecisionState(PlayerView(*actor, *actorPaths).describeState(JsonNode()));
+	for(const auto & entry : compact["towns"].Vector())
+		if(entry["id"] == townID)
+		{
+			EXPECT_EQ(entry["garrison_hero"].Integer(), first->id.getNum());
+			EXPECT_EQ(entry["garrison"][0]["count"].Integer(), creatureCount(first));
+		}
+	const auto menu = decisionMenu();
+	for(const auto * giver : {first, second})
+	{
+		const auto * recipient = giver == first ? second : first;
+		EXPECT_TRUE(menu.actions.count("exchange:h" + std::to_string(giver->id.getNum()) + ":h" + std::to_string(recipient->id.getNum())));
+	}
+
 	const int firstCount = creatureCount(first);
 	const int secondCount = creatureCount(second);
 	ASSERT_GT(firstCount, 1);
@@ -1433,6 +1464,49 @@ TEST_F(ModelAiGameTest, heroesHiredInOneTownTradeTroopsAndOneWalksOut)
 	EXPECT_EQ(second->visitablePos(), outside);
 	EXPECT_EQ(town->getVisitingHero(), nullptr);
 	EXPECT_EQ(town->getGarrisonHero(), first);
+}
+
+TEST_F(ModelAiGameTest, decisionsOfferTownPortalAndDimensionDoorDestinations)
+{
+	const SpellID portal(SpellID::decode("core:townPortal"));
+	const SpellID door(SpellID::decode("core:dimensionDoor"));
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue)
+		.hero(int3(11, 10, 0), HeroTypeID(0), red)
+		.heroSpells({portal, door})
+		.heroEquipped({{ArtifactPosition::SPELLBOOK, ArtifactID(ArtifactID::SPELLBOOK)}})
+		.heroPrimary(0, 0, 10, 10)
+		.heroSecondarySkills({{SecondarySkill(SecondarySkill::EARTH_MAGIC), 3}})
+		.town(int3(23, 23, 0), FactionID::CASTLE, red)
+		.town(int3(30, 30, 0), FactionID::CASTLE, blue);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	startActing();
+	auto * hero = heroAt(int3(10, 10, 0));
+	ASSERT_NE(hero, nullptr);
+	hero->setMovementPoints(hero->movementPointsLimit());
+	const auto menu = decisionMenu();
+	std::set<std::string> destinations;
+	JsonNode teleport;
+	for(const auto & [group, options] : menu.groupOptions)
+	{
+		for(const auto & option : options)
+		{
+			const auto & action = menu.actions.at(option.value);
+			if(action["type"].String() != "cast_adventure_spell")
+				continue;
+			EXPECT_EQ(action["hero"].Integer(), hero->id.getNum());
+			if(action["spell"].Integer() == door.getNum())
+				destinations.insert(action["to"].toCompactString());
+			if(action["spell"].Integer() == portal.getNum())
+				teleport = action;
+		}
+	}
+	EXPECT_GT(destinations.size(), 40);
+	ASSERT_EQ(teleport["to"], tileJson(int3(21, 23, 0)));
+	const auto result = act(teleport.Struct());
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(hero->visitablePos(), int3(21, 23, 0));
 }
 
 TEST_F(ModelAiGameTest, marketplacesTradeAtTheRatesTheStateLists)
@@ -1469,6 +1543,13 @@ TEST_F(ModelAiGameTest, marketplacesTradeAtTheRatesTheStateLists)
 	EXPECT_EQ(market["rates"]["wood"]["gold"].Vector().at(0).Integer(), give);
 	EXPECT_EQ(market["rates"]["wood"]["gold"].Vector().at(1).Integer(), get);
 
+	const auto menu = decisionMenu();
+	const auto tradeID = "trade:m" + std::to_string(town->id.getNum()) + ":wood:gold";
+	ASSERT_TRUE(menu.actions.count(tradeID));
+	EXPECT_EQ(menu.actions.at(tradeID)["amount"].Integer(), get);
+	for(const auto & [id, action] : menu.actions)
+		if(action["type"].String() == "trade_resources")
+			EXPECT_NE(action["sell"].String(), "mercury");
 	trade["amount"] = JsonNode(get * 2);
 	result = act(trade);
 	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
@@ -1526,7 +1607,13 @@ TEST_F(ModelAiGameTest, townsUpgradeRecruitSplitAndDismissStacks)
 	EXPECT_EQ(hero->getStackCount(SlotID(3)), 4);
 
 	const int gold = gameState()->players.at(red).resources[EGameResID::GOLD];
-	result = act({{"type", JsonNode("upgrade_creature")}, {"army", heroID}, {"slot", JsonNode(3)}});
+	const auto upgradeID = "upgrade:a" + std::to_string(hero->id.getNum()) + ":s3:c1";
+	gameState()->players.at(red).resources[EGameResID::GOLD] = 0;
+	EXPECT_FALSE(decisionMenu().actions.count(upgradeID));
+	gameState()->players.at(red).resources[EGameResID::GOLD] = gold;
+	const auto menu = decisionMenu();
+	ASSERT_TRUE(menu.actions.count(upgradeID));
+	result = act(menu.actions.at(upgradeID).Struct());
 	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
 	EXPECT_EQ(hero->getCreature(SlotID(3))->getId(), CreatureID(1));
 	EXPECT_EQ(hero->getCreature(SlotID(0))->getId(), CreatureID(0));
@@ -1734,6 +1821,8 @@ TEST_F(ModelAiBattleTest, attackPreviewsMatchTheBattleCalculator)
 	auto * target = addStack(BattleSide::DEFENDER, CreatureID(0), BattleHex(14, 5), 20);
 	beginCombat();
 	const auto ranged = observe(archer);
+	const auto compact = battleDecisionState(ranged);
+	EXPECT_FALSE(compact["abilities"]["archer"].Vector().empty()) << ranged["ability_keys"].toCompactString();
 	const auto & shot = ranged["shot_previews"][std::to_string(target->unitId())];
 	ASSERT_FALSE(shot.isNull());
 	const auto expected = battle()->calculateDmgRange(BattleAttackInfo(archer, target, 0, true));

@@ -56,7 +56,7 @@ protected:
 	ServerStatus status;
 
 	/// The game's fixed facts (PlayerView::describeGame); call from onGameStart or with the game-state lock held
-	JsonNode describeGame() const;
+	JsonNode describeGame(bool includeMapText = true) const;
 	/// What the player sees of an explored tile (PlayerView::describeTile); call with the game-state lock held
 	JsonNode describeTile(const int3 & tile) const;
 	/// The battles of a route the player can foresee (PlayerView::routeBattles); call with the game-state lock held

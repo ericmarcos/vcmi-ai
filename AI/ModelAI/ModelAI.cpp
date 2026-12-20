@@ -188,7 +188,7 @@ void ModelAI::onGameStart()
 		values["battle_mode"] = battlesMode() == "model" ? "you choose each unit's action in battle" : "VCMI's battle AI fights your battles";
 		values["decisions_per_turn"] = std::to_string(static_cast<int64_t>(prompts.limit("decisionsPerTurn", 30)));
 		values["menu_steps"] = prompts.limit("decisionTwoStep", 0) > 0
-			? " When several kinds of action are possible, you pick in two steps: first the kind (one of your heroes, or a town's building, recruiting, hiring or garrison), then one action of that kind."
+			? " When several kinds of action are possible, first pick a group, then an action in it."
 			: "";
 		values["max_replies"] = std::to_string(static_cast<int64_t>(prompts.limit("maxRepliesPerDay", 8)));
 		values["max_actions"] = std::to_string(static_cast<int64_t>(prompts.limit("maxPlanSteps", 30)));
@@ -203,6 +203,11 @@ void ModelAI::onGameStart()
 		values["rules"] = PromptLibrary::render(prompts.prompt("rules"), values);
 		values["battle_rules"] = prompts.prompt("battleRules");
 		systemText = PromptLibrary::render(prompts.prompt("system"), values);
+
+		// Decision requests use event conditions and visible coordinates without map-authored text.
+		for(const auto & [key, value] : PromptLibrary::gameValues(describeGame(false), playerID.toString()))
+			values[key] = value;
+		values["rules"] = PromptLibrary::render(prompts.prompt("rules"), values);
 		decisionContextText = PromptLibrary::render(prompts.prompt("decisionContext"), values);
 		decisionBattleContextText = PromptLibrary::render(prompts.prompt(prompts.prompt("decisionBattleContext").empty() ? "decisionContext" : "decisionBattleContext"), values);
 	}

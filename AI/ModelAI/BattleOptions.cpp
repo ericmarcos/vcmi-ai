@@ -9,6 +9,7 @@
  */
 #include "StdInc.h"
 #include "BattleOptions.h"
+#include "DecisionOptions.h"
 
 #include "../../lib/battle/BattleHex.h"
 
@@ -22,9 +23,10 @@ std::string shortKey(const std::string & key)
 
 std::string unitName(const JsonNode & unit)
 {
+	const auto key = decisionKey(unit["creature"].String());
 	if(unit["count"].isNull())
-		return "dead " + shortKey(unit["creature"].String());
-	return shortKey(unit["creature"].String()) + " x" + std::to_string(unit["count"].Integer());
+		return "dead " + key;
+	return key + " x" + std::to_string(unit["count"].Integer());
 }
 
 std::string location(int64_t id)
@@ -180,7 +182,8 @@ std::vector<BattleChoice> spellChoices(const JsonNode & battle, const UnitMap & 
 			const std::string type = aim.creature ? "unit_cast" : "cast";
 			BattleChoice choice;
 			choice.id = type + ":" + std::to_string(spell["id"].Integer()) + ":" + std::to_string(target["hex"].Integer());
-			choice.description = (aim.creature ? "unit casts " : "hero casts ") + shortKey(spell["name"].String());
+			const auto name = aim.creature && spell["id"].Integer() == -1 ? "random beneficial spell" : decisionKey(spell["name"].String());
+			choice.description = (aim.creature ? "unit casts " : "hero casts ") + name;
 			if(!aim.creature)
 				choice.description += " (" + std::to_string(spell["cost"].Integer()) + " mana)";
 			if(!target["source_unit"].isNull())

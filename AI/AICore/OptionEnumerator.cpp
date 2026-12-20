@@ -83,6 +83,102 @@ std::string tileId(const JsonNode & tile)
 	const auto & v = tile.Vector();
 	return std::to_string(v[0].Integer()) + "_" + std::to_string(v[1].Integer()) + "_" + std::to_string(v[2].Integer());
 }
+
+void addUpgradeOptions(JsonNode & options, const JsonNode & army, const JsonNode & resources)
+{
+	for(const auto & stack : army["upgrades"].Vector())
+	{
+		for(const auto & upgrade : stack["to"].Vector())
+		{
+			if(!affordable(upgrade["cost"], resources))
+				continue;
+			JsonNode option;
+			option["type"].String() = "upgrade_creature";
+			option["army"] = army["id"];
+			option["slot"] = stack["slot"];
+			option["creature"] = upgrade["creature_id"];
+			option["id"].String() = "upgrade:a" + std::to_string(army["id"].Integer()) + ":s" + std::to_string(stack["slot"].Integer())
+				+ ":c" + std::to_string(upgrade["creature_id"].Integer());
+			option["desc"].String() = "Upgrade " + std::to_string(stack["count"].Integer()) + " " + shortKey(stack["creature"].String())
+				+ " to " + shortKey(upgrade["creature"].String()) + " in army #" + std::to_string(army["id"].Integer());
+			options.Vector().push_back(std::move(option));
+		}
+	}
+}
+
+void addTradeOptions(JsonNode & options, const JsonNode & state)
+{
+	for(const auto & market : state["markets"].Vector())
+	{
+		for(const auto & [sell, rates] : market["rates"].Struct())
+		{
+			for(const auto & [buy, rate] : rates.Struct())
+			{
+				const auto give = rate[0].Integer();
+				const auto get = rate[1].Integer();
+				if(give <= 0 || get <= 0 || state["resources"][sell].Integer() < give)
+					continue;
+				JsonNode option;
+				option["type"].String() = "trade_resources";
+				option["market"] = market["id"];
+				option["sell"].String() = sell;
+				option["buy"].String() = buy;
+				option["amount"].Integer() = get;
+				option["id"].String() = "trade:m" + std::to_string(market["id"].Integer()) + ":" + sell + ":" + buy;
+				option["desc"].String() = "Trade " + std::to_string(give) + " " + sell + " for " + std::to_string(get) + " " + buy;
+				options.Vector().push_back(std::move(option));
+			}
+		}
+	}
+}
+
+void addSpellOptions(JsonNode & options, const JsonNode & hero)
+{
+	for(const auto & spell : hero["adventure_spells"].Vector())
+	{
+		JsonNode option;
+		option["type"].String() = "cast_adventure_spell";
+		option["hero"] = hero["id"];
+		option["spell"] = spell["id"];
+		const auto id = "cast:h" + std::to_string(hero["id"].Integer()) + ":s" + std::to_string(spell["id"].Integer());
+		const auto desc = "Cast " + shortKey(spell["name"].String()) + " with hero #" + std::to_string(hero["id"].Integer());
+		if(spell["nearest"].Bool() || (spell["targets"].isNull() && spell["guarded"].isNull() && spell["blind"].isNull()))
+		{
+			option["id"].String() = id;
+			option["desc"].String() = desc;
+			options.Vector().push_back(std::move(option));
+			continue;
+		}
+		for(const auto & kind : {"targets", "guarded", "blind"})
+		{
+			for(const auto & tile : spell[kind].Vector())
+			{
+				option["to"] = tile;
+				option["target_type"].String() = kind;
+				option["id"].String() = id + ":t" + tileId(tile);
+				option["desc"].String() = desc + " at " + tileText(tile);
+				options.Vector().push_back(option);
+			}
+		}
+	}
+}
+}
+
+bool canExchange(const JsonNode & state, const JsonNode & hero, const JsonNode & other)
+{
+	if(hero["id"] == other["id"])
+		return false;
+	if(hero["in_town"].isNumber() && hero["in_town"].Integer() >= 0 && hero["in_town"] == other["in_town"])
+		return true;
+	if(hero["movement"].Integer() <= 0 || hero["in_garrison"].Bool() || other["in_town"].Integer() >= 0 || other["in_boat"].Bool())
+		return false;
+	for(const auto & object : state["objects"].Vector())
+		if(object["id"] == other["id"])
+		{
+			const auto & reach = object["reach"][std::to_string(hero["id"].Integer())];
+			return !reach.isNull() && reach["turns"].Integer() == 0;
+		}
+	return false;
 }
 
 JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
@@ -104,6 +200,8 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 		if(!townObject)
 			continue;
 
+		if(!townObject->getGarrisonHero())
+			addUpgradeOptions(options, town, resources);
 		if(!town["built_today"].Bool())
 		{
 			for(const auto & building : town["can_build"].Vector())
@@ -216,25 +314,13 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 			add(option);
 		}
 
-		if(hero["movement"].Integer() <= 0)
-			continue;
-
-		// Exchange: a weaker hero walks to a stronger one of ours today and gives it troops and artifacts
-		// A garrison hero can't walk; swap_garrison takes it out first
-		if(hero["in_garrison"].Bool())
-			continue;
+		addUpgradeOptions(options, hero, resources);
+		addSpellOptions(options, hero);
 		for(const auto & other : state["heroes"].Vector())
 		{
+			if(!canExchange(state, hero, other))
+				continue;
 			const int64_t otherID = other["id"].Integer();
-			if(otherID == heroID || other["strength"].Integer() <= hero["strength"].Integer() || other["in_town"].Integer() >= 0 || other["in_boat"].Bool())
-				continue;
-			const auto * otherObject = cc.getHero(ObjectInstanceID(static_cast<int32_t>(otherID)));
-			bool reachable = false;
-			for(const auto & object : state["objects"].Vector())
-				if(object["id"].Integer() == otherID && !object["reach"][std::to_string(heroID)].isNull())
-					reachable = object["reach"][std::to_string(heroID)]["turns"].Integer() == 0;
-			if(!otherObject || !reachable)
-				continue;
 			JsonNode option;
 			option["id"].String() = "exchange:h" + std::to_string(heroID) + ":h" + std::to_string(otherID);
 			option["type"].String() = "exchange";
@@ -245,6 +331,9 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 			option["desc"].String() = heroName + " gives troops and artifacts to " + other["name"].String();
 			add(option);
 		}
+
+		if(hero["movement"].Integer() <= 0 || hero["in_garrison"].Bool())
+			continue;
 
 		// Objects this hero can reach within MAX_MOVE_TARGET_DAYS: the nearest of each kind in turn, so
 		// that many objects of one kind nearby do not hide the other kinds
@@ -319,6 +408,7 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 		}
 	}
 
+	addTradeOptions(options, state);
 	JsonNode endTurn;
 	endTurn["id"].String() = "end_turn";
 	endTurn["type"].String() = "end_turn";
@@ -666,6 +756,7 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 			entry["back_hex"].Integer() = unit->occupiedHex().toInt();
 		entry["hp_per_creature"].Integer() = unit->getMaxHealth();
 		entry["moved"].Bool() = unit->moved();
+		entry["retaliated"].Bool() = unit->counterAttacks.available() < unit->counterAttacks.total();
 		entry["retaliations_left"].Integer() = unit->counterAttacks.isLimited() ? std::max(0, unit->counterAttacks.available()) : -1;
 		if(unit->isShooter())
 		{
@@ -679,10 +770,17 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 				entry["effects"][effect.getSpellID().toSpell()->getJsonKey()].Integer() = bonuses->front()->turnsRemain;
 		}
 		message["units"].Vector().push_back(entry);
-		JsonNode & abilities = message["abilities"][unit->unitType()->getJsonKey()];
+		const auto & key = unit->unitType()->getJsonKey();
+		JsonNode & abilities = message["abilities"][key];
 		if(abilities.isNull())
-			for(const auto & ability : GameReference::creatureAbilities(*unit->unitType()))
+		{
+			std::set<std::string> keys;
+			abilities.Vector();
+			for(const auto & ability : GameReference::creatureAbilities(*unit->unitType(), &keys))
 				abilities.Vector().emplace_back(ability);
+			for(const auto & ability : keys)
+				message["ability_keys"][key].Vector().emplace_back(ability);
+		}
 		if(unit->unitSide() != mySide && unit->isValidTarget())
 			enemies.push_back(unit);
 	}

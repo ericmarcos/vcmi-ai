@@ -45,7 +45,7 @@ public:
 	/// lastResult: outcome of the previous action, added as "last_result" when not null
 	JsonNode describeState(const JsonNode & lastResult) const;
 	/// Facts of the game that hold for the whole game: map, victory and defeat conditions, players, day limit and rule numbers
-	JsonNode describeGame() const;
+	JsonNode describeGame(bool includeMapText = true) const;
 	JsonNode describeHero(const CGHeroInstance * hero) const;
 	JsonNode describeTown(const CGTownInstance * town) const;
 	/// What the adventure map and its right-click windows show of one explored tile: terrain, road,
