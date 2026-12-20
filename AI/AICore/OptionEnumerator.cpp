@@ -437,12 +437,16 @@ JsonNode battleTerrain(const CPlayerBattleCallback & battle)
 		if(hex.isAvailable())
 			terrain[kind].Vector().emplace_back(static_cast<int>(hex.toInt()));
 	};
+	const auto gateState = battle.battleGetGateState();
+	const bool openBridge = gateState == EGateState::OPENED || gateState == EGateState::DESTROYED;
 	for(const auto & obstacle : battle.battleGetAllObstacles())
 	{
 		if(obstacle->obstacleType == CObstacleInstance::MOAT || obstacle->obstacleType == CObstacleInstance::SPELL_CREATED)
 		{
+			const bool moat = obstacle->obstacleType == CObstacleInstance::MOAT;
 			for(const auto & hex : obstacle->getAffectedTiles())
-				add(obstacle->obstacleType == CObstacleInstance::MOAT ? "moat" : "spell", hex);
+				if(!moat || !openBridge || hex != BattleHex::GATE_BRIDGE)
+					add(moat ? "moat" : "spell", hex);
 		}
 		else
 			for(const auto & hex : obstacle->getBlockedTiles())
@@ -613,7 +617,7 @@ void addBattleSpell(BattleTurnOptions & options, const IGameInfoCallback & game,
 				offer(target, unit);
 			}
 		}
-		else if(spell->getTargetType() == spells::AimType::OBSTACLE)
+		else if(types.back() == spells::AimType::OBSTACLE)
 		{
 			const auto & terrain = options.message["terrain"];
 			for(const auto & kind : {"blocked", "spell", "moat"})

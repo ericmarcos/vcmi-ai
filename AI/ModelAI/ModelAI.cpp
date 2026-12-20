@@ -1465,7 +1465,8 @@ JsonNode ModelAI::chatBattleAction(const JsonNode & battle, const std::vector<Ba
 		std::lock_guard lock(memoryMutex);
 		v["intent"] = intent.empty() ? "none yet" : intent;
 	}
-	int remainingLookups = static_cast<int>(prompts.limit("battleLookups", 2));
+	const int maxLookups = static_cast<int>(prompts.limit("battleLookups", 2));
+	int remainingLookups = maxLookups;
 	v["lookup"] = remainingLookups > 0 ? " You may first call lookup for a creature, spell, skill or artifact." : "";
 	JsonNode messages;
 	messages.Vector() = {systemMessage(systemText), userMessage(PromptLibrary::render(prompts.prompt("battle"), v))};
@@ -1491,7 +1492,7 @@ JsonNode ModelAI::chatBattleAction(const JsonNode & battle, const std::vector<Ba
 				return &choice;
 		return nullptr;
 	};
-	for(int round = 0;; ++round)
+	for(int round = 0; round <= maxLookups; ++round)
 	{
 		JsonNode tools;
 		tools.Vector().push_back(tool);
@@ -1519,6 +1520,7 @@ JsonNode ModelAI::chatBattleAction(const JsonNode & battle, const std::vector<Ba
 		}
 		appendLookupResults(messages, result.response, remainingLookups, "battle", round);
 	}
+	return useBattleAI();
 }
 
 void ModelAI::stageBattleReasoning(const JsonNode & battle, const std::string & actionDesc, const std::string & reasoningText,
@@ -1723,8 +1725,9 @@ JsonNode ModelAI::chooseDecisionAction(const JsonNode & state)
 			std::lock_guard lock(statsMutex);
 			++failedModelActions;
 		}
-		else if(boost::algorithm::starts_with(turn.pendingOption, "move:"))
-			turn.failedOptions.insert(turn.pendingOption); // made: the same move again would go nowhere
+		else if(boost::algorithm::starts_with(turn.pendingOption, "move:")
+			|| boost::algorithm::starts_with(turn.pendingOption, "exchange:"))
+			turn.failedOptions.insert(turn.pendingOption); // made: repeating the same move or exchange would go nowhere
 		turn.pendingOption.clear();
 	}
 

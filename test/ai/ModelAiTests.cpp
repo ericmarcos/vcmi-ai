@@ -1208,6 +1208,8 @@ TEST(ModelAiTest, battleDecisionsUseVisibleAbilityKeysAndKeepDamagePreviews)
 			"first_hp_left":5,"hp_per_creature":10,"min_damage":2,"max_damage":3,"shooter":true,"shots_left":8,
 			"waited":true,"retaliated":true,"effects":{"core:bless":2,"private text":3,"description":"private text"}},
 			{"id":4,"creature":"private text","mine":false,"count":8,"pos":30,"effects":{"core:slow":1}}],
+		"corpses":[{"id":5,"creature":"core:pikeman","mine":true,"pos":52,"note":"private text"}],
+		"spells":[{"id":21,"name":"core:fireball","cost":15,"targets":[{"hex":30,"damage":40,"kills":2,"hits":[4,999]}]}],
 		"ranged":[4],"shot_previews":{"4":{"damage_min":7,"damage_max":9,"kills_min":1,"kills_max":2,"penalty":false}}
 	})");
 	const auto compact = battleDecisionState(battle);
@@ -1225,7 +1227,13 @@ TEST(ModelAiTest, battleDecisionsUseVisibleAbilityKeysAndKeepDamagePreviews)
 	EXPECT_TRUE(unit["retaliated"].Bool());
 	EXPECT_EQ(unit["effects"]["bless"].Integer(), 2);
 	EXPECT_EQ(compact["units"][1]["effects"]["slow"].Integer(), 1);
+	ASSERT_EQ(compact["corpses"].Vector().size(), 1);
+	EXPECT_EQ(compact["corpses"][0]["id"].Integer(), 5);
+	EXPECT_EQ(compact["corpses"][0]["creature"].String(), "pikeman");
+	EXPECT_EQ(compact["corpses"][0]["hex"].Integer(), 52);
+	EXPECT_TRUE(compact["corpses"][0]["mine"].Bool());
 	EXPECT_EQ(compact.toCompactString().find("private"), std::string::npos);
+	EXPECT_NE(describeBattleUnits(battle).find("Corpses:\nmine #5 dead pikeman, hex 52"), std::string::npos);
 	const auto choices = pruneBattleOptions(battle, 32);
 	ASSERT_FALSE(choices.empty());
 	EXPECT_EQ(choices.front().description.find("private"), std::string::npos);

@@ -250,14 +250,16 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 				continue;
 			const auto & sell = option["sell"].String();
 			const auto & buy = option["buy"].String();
+			const auto sellKey = decisionKey(sell);
+			const auto buyKey = decisionKey(buy);
 			const auto & rate = (*market)["rates"][sell][buy];
-			if(rate.Vector().size() != 2 || decisionKey(sell).empty() || decisionKey(buy).empty())
+			if(rate.Vector().size() != 2 || sellKey.empty() || buyKey.empty())
 				continue;
 			const auto marketID = std::to_string(option["market"].Integer());
-			const std::string group = "trade:m" + marketID + ":" + sell;
-			titles[group] = "sell " + decisionKey(sell) + " at market #" + marketID;
-			entry.description = "trade " + std::to_string(rate[0].Integer()) + " " + decisionKey(sell) + " for "
-				+ std::to_string(option["amount"].Integer()) + " " + decisionKey(buy) + " at market #" + marketID;
+			const std::string group = "trade:m" + marketID + ":" + sellKey;
+			titles[group] = "sell " + sellKey + " at market #" + marketID;
+			entry.description = "trade " + std::to_string(rate[0].Integer()) + " " + sellKey + " for "
+				+ std::to_string(option["amount"].Integer()) + " " + buyKey + " at market #" + marketID;
 			trades.emplace_back(entry, action);
 			addToGroup(group, entry);
 		}
@@ -607,6 +609,21 @@ JsonNode battleDecisionState(const JsonNode & battle)
 		if(unit["effects"].isStruct())
 			entry["effects"] = numericMap(unit["effects"]);
 		result["units"].Vector().push_back(std::move(entry));
+	}
+	if(!battle["corpses"].Vector().empty())
+	{
+		result["corpses"].Vector();
+		for(const auto & corpse : battle["corpses"].Vector())
+		{
+			JsonNode entry;
+			entry["creature"].String() = decisionKey(corpse["creature"].String());
+			copyNumbers(entry, corpse, {"id"});
+			if(corpse["mine"].isBool())
+				entry["mine"] = corpse["mine"];
+			if(corpse["pos"].isNumber())
+				entry["hex"] = corpse["pos"];
+			result["corpses"].Vector().push_back(std::move(entry));
+		}
 	}
 	return result;
 }

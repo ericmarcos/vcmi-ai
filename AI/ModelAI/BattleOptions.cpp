@@ -127,7 +127,10 @@ std::vector<BattleChoice> spellChoices(const JsonNode & battle, const UnitMap & 
 				int friendly = 0;
 				for(const auto & id : target["hits"].Vector())
 				{
-					if((*units.at(id.Integer()))["mine"].Bool())
+					const auto hit = units.find(id.Integer());
+					if(hit == units.end())
+						continue;
+					if((*hit->second)["mine"].Bool())
 						++friendly;
 					else
 						++score;
@@ -135,7 +138,8 @@ std::vector<BattleChoice> spellChoices(const JsonNode & battle, const UnitMap & 
 				if(!target["hits"].isNull() && target["hits"].Vector().empty() && target["hex"].Integer() >= 0)
 					continue;
 				if(!target["unit"].isNull() && !target["damage"].isNull())
-					score = (*units.at(target["unit"].Integer()))["mine"].Bool() ? -1 : 1;
+					if(const auto hit = units.find(target["unit"].Integer()); hit != units.end())
+						score = (*hit->second)["mine"].Bool() ? -1 : 1;
 				if(target["unit"].isNull() && target["hits"].isNull() && target["hex"].Integer() >= 0)
 				{
 					// Prefer location spells near the fighting over empty corners.
@@ -145,7 +149,8 @@ std::vector<BattleChoice> spellChoices(const JsonNode & battle, const UnitMap & 
 						if(!unit["mine"].Bool() && !unit["turret"].Bool())
 							score = std::max(score, -separation(hex, 0, unit));
 				}
-				bySource[target["source_unit"].Integer()].push_back({&spell, &target, score - friendly, friendly, creature});
+				const int64_t sourceID = target["source_unit"].isNull() ? -1 : target["source_unit"].Integer();
+				bySource[sourceID].push_back({&spell, &target, score - friendly, friendly, creature});
 			}
 			for(auto & [source, pool] : bySource)
 			{
@@ -199,7 +204,10 @@ std::vector<BattleChoice> spellChoices(const JsonNode & battle, const UnitMap & 
 			std::string allies, enemies;
 			for(const auto & id : target["hits"].Vector())
 			{
-				auto & group = (*units.at(id.Integer()))["mine"].Bool() ? allies : enemies;
+				const auto hit = units.find(id.Integer());
+				if(hit == units.end())
+					continue;
+				auto & group = (*hit->second)["mine"].Bool() ? allies : enemies;
 				group += " #" + std::to_string(id.Integer());
 			}
 			if(!enemies.empty())
@@ -387,7 +395,7 @@ std::vector<BattleChoice> pruneBattleOptions(const JsonNode & battle, size_t max
 		}
 		const size_t remaining = movesWanted - movesKept.size();
 		for(size_t i = 0; i < remaining; ++i)
-			keep(moves[i * (moves.size() - 1) / (remaining - 1)]);
+			keep(moves[remaining > 1 ? i * (moves.size() - 1) / (remaining - 1) : 0]);
 		for(int hex : moves)
 			keep(hex);
 	}
@@ -504,7 +512,13 @@ std::string describeBattleUnits(const JsonNode & battle)
 			text += std::string(" | ") + tower->second;
 		text += "\n";
 	}
-	return text + units;
+	std::string corpses;
+	for(const auto & corpse : battle["corpses"].Vector())
+		corpses += (corpse["mine"].Bool() ? "mine #" : "enemy #") + std::to_string(corpse["id"].Integer()) + " "
+			+ unitName(corpse) + ", " + location(corpse["pos"].Integer()) + "\n";
+	if(!corpses.empty())
+		corpses = "Corpses:\n" + corpses;
+	return text + units + corpses;
 }
 
 std::string describeBattleAbilities(const JsonNode & battle)
