@@ -6,6 +6,7 @@ set(aiCore_SRCS
 		MapGrid.cpp
 		OptionEnumerator.cpp
 		PlayerView.cpp
+		SeenEvents.cpp
 		ServerStatus.cpp
 )
 
@@ -19,6 +20,7 @@ set(aiCore_HEADERS
 		MapGrid.h
 		OptionEnumerator.h
 		PlayerView.h
+		SeenEvents.h
 		ServerStatus.h
 )
 

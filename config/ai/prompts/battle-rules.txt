@@ -1,6 +1,6 @@
-- The battlefield is a grid of hexes. Each round, every unit acts once, faster units first.
+- The battlefield is a grid of hexes. The queue lists the units still to act this round, including yours.
 - A unit can move, attack in melee, shoot (shooters only), wait (act later this round) or defend (more defense until its next action).
-- A unit attacked in melee strikes back once per round.
-- A shooter next to an enemy unit can only attack in melee, at reduced damage.
+- Most units can strike back once per round. Melee previews include retaliation damage.
+- Most shooters cannot shoot next to an enemy. Shot previews account for range and walls.
 - The hero can cast one spell per round, paying its mana cost.
 - The battle ends when one side has no units left, or its hero retreats or surrenders.

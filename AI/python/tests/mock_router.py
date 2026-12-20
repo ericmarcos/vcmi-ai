@@ -31,8 +31,8 @@ Model names steer the behaviour, so one server covers success and failure paths:
 Decisions pick the first option, or the option whose value contains "end_turn" if --prefer-end-turn;
 --decision-mode play varies the picks (and answers with low confidence now and then) so whole games run.
 
-Chat calls whose tools look like ModelAI's (a "note" tool for turn plans, "answer" for dialogs,
-"battle_action" for battles) get plausible replies, so full games run at no cost: a day's first reply
+Chat calls whose tools look like ModelAI's (a "note" tool for turn plans, "answer" or "recruit_creatures"
+for dialogs, "battle_action" for battles) get plausible replies, so full games run at no cost: a day's first reply
 is a note and a lookup; then a note and one call of every other offered tool with values taken in
 turn from the enums, twice, with end_turn the second time.
 --replay FILE.jsonl plays back the replies recorded in a ModelAI transcript instead (call lines with
@@ -284,8 +284,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if "note" not in by_name:
             fn = tools[0]["function"]
-            if fn["name"] in ("answer", "battle_action"):
+            if fn["name"] == "battle_action" and self.server.args.battle_lookups and "lookup" in by_name:
+                # The default budget allows two. A third call must get a matching refusal.
+                call("lookup", {"kind": "creature", "name": "pikeman"})
+                call("lookup", {"kind": "spell", "name": "haste"})
+                call("lookup", {"kind": "skill", "name": "wisdom"})
+            elif fn["name"] in ("answer", "battle_action"):
                 call(fn["name"], args_for(fn))
+            elif fn["name"] == "recruit_creatures":  # every creature the dwelling has, cut by ModelAI to what it can pay for
+                props = fn.get("parameters", {}).get("properties", {})
+                call(fn["name"], {n: int(p.get("maximum", 0)) for n, p in props.items()})
             else:  # any other tool: as before, the first one with sample values
                 call(fn["name"], sample_for(fn.get("parameters", {"type": "object", "properties": {}})))
             return calls
@@ -296,16 +304,18 @@ class Handler(BaseHTTPRequestHandler):
             return calls
         # A day's first reply only looks something up, so ModelAI answers it and asks again without a new summary
         lookups = "lookup" in by_name
+        # Move targets: tiles written x,y,z in the newest summary (move lists no destinations)
+        summaries = [m.get("content") for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
+        tiles = [[int(v) for v in t] for t in re.findall(r"(\d+),(\d+),(\d+)", summaries[-1] if summaries else "")]
         if lookups and not has_results:
             call("lookup", {"kind": "creature", "name": "pikeman"})
             if "get_map" in by_name:
                 call("get_map", {})
+            if "inspect_tile" in by_name and tiles:
+                call("inspect_tile", {"tiles": [{"x": t[0], "y": t[1], "z": t[2]} for t in tiles[:3]]})
             return calls
-        # Move targets: tiles written x,y,z in the newest summary (move lists no destinations)
-        summaries = [m.get("content") for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
-        tiles = [[int(v) for v in t] for t in re.findall(r"(\d+),(\d+),(\d+)", summaries[-1] if summaries else "")]
         for name, fn in by_name.items():
-            if name in ("note", "end_turn", "lookup", "get_map", "find_path"):
+            if name in ("note", "end_turn", "lookup", "get_map", "find_path", "inspect_tile"):
                 continue
             if name == "move":
                 heroes = fn["parameters"]["properties"]["hero"].get("enum") or []
@@ -331,7 +341,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _replayed(self, tools: list):
         names = {t["function"]["name"] for t in tools}
-        kind = "plan" if "note" in names else "dialog" if "answer" in names else "battle" if "battle_action" in names else None
+        kind = "plan" if "note" in names else "dialog" if names & {"answer", "recruit_creatures"} else "battle" if "battle_action" in names else None
         with self.server.lock:
             queue = self.server.replay.get(kind) or []
             return queue.pop(0) if queue else None
@@ -593,6 +603,7 @@ def main() -> int:
     p.add_argument("--no-model-group-info", action="store_true", help="404 on /model_group/info, like old proxies")
     p.add_argument("--decision-cost-header", action="store_true",
                    help="add x-litellm-response-cost to /v1/decisions replies (LiteLLM routing)")
+    p.add_argument("--battle-lookups", action="store_true", help="request three lookups before each battle action")
     p.add_argument("--chat-mode", choices=["play", "note-first", "first"], default="play",
                    help="play: ModelAI-shaped plans and answers (default); note-first: as play, but a day's first "
                         "reply is a note alone; first: one call of the first tool")

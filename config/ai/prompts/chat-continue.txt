@@ -1,11 +1,11 @@
 {{interruption}}Since your last reply:
 {{events}}
 
-Day {{day}} (week {{week}}, day {{day_of_week}} of the week{{days_left}}), now:
+Day {{day}} (week {{week}}, day {{day_of_week}} of the week{{days_left}}). You play {{player}}. Other players: {{players}}.
 
-Resources: {{resources}}
+{{targets}}Resources: {{resources}}
 Income per day: {{income}}
-Mines: {{mines}}
+Mines: {{mines}}{{markets}}{{puzzle}}
 
 Your heroes:
 {{heroes}}
@@ -25,4 +25,7 @@ Known places, by kind (days of travel per hero; 0 = today):
 Unexplored edges of the known map:
 {{frontier}}
 
-{{auto_maps}}Go on with more actions, or call end_turn to end the day.
+{{auto_maps}}Your notes:
+{{notes}}
+
+Go on with more actions, or call end_turn to end the day.

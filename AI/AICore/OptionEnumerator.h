@@ -20,6 +20,9 @@ class CStack;
 
 namespace AICore
 {
+/// Whether our heroes can exchange in town or meet this turn.
+bool canExchange(const JsonNode & state, const JsonNode & hero, const JsonNode & other);
+
 /// Adventure-map options: a compact list of actions the server would accept right now.
 /// Each option is itself a valid ActionExecutor action plus "id" (stable within the state),
 /// "desc" (one line for prompts) and hints (target, target_type, turns, cost), e.g.
@@ -41,7 +44,10 @@ struct BattleTurnOptions
 	std::set<uint32_t> ranged;
 	bool canWait = false;
 	bool canRetreat = false;
-	std::map<int, std::set<int>> spellTargets; ///< spell id -> hexes it can target
+	bool canSurrender = false;
+	/// Creature cast, spell, final hex and optional first unit. Keep the exact validated destinations.
+	using CastKey = std::tuple<bool, int64_t, int64_t, int64_t>;
+	std::map<CastKey, BattleAction> casts;
 
 	/// How a reply is carried out
 	enum class Kind

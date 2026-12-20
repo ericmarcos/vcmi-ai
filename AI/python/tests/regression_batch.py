@@ -8,7 +8,8 @@ Runs, from AI/python:
   - 4 all-Nullkiller2 games (--external "");
   - the teleport and boat probe on l4p_seed2 (40 days) and w2p_islands (90 days);
   - the random-options bot on s2p_seed1 (0 rejected options expected);
-  - the exchange and garrison probe on l4p_seed2 (30 days, 0 failed actions expected).
+  - the exchange and garrison probe on l4p_seed2 (30 days, 0 failed actions expected);
+  - chat and decision battle labs, including grid, surrender, previews and bounded chat lookups.
 Prints one line per game and writes everything to <runs>/<name>/batch.json.
 """
 from __future__ import annotations
@@ -77,11 +78,47 @@ def script(name: str, path: str, mapname: str, port: int, days: int) -> dict:
     return row
 
 
+def check_battle_prompts(log: Path) -> list[str]:
+    """Exercise the rendered chat prompts and tool exchange through the mock router."""
+    seen = set()
+    for line in log.read_text().splitlines():
+        body = json.loads(line)["body"]
+        tools = {t["function"]["name"] for t in body.get("tools", [])}
+        if "battle_action" not in tools:
+            continue
+        messages = body["messages"]
+        replies = [m["content"] for m in messages if m["role"] == "tool"]
+        if replies:
+            if ("lookup" in tools or len(replies) != 3 or "pikeman" not in replies[0].lower()
+                    or "haste" not in replies[1].lower() or not replies[2].startswith("refused")):
+                return ["unexpected battle lookup results"]
+            seen.add("bounded lookups")
+            continue
+        prompt = next(m["content"] for m in messages if m["role"] == "user")
+        grid = re.findall(r"^ *(\d+) +((?:\S ){14}\S)(?: \| .)?$", prompt, re.MULTILINE)
+        if [int(y) for y, row in grid] != list(range(11)):
+            return ["expected eleven rows of fifteen hexes"]
+        cells = "".join(row for y, row in grid)
+        if "=" in cells and "~" in cells and "turret at hex" in prompt:
+            seen.add("siege")
+        if "=" not in cells and "~" not in cells and "#" in cells:
+            seen.add("open field")
+        if re.search(r"surrender for \d+ gold", prompt):
+            seen.add("surrender")
+        if re.search(r"est\. [\d-]+ dmg, [\d-]+ kills", prompt):
+            seen.add("damage preview")
+    return sorted({"bounded lookups", "siege", "open field", "surrender", "damage preview"} - seen)
+
+
 def battle_batch_check(name: str, model: str) -> dict:
     with tempfile.NamedTemporaryFile(delete=False) as pf, tempfile.NamedTemporaryFile(delete=False) as ef:
         port_file, empty_env = Path(pf.name), Path(ef.name)
+    check_chat = model == "litellm:mock/chat-large"
+    with tempfile.NamedTemporaryFile(delete=False) as log:
+        request_log = Path(log.name)
+    extra = ["--battle-lookups", "--request-log", str(request_log)] if check_chat else []
     mock = subprocess.Popen(
-        [sys.executable, str(HERE / "mock_router.py"), "--port", "0", "--port-file", str(port_file), "--key", "test-key"],
+        [sys.executable, str(HERE / "mock_router.py"), "--port", "0", "--port-file", str(port_file), "--key", "test-key", *extra],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
@@ -106,20 +143,23 @@ def battle_batch_check(name: str, model: str) -> dict:
         if not summary_file.exists():
             return {"name": name, "ok": False, "error": f"no battle_eval.json (exit {code})"}
         summary = json.loads(summary_file.read_text()).get("summary", {})
+        missing = check_battle_prompts(request_log) if check_chat else []
         return {
+            "missing_checks": missing,
             "name": name,
             "model": model,
             "battles": summary.get("battles", 0),
             "failed_battles": summary.get("failed_battles", -1),
             "mean_calls": summary.get("mean_calls"),
             "mean_fallbacks": summary.get("mean_fallbacks"),
-            "ok": code == 0 and summary.get("failed_battles") == 0 and summary.get("battles", 0) > 0,
+            "ok": code == 0 and not missing and summary.get("failed_battles") == 0 and summary.get("battles", 0) > 0,
         }
     finally:
         mock.terminate()
         mock.wait(timeout=5)
         port_file.unlink(missing_ok=True)
         empty_env.unlink(missing_ok=True)
+        request_log.unlink(missing_ok=True)
 
 
 def main() -> int:

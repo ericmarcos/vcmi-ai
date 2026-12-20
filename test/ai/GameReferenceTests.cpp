@@ -76,6 +76,17 @@ TEST(GameReferenceTest, abilitiesAreReadableLines)
 	}
 }
 
+TEST(GameReferenceTest, truncateTextHandlesMalformedUtf8)
+{
+	const std::string truncated = GameReference::truncateText(std::string("abcdefg") + "\xF0\x9F", 7, "...");
+	EXPECT_EQ(truncated, "abcd...");
+	// Malformed 4-byte UTF-8 lead byte at the end of a string that is truncated at the boundary
+	const std::string trailing = GameReference::truncateText(std::string("ab") + "\xF0" + "cd", 3, "");
+	EXPECT_EQ(trailing, std::string("ab") + "\xF0" + "cd");
+	const std::string shortTrailing = GameReference::truncateText(std::string("a") + "\xF0", 1, "");
+	EXPECT_EQ(shortTrailing, "a");
+}
+
 class GameReferenceTownTest : public TinyMapGameTest
 {
 protected:
@@ -102,4 +113,25 @@ TEST_F(GameReferenceTownTest, buildingsListTheirUnbuiltRequirements)
 	EXPECT_NE(text.find("required by: dwellingUpLvl7 (#43)"), std::string::npos) << text;
 	EXPECT_EQ(GameReference::lookup("building", "dwellingLvl7", towns[0]), text);
 	EXPECT_EQ(GameReference::lookup("building", "#36", towns[0]), text);
+}
+
+TEST_F(GameReferenceTownTest, allListsTheTownHallWithCostsAndRequirements)
+{
+	const PlayerColor player(0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder
+		.size(36, false)
+		.playerActive(player)
+		.town(int3(10, 10, 0), FactionID::CASTLE, player)
+		.hero(int3(9, 11, 0), HeroTypeID(0), player);
+	startWithMap(std::move(builder));
+	auto towns = findAll<CGTownInstance>();
+	ASSERT_EQ(towns.size(), 1);
+
+	const std::string text = GameReference::lookup("building", "all", towns[0]);
+	EXPECT_NE(text.find("\n#36 dwellingLvl7 10 mercury 10 sulfur 10 crystal 10 gems 20000 gold; needs dwellingLvl5"), std::string::npos) << text;
+	EXPECT_NE(text.find("\n#0 mageGuild1 5 wood 5 ore 2000 gold\n"), std::string::npos) << text;
+	EXPECT_EQ(text.find(" mageGuild2 "), std::string::npos) << "a box shows the next building of its chain: " << text;
+	EXPECT_EQ(text.find(" villageHall "), std::string::npos) << "built buildings are not listed: " << text;
+	EXPECT_LE(text.size(), 1500) << "fits a lookup result: " << text;
 }

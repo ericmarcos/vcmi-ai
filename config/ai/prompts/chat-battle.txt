@@ -1,6 +1,7 @@
 Battle. You are the {{side}} side. Your intent this turn: {{intent}}
 
-Units (id, creature x count, health, position hex, attack/defense, damage, speed):
+Hex id = 17*y + x. Uppercase units are yours. Repeated symbols mark both hexes of one unit. Turrets cannot be attacked in melee.
+- clear, # obstacle, ~ moat, = wall, : damaged wall, . breach/open gate, * visible spell obstacle.
 {{units}}
 Creature abilities:
 {{abilities}}
@@ -10,4 +11,4 @@ Active unit: {{active}}
 Options:
 {{options}}
 
-Choose one option with the battle_action tool.
+Choose one option with the battle_action tool.{{lookup}}

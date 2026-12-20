@@ -15,10 +15,17 @@
 #include "GameReference.h"
 
 #include "../../lib/CCreatureHandler.h"
+#include "../../lib/CRandomGenerator.h"
 #include "../../lib/CStack.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/IGameSettings.h"
+#include "../../lib/battle/BattleAttackInfo.h"
+#include "../../lib/battle/CObstacleInstance.h"
 #include "../../lib/battle/CPlayerBattleCallback.h"
+#include "../../lib/bonuses/BonusSelector.h"
+#include "../../lib/gameState/InfoAboutArmy.h"
+#include "../../lib/mapping/CMapHeader.h"
+#include "../../lib/texts/CompositeTranslator.h"
 #include "../../lib/battle/IBattleState.h"
 #include "../../lib/battle/Destination.h"
 #include "../../lib/battle/actions/BattleActionType.h"
@@ -31,6 +38,7 @@
 #include "../../lib/spells/CSpellHandler.h"
 #include "../../lib/spells/ISpellMechanics.h"
 #include "../../lib/spells/Problem.h"
+#include "../../lib/spells/effects/Effect.h"
 
 namespace AICore
 {
@@ -75,6 +83,102 @@ std::string tileId(const JsonNode & tile)
 	const auto & v = tile.Vector();
 	return std::to_string(v[0].Integer()) + "_" + std::to_string(v[1].Integer()) + "_" + std::to_string(v[2].Integer());
 }
+
+void addUpgradeOptions(JsonNode & options, const JsonNode & army, const JsonNode & resources)
+{
+	for(const auto & stack : army["upgrades"].Vector())
+	{
+		for(const auto & upgrade : stack["to"].Vector())
+		{
+			if(!affordable(upgrade["cost"], resources))
+				continue;
+			JsonNode option;
+			option["type"].String() = "upgrade_creature";
+			option["army"] = army["id"];
+			option["slot"] = stack["slot"];
+			option["creature"] = upgrade["creature_id"];
+			option["id"].String() = "upgrade:a" + std::to_string(army["id"].Integer()) + ":s" + std::to_string(stack["slot"].Integer())
+				+ ":c" + std::to_string(upgrade["creature_id"].Integer());
+			option["desc"].String() = "Upgrade " + std::to_string(stack["count"].Integer()) + " " + shortKey(stack["creature"].String())
+				+ " to " + shortKey(upgrade["creature"].String()) + " in army #" + std::to_string(army["id"].Integer());
+			options.Vector().push_back(std::move(option));
+		}
+	}
+}
+
+void addTradeOptions(JsonNode & options, const JsonNode & state)
+{
+	for(const auto & market : state["markets"].Vector())
+	{
+		for(const auto & [sell, rates] : market["rates"].Struct())
+		{
+			for(const auto & [buy, rate] : rates.Struct())
+			{
+				const auto give = rate[0].Integer();
+				const auto get = rate[1].Integer();
+				if(give <= 0 || get <= 0 || state["resources"][sell].Integer() < give)
+					continue;
+				JsonNode option;
+				option["type"].String() = "trade_resources";
+				option["market"] = market["id"];
+				option["sell"].String() = sell;
+				option["buy"].String() = buy;
+				option["amount"].Integer() = get;
+				option["id"].String() = "trade:m" + std::to_string(market["id"].Integer()) + ":" + sell + ":" + buy;
+				option["desc"].String() = "Trade " + std::to_string(give) + " " + sell + " for " + std::to_string(get) + " " + buy;
+				options.Vector().push_back(std::move(option));
+			}
+		}
+	}
+}
+
+void addSpellOptions(JsonNode & options, const JsonNode & hero)
+{
+	for(const auto & spell : hero["adventure_spells"].Vector())
+	{
+		JsonNode option;
+		option["type"].String() = "cast_adventure_spell";
+		option["hero"] = hero["id"];
+		option["spell"] = spell["id"];
+		const auto id = "cast:h" + std::to_string(hero["id"].Integer()) + ":s" + std::to_string(spell["id"].Integer());
+		const auto desc = "Cast " + shortKey(spell["name"].String()) + " with hero #" + std::to_string(hero["id"].Integer());
+		if(spell["nearest"].Bool() || (spell["targets"].isNull() && spell["guarded"].isNull() && spell["blind"].isNull()))
+		{
+			option["id"].String() = id;
+			option["desc"].String() = desc;
+			options.Vector().push_back(std::move(option));
+			continue;
+		}
+		for(const auto & kind : {"targets", "guarded", "blind"})
+		{
+			for(const auto & tile : spell[kind].Vector())
+			{
+				option["to"] = tile;
+				option["target_type"].String() = kind;
+				option["id"].String() = id + ":t" + tileId(tile);
+				option["desc"].String() = desc + " at " + tileText(tile);
+				options.Vector().push_back(option);
+			}
+		}
+	}
+}
+}
+
+bool canExchange(const JsonNode & state, const JsonNode & hero, const JsonNode & other)
+{
+	if(hero["id"] == other["id"])
+		return false;
+	if(hero["in_town"].isNumber() && hero["in_town"].Integer() >= 0 && hero["in_town"] == other["in_town"])
+		return true;
+	if(hero["movement"].Integer() <= 0 || hero["in_garrison"].Bool() || other["in_town"].Integer() >= 0 || other["in_boat"].Bool())
+		return false;
+	for(const auto & object : state["objects"].Vector())
+		if(object["id"] == other["id"])
+		{
+			const auto & reach = object["reach"][std::to_string(hero["id"].Integer())];
+			return !reach.isNull() && reach["turns"].Integer() == 0;
+		}
+	return false;
 }
 
 JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
@@ -96,6 +200,8 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 		if(!townObject)
 			continue;
 
+		if(!townObject->getGarrisonHero())
+			addUpgradeOptions(options, town, resources);
 		if(!town["built_today"].Bool())
 		{
 			for(const auto & building : town["can_build"].Vector())
@@ -118,7 +224,7 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 			if(amount <= 0)
 				continue;
 			CreatureID creature(static_cast<int32_t>(offer["creature_id"].Integer()));
-			if(!townObject->getUpperArmy()->getSlotFor(creature).validSlot())
+			if(!ActionExecutor::recruitDestination(townObject, creature))
 				continue;
 			JsonNode option;
 			option["id"].String() = "recruit:t" + std::to_string(townID) + ":c" + std::to_string(creature.getNum());
@@ -208,25 +314,13 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 			add(option);
 		}
 
-		if(hero["movement"].Integer() <= 0)
-			continue;
-
-		// Exchange: a weaker hero walks to a stronger one of ours today and gives it troops and artifacts
-		// A garrison hero can't walk; swap_garrison takes it out first
-		if(hero["in_garrison"].Bool())
-			continue;
+		addUpgradeOptions(options, hero, resources);
+		addSpellOptions(options, hero);
 		for(const auto & other : state["heroes"].Vector())
 		{
+			if(!canExchange(state, hero, other))
+				continue;
 			const int64_t otherID = other["id"].Integer();
-			if(otherID == heroID || other["strength"].Integer() <= hero["strength"].Integer() || other["in_town"].Integer() >= 0 || other["in_boat"].Bool())
-				continue;
-			const auto * otherObject = cc.getHero(ObjectInstanceID(static_cast<int32_t>(otherID)));
-			bool reachable = false;
-			for(const auto & object : state["objects"].Vector())
-				if(object["id"].Integer() == otherID && !object["reach"][std::to_string(heroID)].isNull())
-					reachable = object["reach"][std::to_string(heroID)]["turns"].Integer() == 0;
-			if(!otherObject || !reachable)
-				continue;
 			JsonNode option;
 			option["id"].String() = "exchange:h" + std::to_string(heroID) + ":h" + std::to_string(otherID);
 			option["type"].String() = "exchange";
@@ -237,6 +331,9 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 			option["desc"].String() = heroName + " gives troops and artifacts to " + other["name"].String();
 			add(option);
 		}
+
+		if(hero["movement"].Integer() <= 0 || hero["in_garrison"].Bool())
+			continue;
 
 		// Objects this hero can reach within MAX_MOVE_TARGET_DAYS: the nearest of each kind in turn, so
 		// that many objects of one kind nearby do not hide the other kinds
@@ -311,6 +408,7 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 		}
 	}
 
+	addTradeOptions(options, state);
 	JsonNode endTurn;
 	endTurn["id"].String() = "end_turn";
 	endTurn["type"].String() = "end_turn";
@@ -328,6 +426,97 @@ namespace
 const char * sideName(BattleSide side)
 {
 	return side == BattleSide::LEFT_SIDE ? "left" : "right";
+}
+
+JsonNode battleTerrain(const CPlayerBattleCallback & battle)
+{
+	JsonNode terrain;
+	terrain.Struct();
+	auto add = [&](const std::string & kind, BattleHex hex)
+	{
+		if(hex.isAvailable())
+			terrain[kind].Vector().emplace_back(static_cast<int>(hex.toInt()));
+	};
+	const auto gateState = battle.battleGetGateState();
+	const bool openBridge = gateState == EGateState::OPENED || gateState == EGateState::DESTROYED;
+	for(const auto & obstacle : battle.battleGetAllObstacles())
+	{
+		if(obstacle->obstacleType == CObstacleInstance::MOAT || obstacle->obstacleType == CObstacleInstance::SPELL_CREATED)
+		{
+			const bool moat = obstacle->obstacleType == CObstacleInstance::MOAT;
+			for(const auto & hex : obstacle->getAffectedTiles())
+				if(!moat || !openBridge || hex != BattleHex::GATE_BRIDGE)
+					add(moat ? "moat" : "spell", hex);
+		}
+		else
+			for(const auto & hex : obstacle->getBlockedTiles())
+				add("blocked", hex);
+	}
+	if(!battle.hasFortifications())
+		return terrain;
+
+	for(int id = 0; id < GameConstants::BFIELD_SIZE; ++id)
+	{
+		const BattleHex hex(id);
+		auto part = battle.battleHexToWallPart(hex);
+		if(part == EWallPart::INVALID || part == EWallPart::KEEP || part == EWallPart::UPPER_TOWER || part == EWallPart::BOTTOM_TOWER)
+			continue;
+		if(part == EWallPart::INDESTRUCTIBLE_PART_OF_GATE)
+			part = EWallPart::GATE;
+		const auto state = part == EWallPart::INDESTRUCTIBLE_PART ? EWallState::INTACT : battle.battleGetWallState(part);
+		if(state == EWallState::DESTROYED || (part == EWallPart::GATE && battle.battleGetGateState() == EGateState::OPENED))
+			add("open", hex);
+		else if(state != EWallState::NONE)
+			add(state == EWallState::DAMAGED ? "damaged" : "wall", hex);
+	}
+	return terrain;
+}
+
+void describeBattleHeroes(const IGameInfoCallback & game, const CPlayerBattleCallback & battle, JsonNode & message)
+{
+	CompositeTranslator translator;
+	if(const auto * header = game.getMapHeader())
+		translator.install(header->texts);
+	for(const auto side : {BattleSide::ATTACKER, BattleSide::DEFENDER})
+	{
+		const auto info = battle.battleGetHeroInfo(side);
+		if(!info.details)
+			continue;
+		const bool mine = battle.battleGetMySide() == side;
+		auto & entry = message[mine ? "hero" : "enemy_hero"];
+		entry["name"].String() = info.name.toString(&translator);
+		entry["primary"] = primaryToJson(info.details->primskills);
+		entry["mana"].Integer() = info.details->mana;
+		entry["cast_this_round"].Bool() = battle.battleCastSpells(side) > 0;
+		if(mine)
+		{
+			const auto * hero = battle.battleGetMyHero();
+			entry["can_cast_this_round"].Bool() = battle.battleCanCastSpell(hero, spells::Mode::HERO) == ESpellCastProblem::OK;
+			for(const auto skill : {SecondarySkill::AIR_MAGIC, SecondarySkill::EARTH_MAGIC, SecondarySkill::FIRE_MAGIC, SecondarySkill::WATER_MAGIC})
+				entry["schools"][SecondarySkill::encode(skill)].Integer() = hero->getSecSkillLevel(skill);
+		}
+	}
+}
+
+JsonNode attackPreview(const CPlayerBattleCallback & battle, const CStack * attacker, const CStack * target, BattleHex from, int distance, bool shot)
+{
+	BattleAttackInfo info(attacker, target, distance, shot);
+	info.attackerPos = from;
+	DamageEstimation retaliation;
+	const auto estimate = battle.battleEstimateDamage(info, &retaliation);
+	JsonNode result;
+	result["damage_min"].Integer() = estimate.damage.min;
+	result["damage_max"].Integer() = estimate.damage.max;
+	result["kills_min"].Integer() = estimate.kills.min;
+	result["kills_max"].Integer() = estimate.kills.max;
+	if(shot)
+		result["penalty"].Bool() = battle.battleHasShootingPenalty(attacker, target->getPosition());
+	else
+	{
+		result["retaliation_min"].Integer() = retaliation.damage.min;
+		result["retaliation_max"].Integer() = retaliation.damage.max;
+	}
+	return result;
 }
 }
 
@@ -352,6 +541,172 @@ bool battleActionAccepted(const IGameInfoCallback & game, const CPlayerBattleCal
 	return false;
 }
 
+namespace
+{
+void addBattleSpell(BattleTurnOptions & options, const IGameInfoCallback & game, const CPlayerBattleCallback & battle,
+	const CStack * actor, const CSpell * spell)
+{
+	const bool creature = actor != nullptr;
+	const auto mode = creature ? spells::Mode::CREATURE_ACTIVE : spells::Mode::HERO;
+	const spells::Caster * caster = actor;
+	if(!actor)
+		caster = battle.battleGetMyHero();
+	if(!spell->isCombat() || !spell->canBeCast(&battle, mode, caster))
+		return;
+
+	const SpellID id(spell->getIndex());
+	spells::BattleCast cast(&battle, caster, mode, spell);
+	const auto mechanics = spell->battleMechanics(&cast);
+	const auto types = mechanics->getTargetTypes();
+	JsonNode entry;
+	entry["id"].Integer() = id.getNum();
+	entry["name"].String() = spell->getJsonKey();
+	if(!actor)
+		entry["cost"].Integer() = battle.battleGetSpellCost(spell, battle.battleGetMyHero());
+
+	auto offer = [&](const battle::Target & target, const battle::Unit * unit)
+	{
+		const auto action = actor ? BattleAction::makeUnitSpell(actor, target, id) : BattleAction::makeHeroSpell(options.mySide, target, id);
+		if(!battleActionAccepted(game, battle, action))
+			return;
+		const int hex = target.back().hexValue.toInt();
+		const int64_t source = target.size() > 1 ? static_cast<int64_t>(target.front().unitValue->unitId()) : -1;
+		if(!options.casts.emplace(BattleTurnOptions::CastKey{creature, id.getNum(), hex, source}, action).second)
+			return;
+
+		JsonNode item;
+		item["hex"].Integer() = hex;
+		// Several corpses can share a hex. The spell effect selects the eligible one.
+		if(unit && !unit->alive())
+		{
+			const auto affected = mechanics->getAffectedStacks(target);
+			const auto hit = std::ranges::find_if(affected, [&](const CStack * stack)
+			{
+				return stack && stack->coversPos(target.back().hexValue);
+			});
+			unit = hit == affected.end() ? nullptr : *hit;
+		}
+		if(unit)
+			item["unit"].Integer() = unit->unitId();
+		if(source >= 0)
+			item["source_unit"].Integer() = source;
+		// Mines and Fire Wall deal damage later, when the obstacle triggers.
+		if(spell->isDamage() && spell->isNegative())
+		{
+			const auto estimate = battle.getSpellEffectValue(spell, caster, mode, target);
+			item["damage"].Integer() = -estimate->hpDelta;
+			item["kills"].Integer() = -estimate->unitsDelta;
+			std::set<int64_t> affected;
+			for(const auto * hit : mechanics->getAffectedStacks(target))
+				if(hit)
+					affected.insert(hit->unitId());
+			if(!unit || affected.size() > 1)
+			{
+				item["hits"].Vector();
+				for(auto hit : affected)
+					item["hits"].Vector().emplace_back(hit);
+			}
+		}
+		entry["targets"].Vector().push_back(std::move(item));
+	};
+
+	// Mirror the client's clicks. A two-step spell locks the first unit by ID.
+	const auto stacks = battle.battleGetAllStacks();
+	auto finish = [&](battle::Target target)
+	{
+		target.emplace_back();
+		if(types.back() == spells::AimType::CREATURE)
+		{
+			for(const auto * unit : stacks)
+			{
+				target.back() = battle::Destination(unit->getPosition());
+				offer(target, unit);
+			}
+		}
+		// BaseMechanics normalizes obstacle clicks to locations. Only probe visible obstacles.
+		else if(spell->getTargetType() == spells::AimType::OBSTACLE || types.back() == spells::AimType::OBSTACLE)
+		{
+			const auto & terrain = options.message["terrain"];
+			for(const auto & kind : {"blocked", "spell", "moat"})
+				for(const auto & hex : terrain[kind].Vector())
+				{
+					target.back() = battle::Destination(BattleHex(hex.Integer()));
+					offer(target, nullptr);
+				}
+		}
+		else
+		{
+			for(int i = 0; i < GameConstants::BFIELD_SIZE; ++i)
+			{
+				const BattleHex hex(i);
+				if(!hex.isAvailable())
+					continue;
+				target.back() = battle::Destination(hex);
+				offer(target, nullptr);
+			}
+		}
+	};
+	if(types.empty() || types.front() == spells::AimType::NOTHING)
+		offer({battle::Destination()}, nullptr);
+	else if(types.size() == 1)
+		finish({});
+	else if(types.size() == 2 && types.front() == spells::AimType::CREATURE)
+	{
+		for(const auto * unit : stacks)
+		{
+			if(battle.battleGetUnitOrCorpseByPos(unit->getPosition()) != unit)
+				continue;
+			battle::Target first{battle::Destination(unit)};
+			if(mechanics->canBeCastAt(first))
+				finish(first);
+		}
+	}
+	if(!entry["targets"].Vector().empty())
+		options.message[actor ? "unit_spells" : "spells"].Vector().push_back(std::move(entry));
+}
+
+void addCreatureSpells(BattleTurnOptions & options, const IGameInfoCallback & game, const CPlayerBattleCallback & battle, const CStack * actor)
+{
+	if(!actor->canCast() || battle.battleTacticDist())
+		return;
+
+	std::set<SpellID> spells;
+	const auto bonuses = actor->getBonusesOfType(BonusType::SPELLCASTER);
+	for(const auto & bonus : *bonuses)
+		if(!bonus->parameters && bonus->subtype.as<SpellID>().hasValue())
+			spells.insert(bonus->subtype.as<SpellID>());
+	// Roll once per stack and round, even if a hero spell causes another observation.
+	CRandomGenerator rng(options.message["battle_id"].Integer() * 7919 + battle.getBattle()->getRound() * 257 + actor->unitId());
+	const auto rolled = battle.getRandomCastedSpell(rng, actor);
+	if(rolled.hasValue())
+		spells.insert(rolled);
+	for(const auto & spell : spells)
+		addBattleSpell(options, game, battle, actor, spell.toSpell());
+
+	if(!actor->hasBonusOfType(BonusType::RANDOM_SPELLCASTER))
+		return;
+	JsonNode entry;
+	entry["id"].Integer() = SpellID::NONE;
+	entry["name"].String() = "random beneficial spell";
+	for(const auto * unit : battle.battleGetAllStacks())
+	{
+		if(!unit->alive() || unit->isGhost())
+			continue;
+		const auto hex = unit->getPosition();
+		const auto action = BattleAction::makeRandomSpell(actor, hex);
+		if(!battleActionAccepted(game, battle, action))
+			continue;
+		options.casts.emplace(BattleTurnOptions::CastKey{true, SpellID::NONE, hex.toInt(), -1}, action);
+		JsonNode item;
+		item["unit"].Integer() = unit->unitId();
+		item["hex"].Integer() = hex.toInt();
+		entry["targets"].Vector().push_back(std::move(item));
+	}
+	if(!entry["targets"].Vector().empty())
+		options.message["unit_spells"].Vector().push_back(std::move(entry));
+}
+}
+
 BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const BattleID & battleID, const CPlayerBattleCallback & battle, const CStack * stack)
 {
 	BattleTurnOptions result;
@@ -364,24 +719,39 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 	message["round"].Integer() = std::max(0, battle.getBattle()->getRound());
 	message["my_side"].String() = sideName(mySide);
 	message["active"].Integer() = stack->unitId();
+	message["terrain"] = battleTerrain(battle);
+	describeBattleHeroes(game, battle, message);
+	std::vector<battle::Units> order;
+	battle.battleGetTurnOrder(order, 0, 1);
+	message["turn_order"].Vector();
+	if(!order.empty())
+		for(const auto * unit : order.front())
+			message["turn_order"].Vector().emplace_back(static_cast<int64_t>(unit->unitId()));
 
 	// Units on the battlefield, and the abilities of each creature among them
 	std::vector<const CStack *> enemies;
 	message["units"].Vector();
+	message["corpses"].Vector();
 	message["abilities"].Struct();
-	for(const auto * unit : battle.battleGetAllStacks())
+	for(const auto * unit : battle.battleGetAllStacks(true))
 	{
-		if(!unit->alive() || unit->isGhost())
+		if(unit->isGhost() || (!unit->alive() && unit->isTurret()))
 			continue;
 		JsonNode entry;
 		entry["id"].Integer() = unit->unitId();
 		entry["creature"].String() = unit->unitType()->getJsonKey();
 		entry["side"].String() = sideName(unit->unitSide());
 		entry["mine"].Bool() = unit->unitSide() == mySide;
+		entry["pos"].Integer() = unit->getPosition().toInt();
+		if(!unit->alive())
+		{
+			message["corpses"].Vector().push_back(std::move(entry));
+			continue;
+		}
 		entry["count"].Integer() = unit->getCount();
 		entry["first_hp_left"].Integer() = unit->getFirstHPleft();
 		entry["total_health"].Integer() = unit->getTotalHealth();
-		entry["pos"].Integer() = unit->getPosition().toInt();
+		entry["available_health"].Integer() = unit->getAvailableHealth();
 		entry["double_wide"].Bool() = unit->doubleWide();
 		entry["shooter"].Bool() = unit->isShooter();
 		entry["speed"].Integer() = unit->getMovementRange();
@@ -391,19 +761,54 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 		entry["max_damage"].Integer() = unit->getMaxDamage(false);
 		entry["waited"].Bool() = unit->waited();
 		entry["turret"].Bool() = unit->isTurret();
+		if(unit->isTurret())
+			for(const auto part : {EWallPart::UPPER_TOWER, EWallPart::KEEP, EWallPart::BOTTOM_TOWER})
+				if(unit->getPosition() == battle.getTowerShooterHex(part))
+					entry["tower_hex"].Integer() = battle.wallPartToBattleHex(part).toInt();
+		if(unit->doubleWide())
+			entry["back_hex"].Integer() = unit->occupiedHex().toInt();
+		entry["hp_per_creature"].Integer() = unit->getMaxHealth();
+		entry["moved"].Bool() = unit->moved();
+		entry["retaliated"].Bool() = unit->counterAttacks.available() < unit->counterAttacks.total();
+		entry["retaliations_left"].Integer() = unit->counterAttacks.isLimited() ? std::max(0, unit->counterAttacks.available()) : -1;
+		if(unit->isShooter())
+		{
+			entry["shots_left"].Integer() = unit->shots.isLimited() ? unit->shots.available() : -1;
+			entry["melee_blocked"].Bool() = !unit->isTurret() && !unit->canShootBlocked() && battle.battleIsUnitBlocked(unit);
+		}
+		for(const auto & effect : unit->activeSpells())
+		{
+			const auto bonuses = unit->getBonuses(Selector::source(BonusSource::SPELL_EFFECT, BonusSourceID(effect)));
+			if(!bonuses->empty())
+				entry["effects"][effect.getSpellID().toSpell()->getJsonKey()].Integer() = bonuses->front()->turnsRemain;
+		}
 		message["units"].Vector().push_back(entry);
-		JsonNode & abilities = message["abilities"][unit->unitType()->getJsonKey()];
+		const auto & key = unit->unitType()->getJsonKey();
+		JsonNode & abilities = message["abilities"][key];
 		if(abilities.isNull())
-			for(const auto & ability : GameReference::creatureAbilities(*unit->unitType()))
+		{
+			std::set<std::string> keys;
+			abilities.Vector();
+			for(const auto & ability : GameReference::creatureAbilities(*unit->unitType(), &keys))
 				abilities.Vector().emplace_back(ability);
+			for(const auto & ability : keys)
+				message["ability_keys"][key].Vector().emplace_back(ability);
+		}
 		if(unit->unitSide() != mySide && unit->isValidTarget())
 			enemies.push_back(unit);
 	}
 
 	// What the active unit can do; the reply is checked against these before it is sent
-	BattleHexArray reachable = battle.battleGetAvailableHexes(stack, true);
+	ReachabilityInfo reach;
+	BattleHexArray reachable;
+	if(stack->getPosition().isValid())
+	{
+		reach = battle.getReachability(stack);
+		reachable = battle.battleGetAvailableHexes(reach, stack, true);
+	}
 	BattleHexArray standable = reachable;
-	standable.insert(stack->getPosition());
+	if(stack->getPosition().isValid())
+		standable.insert(stack->getPosition());
 
 	message["moves"].Vector();
 	for(const auto & hex : reachable)
@@ -435,6 +840,7 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 			JsonNode entry;
 			entry["target"].Integer() = enemy->unitId();
 			entry["from"].Integer() = from.toInt();
+			entry["preview"] = attackPreview(battle, stack, enemy, from, reach.distances.at(from.toInt()), false);
 			message["melee"].Vector().push_back(entry);
 		}
 	}
@@ -447,6 +853,7 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 			if(!battle.battleCanShoot(stack, enemy->getPosition()) || !battleActionAccepted(game, battle, BattleAction::makeRangedAttack(stack, enemy)))
 				continue;
 			result.ranged.insert(enemy->unitId());
+			message["shot_previews"][std::to_string(enemy->unitId())] = attackPreview(battle, stack, enemy, stack->getPosition(), 0, true);
 			message["ranged"].Vector().emplace_back(static_cast<int64_t>(enemy->unitId()));
 		}
 	}
@@ -456,48 +863,22 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 	message["can_wait"].Bool() = result.canWait;
 	message["can_retreat"].Bool() = result.canRetreat;
 
-	// Hero spells that can be cast now, with the unit hexes each one can target
+	const int surrenderCost = battle.battleGetSurrenderCost();
+	result.canSurrender = surrenderCost >= 0 && battleActionAccepted(game, battle, BattleAction::makeSurrender(mySide));
+	message["can_surrender"].Bool() = result.canSurrender;
+	if(surrenderCost >= 0)
+		message["surrender_cost"].Integer() = surrenderCost;
+
 	message["spells"].Vector();
-	const CGHeroInstance * hero = battle.battleGetMyHero();
-	if(hero)
+	message["unit_spells"].Vector();
+	if(const auto * hero = battle.battleGetMyHero())
 	{
 		message["hero_mana"].Integer() = hero->mana;
-		if(battle.battleCanCastSpell(hero, spells::Mode::HERO) == ESpellCastProblem::OK)
-		{
+		if(message["hero"]["can_cast_this_round"].Bool())
 			for(const auto * spell : LIBRARY->spellh->getObjects())
-			{
-				if(!spell->isCombat() || !spell->canBeCast(&battle, spells::Mode::HERO, hero))
-					continue;
-				spells::BattleCast cast(&battle, hero, spells::Mode::HERO, spell);
-				auto mechanics = spell->battleMechanics(&cast);
-				JsonNode entry;
-				entry["id"].Integer() = spell->getIndex();
-				entry["name"].String() = spell->getJsonKey();
-				entry["cost"].Integer() = battle.battleGetSpellCost(spell, hero);
-				entry["targets"].Vector();
-				for(const auto * unit : battle.battleGetAllStacks())
-				{
-					if(!unit->alive() || unit->isGhost())
-						continue;
-					spells::detail::ProblemImpl problem;
-					battle::Target target = {battle::Destination(unit->getPosition())};
-					if(!mechanics->canBeCastAt(target, problem))
-						continue;
-					if(!battleActionAccepted(game, battle, BattleAction::makeHeroSpell(mySide, target, SpellID(spell->getIndex()))))
-						continue;
-					if(result.spellTargets[spell->getIndex()].insert(unit->getPosition().toInt()).second)
-					{
-						JsonNode t;
-						t["hex"].Integer() = unit->getPosition().toInt();
-						t["unit"].Integer() = unit->unitId();
-						entry["targets"].Vector().push_back(t);
-					}
-				}
-				if(!entry["targets"].Vector().empty())
-					message["spells"].Vector().push_back(entry);
-			}
-		}
+				addBattleSpell(result, game, battle, nullptr, spell);
 	}
+	addCreatureSpells(result, game, battle, stack);
 
 	return result;
 }
@@ -569,16 +950,24 @@ BattleTurnOptions::Decision BattleTurnOptions::decideListed(const JsonNode & rep
 			return invalid("cannot retreat");
 		return unitAction(BattleAction::makeRetreat(mySide));
 	}
-	if(type == "cast")
+	if(type == "surrender")
 	{
-		int spellID = static_cast<int>(reply["spell"].Integer());
-		int hex = static_cast<int>(reply["target_hex"].Integer());
-		auto it = spellTargets.find(spellID);
-		if(it == spellTargets.end() || !it->second.count(hex))
+		if(!canSurrender)
+			return invalid("cannot surrender");
+		return unitAction(BattleAction::makeSurrender(mySide));
+	}
+	if(type == "cast" || type == "unit_cast")
+	{
+		const auto & source = reply["source_unit"];
+		if(reply["spell"].getType() != JsonNode::JsonType::DATA_INTEGER || reply["target_hex"].getType() != JsonNode::JsonType::DATA_INTEGER
+			|| (!source.isNull() && (source.getType() != JsonNode::JsonType::DATA_INTEGER || source.Integer() < 0)))
+			return invalid("invalid spell or destination");
+		const bool creature = type == "unit_cast";
+		const auto it = casts.find({creature, reply["spell"].Integer(), reply["target_hex"].Integer(), source.isNull() ? -1 : source.Integer()});
+		if(it == casts.end())
 			return invalid("spell or target not available");
-		battle::Target target = {battle::Destination(BattleHex(hex))};
-		decision.kind = Kind::HERO_SPELL;
-		decision.action = BattleAction::makeHeroSpell(mySide, target, SpellID(spellID));
+		decision.kind = creature ? Kind::UNIT_ACTION : Kind::HERO_SPELL;
+		decision.action = it->second;
 		return decision;
 	}
 	if(type == "auto")

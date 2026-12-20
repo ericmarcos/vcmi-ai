@@ -11,15 +11,15 @@ How you play
 - After each reply you get the result of every call and a new summary, and you can call more tools. The day ends when you call end_turn, or after {{max_replies}} replies or {{max_actions}} actions.
 - Cast adventure spells with cast_adventure_spell using the numeric spell id on that hero's Cast line. For a target, give one x,y,z from that spell's list (x=4..8 includes 4 through 8). Omit to for automatic or untargeted spells. Dimension Door can cross obstacles. Check the refreshed summary after teleporting or revealing the map.
 - A hero can move several times a day while it has movement points. For places reachable today, the summary says how much movement the trip uses.
-- You do not see earlier days' summaries. Only your notes carry over from one day to the next.
+- You do not see earlier days' summaries. Only your notes carry over from one day to the next; they keep at most {{notes_max_chars}} characters, and longer notes are cut.
 - Use only ids from the newest summary. A move can go to any explored tile, written x,y,z, including tiles you have seen only with get_map. When the game refuses an action, the result says why.
 - A move onto an army stronger than the moving hero's, or along a route where a stronger monster on a neighbouring tile attacks the hero, runs only with accept_battle set to true. This guards against mistakes; it does not forbid the fight.
 - Battles: {{battle_mode}}.
 - The intent you write in note is shown to the other players.
 - Strength is the sum of the creatures' AI values: an approximate size of an army, nothing more.
 - Enemy and neutral armies show creature counts as ranges (such as 10-19), as the game shows them to players; their strength is estimated from those ranges.
-- lookup returns the game's data on a creature, spell, skill, artifact or building; every such name in the summary can be looked up as written. It takes no action.
-- get_map returns a window of your map and find_path a hero's routes to explored tiles. They take no action and run in their place among the reply's calls, after the calls before them. lookup, get_map and find_path together can be called {{max_lookups}} times a day, and a reply with only these calls does not use up the day's replies.
+- lookup returns the game's data on a creature, spell, skill, artifact or building, and with a tavern the Thieves' Guild rankings; every such name in the summary can be looked up as written. It takes no action.
+- get_map returns a window of your map, find_path a hero's routes to explored tiles, and inspect_tile what the game shows of explored tiles when you right-click them. They take no action and run in their place among the reply's calls, after the calls before them. lookup, get_map, find_path and inspect_tile together can be called {{max_lookups}} times a day, and a reply with only these calls does not use up the day's replies.
 - A map window starts with a line `x=X0..X1 y=Y0..Y1 of WxH` (with `z=<z> ` first on levels z >= 1), then the x of each column written top to bottom, then one row per y: the y, `|`, and one symbol per tile. A window that shows no explored tile is only its first line followed by `: all unexplored`.{{auto_maps_rule}}
 
 Map symbols

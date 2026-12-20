@@ -2,7 +2,7 @@
 // Edit and restart the game to tune them; no rebuild needed. See docs/ai/PLAN-ai-opponents.md (W6, D10).
 // "version" goes into every transcript line, so change it whenever a prompt or template changes.
 {
-	"version" : "chat-v14",
+	"version" : "chat-v20",
 
 	"prompts" : {
 		"rules" : "config/ai/prompts/rules.txt",
@@ -21,18 +21,21 @@
 
 	"limits" : {
 		"maxObjects" : 60,          // known places listed in a turn summary (towns and enemy heroes not counted)
-		"maxPlacesPerKind" : 8,     // places listed per kind of object, nearest first
+		"maxPlacesPerKind" : 8,     // places listed per kind of object, nearest first; kinds take turns until maxObjects
 		"maxFrontierPerHero" : 8,   // exploration tiles listed per hero, one per direction
 		"maxPlanSteps" : 30,        // actions per day
 		"maxRepliesPerDay" : 8,     // chat calls per day: after each reply the results go back and the model goes on
 		"planMaxTokens" : 2000,
 		"replanMaxTokens" : 1200,   // each later reply of a day
 		"dialogMaxTokens" : 300,
+		"dialogLookups" : 2,         // lookup calls a dialog may make before it answers
+		"maxEventLines" : 25,        // event lines in a summary ("Yesterday:", "Since your last reply:"); older ones are counted
 		"battleMaxTokens" : 300,
 		"notesMaxChars" : 800,      // memory kept between turns (and in the save)
-		"maxLookupsPerDay" : 24,    // lookup, get_map and find_path calls a day; replies that only make them don't count against maxRepliesPerDay
+		"maxLookupsPerDay" : 24,    // lookup, get_map, find_path and inspect_tile calls a day; replies that only make them don't count against maxRepliesPerDay
 		"lookupMaxChars" : 1500,    // a longer lookup result is cut
 		"mapMaxChars" : 20000,      // a longer get_map or find_path reply is refused whole (map format 1)
+		"inspectMaxChars" : 6000,   // a longer inspect_tile reply is refused whole
 		"minimapCells" : 24,        // minimap cells across the longer side of the map, in every state's "map"
 		// Automatic maps of map format 1 (docs/ai/PLAN-ascii-map.md, Part 3)
 		"autoMaps" : 1,             // 1 = windows around the heroes and towns and a minimap in each chat summary, and the adventure map in each adventure decision request; 0 = neither
@@ -40,6 +43,7 @@
 		"mapMergeMax" : 31,         // overlapping windows merge while the merged one fits in this many tiles across
 		"decisionMapMaxTiles" : 10368, // decision models get the whole map up to this many tiles (all levels), else windows and minimaps
 		"intentMaxChars" : 240,     // the intent shown in the in-game chat
+		"battleLookups" : 2,       // lookup calls per active stack decision
 		"battleOptions" : 32,       // battle options offered per unit turn, after pruning
 		"battleRatioToEngage" : 1.0, // chat models: a move onto an army stronger than this times the hero's needs accept_battle
 
@@ -59,16 +63,23 @@
 
 	// One line per item of a turn summary; {field} is replaced by the item's value
 	"lines" : {
-		"hero" : "#{id} {name}: at {pos}, level {level}, movement {movement}, mana {mana}, army {army} (strength {strength}){in_town}",
-		"heroDetails" : "  {primary}; skills: {skills}; spells: {spells}; artifacts: {artifacts}",
+		"hero" : "#{id} {name}: at {pos}, level {level}{next_level}, movement {movement} of {max_movement}, mana {mana} of {max_mana}{morale_luck}, army {army} ({slots} slots, strength {strength}){in_town}",
+		"heroDetails" : "  {primary}; specialty {specialty}; skills: {skills}; spells: {spells}; artifacts: {artifacts}{backpack}{buffs}",
 		"town" : "#{id} {name} ({faction}) at {pos}: garrison {garrison}{visiting}{built_today}",
 		"townBuilt" : "  built: {buildings}; hiring a hero: {hire}",
+		"townMageGuild" : "  mage guild spells: {spells}",
+		"tavernHero" : "  tavern hero {name} (hero_index {index}, {hero_class}, level {level}, specialty {specialty}): {primary}; skills: {skills}; army {army} (strength {strength})",
 		"townBuild" : "  can build: {buildings}",
 		"townRecruit" : "  can recruit: {creatures}",
+		"townForSale" : "  for sale: {items}",
+		"upgrades" : "  can upgrade: {upgrades}",                // [slot] stacks of a hero or town that can be upgraded where they are
+		"market" : "selling 1 gets gold: {sell}; buying 1 costs gold: {buy}", // other pairs trade at their own rates
+		"puzzle" : "Puzzle map: {revealed}% uncovered by the obelisks you visited{grail}",
 		"object" : "{place} at {pos}{strength}: {reach}",
 		"explore" : "{direction}: towards {pos}, {unexplored} unexplored tiles around it: {reach}",
 		"threat" : "{what} at {pos}: {army}, strength {strength}: {distance}",
 		"lastTurn" : "- {text}",
+		"targets" : "Special victory and defeat conditions of this map:\n{targets}",
 		"autoMaps" : "Your map around your heroes and towns, then a minimap of each level:\n{maps}" // with limits.autoMaps 1
 	},
 
@@ -76,10 +87,13 @@
 	"tools" : {
 		"note" : "The intent of this day in one plain sentence (shown to the other players) and your notes for later days. Notes replace the previous ones; only they carry over to the next day. Takes no action.",
 		"move_accept_battle" : "true to let this move start a battle against an army stronger than the hero's: a monster, an enemy hero or a town on the destination, or a visible monster that attacks the hero from a neighbouring tile on the way. Without it such a move is skipped. A guard against mistakes, not a rule of the game",
-		"lookup" : "The game's data on a creature, spell, skill, artifact or building: a creature's stats, abilities, cost and upgrades; a spell's mana cost and effect at each school level; a skill's or artifact's effects; a building's cost, effects, whether it is built, its unbuilt requirements and their costs, and what requires it. Use it when you need more information about something the summary names, such as the creatures of an army you might fight, a spell you might cast or a building you might build. Takes no action.",
+		"lookup" : "The game's data on a creature, spell, skill, artifact or building: a creature's stats, abilities, cost and upgrades; a spell's mana cost and effect at each school level; a skill's or artifact's effects; a building's cost, effects, whether it is built, its unbuilt requirements and their costs, and what requires it; with name \"all\", the next unbuilt building in each town hall box with its cost and direct requirements. Use it when you need more information about something the summary names, such as the creatures of an army you might fight, a spell you might cast or a building you might build. With a tavern, kind thieves_guild shows the rankings of the players in the Thieves' Guild window; each tavern you own shows more of them. Takes no action.",
 		"get_map" : "A window of your map as text, one character per tile (the symbols are in the system message). With x0, y0, x1, y1 (inclusive, clamped to the map) and z, that rectangle; without bounds, the area around your first hero, or the whole level on maps of at most 60x60. z is required with bounds on maps with more than one level. Shows what you have explored, as it is now. Takes no action.",
-		"find_path" : "The route of one of your heroes to explored tiles, as the game's pathfinder finds it now: whether each is reachable, the movement points it costs, the day it arrives on (0 = today) and the tiles it steps on, portal entrances and exits included. Give x, y (and z on maps with more than one level), or targets: a list of 1 to 20 tiles. Takes no action.",
+		"find_path" : "The route of one of your heroes to explored tiles, as the game's pathfinder finds it now: whether each is reachable, the movement points it costs, the day it arrives on (0 = today) and the tiles it steps on, portal entrances and exits included. Also day_stops, the tile where the hero ends each day before the day it arrives, and battles: visible opponents on the route, with the tile and day of each battle. An opponent marked optional guards an object and can be declined. In a reply for targets, these two are in details, one entry per target that has any. Give x, y (and z on maps with more than one level), or targets: a list of 1 to 20 tiles. Takes no action.",
+		"inspect_tile" : "What the game shows of explored tiles when you right-click them: the terrain and its movement cost, the road, each object on the tile (type, owner, whether you or which of your heroes visited it, the text and items of its window: a scouted bank's guards, a dwelling's creatures, a hut's quest, and the like; for heroes and towns what their info window shows), and guarded_by: the ids of the monsters that attack a hero stepping onto the tile. Give x, y (and z on maps with more than one level), or tiles: a list of 1 to 10 tiles. Takes no action.",
 		"answer" : "Answer the question with one of the listed values.",
+		"recruit_creatures" : "Recruit creatures at the dwelling the hero visits: for each kind listed, how many to recruit (0 or left out: none). Each creature costs the listed price; a new creature type needs a free army slot. War machines use equipment slots.",
+		"dialog_lookup" : "Look up creature stats, costs and abilities, spell costs and effects, or skill and artifact effects before choosing.",
 		"battle_action" : "Choose what the active unit does now."
 	}
 }

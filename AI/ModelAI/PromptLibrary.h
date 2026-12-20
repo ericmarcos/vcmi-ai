@@ -49,6 +49,7 @@ public:
 	static std::string fill(const std::string & format, const std::map<std::string, std::string> & values);
 
 	/// Values of the rules prompt from a protocol v2 "game" object (PlayerView::describeGame): player,
-	/// opponents, map_size, victory, defeat, days_without_town_rule, day_limit, hero_cap, hero_cost, buildings_per_day
+	/// opponents, map_size, map_description, victory, defeat, days_without_town_rule, day_limit, hero_cap, hero_cost,
+	/// buildings_per_day, movement_points, sea_movement_points, base_cost, terrain_costs, road_costs, mana_per_day, boat_cost
 	static std::map<std::string, std::string> gameValues(const JsonNode & game, const std::string & player);
 };

@@ -107,10 +107,11 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		std::map<std::string, std::string> callResults; ///< chat models: tool call id -> what came of it
 		size_t eventsSent = 0; ///< chat models: turnEvents already shown to the model this day
 		bool ended = false; ///< chat models: the model called end_turn
-		int lookups = 0; ///< chat models: queries (lookup, get_map, find_path) accepted this day, those still waiting to run included
-		int lookupsRun = 0; ///< chat models: lookup, get_map and find_path calls run this day, counted like the statistics
+		int lookups = 0; ///< chat models: queries (lookup and map queries) accepted this day, those still waiting to run included
+		int lookupsRun = 0; ///< chat models: lookup calls run this day, counted like the statistics
 		int mapQueriesRun = 0;
 		int pathQueriesRun = 0;
+		int tileQueriesRun = 0;
 		bool lookupsOnly = false; ///< chat models: the last reply only looked things up, so the summary it saw is still current
 		bool noteOnly = false; ///< chat models: the last reply was the day's first one with only a note, so the summary it saw is still current
 		bool noteOnlyUsed = false; ///< chat models: a note-only reply already went uncounted this day
@@ -150,6 +151,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	int64_t lookups = 0; ///< lookup calls run (answered, possibly with an error); budget refusals and dropped calls not included
 	int64_t mapQueries = 0; ///< get_map calls run, counted like lookups
 	int64_t pathQueries = 0; ///< find_path calls run, counted like lookups
+	int64_t tileQueries = 0; ///< inspect_tile calls run, counted like lookups
 	int64_t fallbackActions = 0;
 	int64_t fallbackTurns = 0;
 	int64_t turns = 0;
@@ -203,7 +205,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	void stopModels(const std::string & reason);
 
 	// Chat turns
-	JsonNode chooseChatAction(const JsonNode & state);
+	JsonNode chooseChatAction(const JsonNode & state, const std::string & interruption);
 	/// Asks for a plan (reason empty) or a re-plan; false if no usable plan came back
 	/// Chat models play a day as a tool loop: the first call gets the day's summary; each later call
 	/// gets the results of the previous reply's tool calls and a new summary. False if the call failed.
@@ -212,8 +214,13 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	bool continueDay(const JsonNode & state, const std::string & interruption);
 	bool askForActions(const JsonNode & state, const ChatObservation & observation, const std::string & purpose);
 	bool lookupsLeft() const;
-	/// The result of a lookup call: the game data asked for, or why it was refused
+	/// The result of a lookup call of the turn: the game data asked for, or why it was refused
 	std::string answerLookup(const PlanStep & step);
+	/// The game data a lookup query ({kind, name, town}) asks for, cut to lookupMaxChars; any thread, game-state lock released
+	void appendLookupResults(JsonNode & messages, const AiRouter::ChatResponse & response, int & remainingLookups, const std::string & context, int round);
+	std::string lookupText(const JsonNode & query);
+	/// The scripted answer to a dwelling's "recruit" question
+	static JsonNode autoRecruit(const JsonNode & question);
 	/// The reply to a get_map or find_path call for the state the step runs in
 	AICore::MapReply answerMapQuery(const JsonNode & state, const PlanStep & step);
 	/// Ids of the visible monsters that attack the hero on today's part of the route of a move

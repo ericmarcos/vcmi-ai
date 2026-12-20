@@ -154,16 +154,31 @@ struct RouteStep
 	int3 tile; ///< the tile stepped onto, or the exit of a teleport
 	int charge = 0; ///< movement points
 	int day = 0; ///< 0 is today
+	bool battle = false; ///< the step starts a battle (the engine's route only)
+	bool visit = false; ///< object visits can also offer combat with guards
 };
 using Route = std::optional<std::vector<RouteStep>>;
 
 /// The `find_path` tool. heroTile: the tile of the player's hero named by `hero`, if it is one;
 /// explored: whether the player explored a tile; route: the engine's route to a tile, called only for
 /// explored tiles other than the hero's own. Nothing is looked up for a rejected request.
+/// battles: if given, the battles of a found route as a JSON list; then each reachable target gets the envelope
+/// fields "day_stops" (where the hero ends each day before the last) and "battles", when not empty: on the
+/// result of a single target, or as {x, y, z, day_stops?, battles?} items of a top-level "details" list in a batch.
+/// They are VCMI's additions outside map format 1 and count towards maxChars
 MapReply findPath(int width, int height, int levels, const JsonNode & args, size_t maxChars,
 	const std::function<std::optional<int3>(const JsonNode & hero)> & heroTile,
 	const std::function<bool(const int3 &)> & explored,
-	const std::function<Route(const int3 &)> & route);
+	const std::function<Route(const int3 &)> & route,
+	const std::function<JsonNode(const std::vector<RouteStep> &)> & battles = {});
+/// The tile where a route's hero ends each day before the day of its last step, from day 0
+std::vector<int3> dayStops(const int3 & start, const std::vector<RouteStep> & route);
+/// The `inspect_tile` tool: one tile (x, y, and z on maps with more than one level) or `tiles`, a list of 1 to 10.
+/// explored: whether the player explored a tile; describe: what the player sees of an explored tile.
+/// A single unexplored tile is refused; in a list it gets an error entry
+MapReply inspectTiles(int width, int height, int levels, const JsonNode & args, size_t maxChars,
+	const std::function<bool(const int3 &)> & explored,
+	const std::function<JsonNode(const int3 &)> & describe);
 /// The result of one `find_path` target, fields in the order of the format
 std::string pathResultJson(const int3 & start, const int3 & target, const Route & route);
 

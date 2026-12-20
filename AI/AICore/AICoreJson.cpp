@@ -11,6 +11,7 @@
 #include "AICoreJson.h"
 
 #include "../../lib/CCreatureHandler.h"
+#include "../../lib/constants/StringConstants.h"
 #include "../../lib/gameState/InfoAboutArmy.h"
 #include "../../lib/mapObjects/army/CCreatureSet.h"
 #include "../../lib/ResourceSet.h"
@@ -19,6 +20,14 @@
 
 namespace AICore
 {
+JsonNode primaryToJson(const std::vector<si32> & values)
+{
+	JsonNode result;
+	for(size_t i = 0; i < NPrimarySkill::names.size() && i < values.size(); ++i)
+		result[NPrimarySkill::names[i]].Integer() = values[i];
+	return result;
+}
+
 JsonNode tileToJson(const int3 & tile)
 {
 	JsonNode result;

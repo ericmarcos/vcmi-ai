@@ -23,7 +23,14 @@
 #include "../../lib/spells/adventure/RemoveObjectEffect.h"
 #include "../../lib/spells/adventure/SummonBoatEffect.h"
 #include "../../lib/spells/adventure/TownPortalEffect.h"
+#include "../../lib/entities/artifact/ArtifactUtils.h"
+#include "../../lib/entities/artifact/CArtifact.h"
+#include "../../lib/entities/artifact/CArtifactInstance.h"
 #include "../../lib/entities/building/CBuilding.h"
+#include "../../lib/entities/ResourceTypeHandler.h"
+#include "../../lib/gameState/UpgradeInfo.h"
+#include "../../lib/mapObjects/IMarket.h"
+#include "../../lib/networkPacks/ArtifactLocation.h"
 #include "../../lib/entities/faction/CTown.h"
 #include "../../lib/IGameSettings.h"
 #include "../../lib/constants/NumericConstants.h"
@@ -80,6 +87,8 @@ int ActionExecutor::moveStacks(CCallback & cc, const CArmedInstance * from, cons
 	{
 		--left;
 		const CreatureID creature = stack->getCreature()->getId();
+		// A synchronous merge may remove the source stack before the callback returns.
+		const int count = stack->getCount();
 		const SlotID destination = slotFor(creature);
 		if(!destination.validSlot())
 			continue;
@@ -87,10 +96,10 @@ int ActionExecutor::moveStacks(CCallback & cc, const CArmedInstance * from, cons
 		if(lastOfArmy)
 		{
 			// a hero can't be left without troops: one creature stays
-			if(stack->getCount() < 2)
+			if(count < 2)
 				continue;
-			cc.splitStack(from, to, slot, destination, plannedCount[destination] + stack->getCount() - 1);
-			plannedCount[destination] += stack->getCount() - 1;
+			plannedCount[destination] += count - 1;
+			cc.splitStack(from, to, slot, destination, plannedCount[destination]);
 		}
 		else
 		{
@@ -98,7 +107,7 @@ int ActionExecutor::moveStacks(CCallback & cc, const CArmedInstance * from, cons
 				cc.mergeStacks(from, to, slot, destination);
 			else
 				cc.swapCreatures(from, to, slot, destination);
-			plannedCount[destination] += stack->getCount();
+			plannedCount[destination] += count;
 		}
 		planned[destination] = creature;
 		++moved;
@@ -138,7 +147,8 @@ const std::vector<ActionDefinition> & ActionExecutor::definitions()
 			 {"to", "tile", false, "spell target x,y,z from the caster's list; omit for automatic or untargeted spells"}}},
 		{"build", "Build a structure in one of our towns (one per town per day).",
 			{{"town", "town", true, "id of our town"}, {"building", "building", true, "building id"}}},
-		{"recruit", "Recruit creatures in one of our towns into its garrison (use transfer_army afterwards to give them to the visiting hero).",
+		{"recruit", "Recruit creatures in one of our towns into its garrison, or into the visiting hero when the garrison has no slot for them "
+			"(use transfer_army or transfer_stack afterwards to give them to the visiting hero).",
 			{{"town", "town", true, "id of our town"}, {"creature", "creature", true, "creature id"},
 			 {"amount", "count", true, "how many; capped by what is available and affordable"}}},
 		{"recruit_hero", "Hire a hero in the tavern of one of our towns (2500 gold).",
@@ -155,6 +165,34 @@ const std::vector<ActionDefinition> & ActionExecutor::definitions()
 			{{"town", "town", true, "id of our town"}}},
 		{"leave_army", "Leave a visiting hero's troops in its town's garrison; the hero keeps its strongest stack.",
 			{{"town", "town", true, "id of our town"}, {"hero", "hero", true, "id of the hero visiting it"}}},
+		{"trade_resources", "Trade resources at a marketplace of our towns, or at a market one of our heroes stands on (such as a Trading Post). "
+			"Sells whole lots of sell at the market's rate until at least amount of buy is bought, or as many lots as we have.",
+			{{"market", "object", true, "id of the town or market"}, {"sell", "resource", true, "resource to sell"},
+			 {"buy", "resource", true, "resource to buy"}, {"amount", "count", true, "how much of buy to get"}}},
+		{"upgrade_creature", "Upgrade a whole stack of one of our heroes or towns where the game allows it "
+			"(a town with the upgraded dwelling built, or a Hill Fort the hero stands on).",
+			{{"army", "army", true, "id of our hero or town"}, {"slot", "slot", true, "army slot of the stack"},
+			 {"creature", "creature", false, "id of the upgraded creature, when the stack has more than one upgrade"}}},
+		{"split_stack", "Move some creatures of a stack into another slot of the same army.",
+			{{"army", "army", true, "id of our hero or town"}, {"slot", "slot", true, "army slot of the stack"},
+			 {"count", "count", true, "how many creatures move; fewer than the stack has"},
+			 {"to_slot", "slot", false, "an empty slot, or a slot with the same creature (default: the first empty slot)"}}},
+		{"transfer_stack", "Move creatures between two of our armies that can trade without meeting: "
+			"a town and its visiting or garrison hero, or a town's visiting and garrison heroes. A hero keeps at least one creature.",
+			{{"from", "army", true, "id of our hero or town the creatures leave"}, {"to", "army", true, "id of our hero or town they join"},
+			 {"slot", "slot", true, "slot of the stack in from"}, {"count", "count", false, "how many (default the whole stack)"},
+			 {"to_slot", "slot", false, "slot in to (default: its stack of the same creature, else the first empty slot)"}}},
+		{"dismiss_stack", "Dismiss a stack of one of our heroes or towns; the creatures are lost. A hero keeps at least one stack.",
+			{{"army", "army", true, "id of our hero or town"}, {"slot", "slot", true, "army slot of the stack"}}},
+		{"equip_artifact", "Equip an artifact from a hero's backpack. The artifact in the chosen slot goes to the backpack.",
+			{{"hero", "hero", true, "id of our hero"}, {"artifact", "artifact", true, "artifact in the hero's backpack"},
+			 {"target_slot", "index", false, "equipment slot listed for this artifact (default: first free slot, else first swap)"}}},
+		{"unequip_artifact", "Move an artifact a hero wears into its backpack.",
+			{{"hero", "hero", true, "id of our hero"}, {"artifact", "artifact", true, "artifact the hero wears"}}},
+		{"buy_artifact", "Buy a spellbook at the mage guild, or a war machine at the town building that sells it, for a hero in that town.",
+			{{"hero", "hero", true, "id of our hero in the town"}, {"artifact", "artifact", true, "spellbook or war machine on sale there"}}},
+		{"dig", "Dig for the Grail on the hero's tile. Needs the hero's full movement for the day and uses it all.",
+			{{"hero", "hero", true, "id of our hero"}}},
 		{"end_turn", "End the turn.", {}},
 	};
 	return result;
@@ -194,8 +232,16 @@ std::string ActionExecutor::checkShape(const JsonNode & action)
 			if(!value.isString() || !vstd::contains(std::vector<std::string>{"give", "take", "none"}, value.String()))
 				return "'" + parameter.name + "' must be give, take or none";
 		}
-		else if(!value.isNumber())
-			return "'" + parameter.name + "' must be an integer";
+		else if(parameter.kind == "resource" || parameter.kind == "artifact")
+		{
+			if(!value.isString() || value.String().empty())
+				return "'" + parameter.name + "' must be " + (parameter.kind == "resource" ? "a resource" : "an artifact") + " key";
+		}
+		else if(!value.isNumber() || !(value.Float() >= std::numeric_limits<int32_t>::min() && value.Float() <= std::numeric_limits<int32_t>::max())
+			|| std::trunc(value.Float()) != value.Float())
+			return "'" + parameter.name + "' must be a 32-bit integer";
+		else if(parameter.kind == "count" && value.Integer() < 1)
+			return "'" + parameter.name + "' must be at least 1";
 	}
 	return {};
 }
@@ -239,7 +285,14 @@ std::vector<const CGObjectInstance *> ActionExecutor::visibleAttackersToday(cons
 
 bool ActionExecutor::canBuildNow(const CCallback & cc, const CGTownInstance * town, const BuildingID & building)
 {
-	if(cc.canBuildStructure(town, building) != EBuildingState::ALLOWED)
+	return cc.canBuildStructure(town, building) == EBuildingState::ALLOWED && canBuildWhenAffordable(cc, town, building);
+}
+
+bool ActionExecutor::canBuildWhenAffordable(const CCallback & cc, const CGTownInstance * town, const BuildingID & building)
+{
+	// canBuildStructure checks the day's building before the resources
+	const EBuildingState state = cc.canBuildStructure(town, building);
+	if(state != EBuildingState::ALLOWED && state != EBuildingState::NO_RESOURCES && state != EBuildingState::CANT_BUILD_TODAY)
 		return false;
 	// The checks CGameHandler::buildStructure makes beyond canBuildStructure
 	auto it = town->getTown()->buildings.find(building);
@@ -254,6 +307,17 @@ bool ActionExecutor::canBuildNow(const CCallback & cc, const CGTownInstance * to
 		default:
 			return false;
 	}
+}
+
+const CArmedInstance * ActionExecutor::recruitDestination(const CGTownInstance * town, const CreatureID & creature)
+{
+	const auto * upper = town->getUpperArmy();
+	if(upper->getSlotFor(creature).validSlot())
+		return upper;
+	const auto * visitor = town->getVisitingHero();
+	if(visitor && visitor->getOwner() == town->getOwner() && visitor->getSlotFor(creature).validSlot())
+		return visitor;
+	return nullptr;
 }
 
 std::string ActionExecutor::hireHeroProblem(const CCallback & cc, const CGTownInstance * town)
@@ -291,8 +355,197 @@ bool ActionExecutor::inGarrison(const CGHeroInstance * hero)
 	return hero->getVisitedTown() && hero->getVisitedTown()->getGarrisonHero() == hero;
 }
 
+bool ActionExecutor::canArrange(const CArmedInstance * first, const CArmedInstance * second)
+{
+	// The cases of CGameHandler::isAllowedExchange that need no exchange window
+	if(first == second)
+		return true;
+	auto townOf = [](const CArmedInstance * town, const CArmedInstance * hero)
+	{
+		const auto * t = dynamic_cast<const CGTownInstance *>(town);
+		return t && hero && (t->getVisitingHero() == hero || t->getGarrisonHero() == hero);
+	};
+	if(townOf(first, second) || townOf(second, first))
+		return true;
+	const auto * h1 = dynamic_cast<const CGHeroInstance *>(first);
+	const auto * h2 = dynamic_cast<const CGHeroInstance *>(second);
+	return h1 && h2 && h1->getVisitedTown() && h1->getVisitedTown() == h2->getVisitedTown();
+}
+
+std::vector<std::pair<const IMarket *, const CGHeroInstance *>> ActionExecutor::resourceMarkets(const CCallback & cc)
+{
+	std::vector<std::pair<const IMarket *, const CGHeroInstance *>> result;
+	for(const auto * town : cc.getTownsInfo())
+		if(town->allowsTrade(EMarketMode::RESOURCE_RESOURCE))
+			result.emplace_back(town, nullptr);
+	// A neutral market trades with the hero that visits it (TradeOnMarketplace); the hero stays on its tile
+	for(const auto * hero : cc.getHeroesInfo())
+		for(const auto * object : cc.getVisitableObjs(hero->visitablePos()))
+		{
+			const auto * market = dynamic_cast<const IMarket *>(object);
+			if(!market || object == hero || object->ID == Obj::TOWN || !market->allowsTrade(EMarketMode::RESOURCE_RESOURCE))
+				continue;
+			if(object->getOwner().isValidPlayer() && object->getOwner() != hero->getOwner())
+				continue;
+			result.emplace_back(market, hero);
+		}
+	return result;
+}
+
+std::vector<ArtifactPosition> ActionExecutor::equipSlots(const CGHeroInstance * hero, const ArtifactID & artifact)
+{
+	std::vector<ArtifactPosition> slots;
+	std::vector<ArtifactPosition> swaps;
+	const auto * type = artifact.toArtifact();
+	const auto & byBearer = type->getPossibleSlots();
+	const auto possible = byBearer.find(ArtBearer::HERO);
+	if(possible == byBearer.end())
+		return slots;
+	for(const auto & slot : possible->second)
+	{
+		if(type->canBePutAt(hero, slot))
+		{
+			slots.push_back(slot);
+			continue;
+		}
+		// When the destination is taken its artifact must fit in the source backpack.
+		const auto * info = hero->getSlot(slot);
+		if(!info || !info->getArt() || info->locked || vstd::contains(ArtifactUtils::unmovableSlots(), slot))
+			continue;
+		if(type->canBePutAt(hero, slot, true) && !info->getArt()->getType()->isBig())
+			swaps.push_back(slot);
+	}
+	slots.insert(slots.end(), swaps.begin(), swaps.end());
+	return slots;
+}
+
+bool ActionExecutor::canUnequip(const CGHeroInstance * hero, const ArtifactPosition & slot)
+{
+	const auto * info = hero->getSlot(slot);
+	if(!ArtifactUtils::isSlotEquipment(slot) || !info || !ArtifactUtils::isArtRemovable({slot, *info}))
+		return false;
+	return info->getArt()->getType()->canBePutAt(hero, ArtifactPosition::BACKPACK_START);
+}
+
+std::vector<ArtifactID> ActionExecutor::artifactsForSale(const CCallback & cc, const CGHeroInstance * hero)
+{
+	std::vector<ArtifactID> result;
+	const auto * town = hero->getVisitedTown();
+	if(!town || town->getOwner() != hero->getOwner())
+		return result;
+	// The town window sells a spellbook to its visiting hero, else to its garrison hero
+	const auto * guildHero = town->getVisitingHero() ? town->getVisitingHero() : town->getGarrisonHero();
+	if(guildHero == hero && town->hasBuilt(BuildingID::MAGES_GUILD_1) && !hero->getArt(ArtifactPosition::SPELLBOOK) && !hero->isCampaignYog())
+		result.emplace_back(ArtifactID::SPELLBOOK);
+	// War machines: only visiting heroes may use the blacksmith (CCastleBuildings::enterBlacksmith)
+	if(town->getVisitingHero() != hero)
+		return result;
+	for(const auto & building : town->getBuildings())
+	{
+		const ArtifactID machine = town->getWarMachineInBuilding(building);
+		if(machine.hasValue() && hero->canRecruitWarMachine(machine) && town->isWarMachineAvailable(machine) && !vstd::contains(result, machine))
+			result.push_back(machine);
+	}
+	return result;
+}
+
+std::optional<std::string> ActionExecutor::resolveArtifactKey(const std::string & key, const std::vector<std::string> & items)
+{
+	std::string match;
+	for(const auto & item : items)
+	{
+		if(item == key)
+			return item;
+		const auto colon = item.rfind(':');
+		if(colon == std::string::npos || item.substr(colon + 1) != key)
+			continue;
+		if(!match.empty() && match != item)
+			return std::nullopt;
+		match = item;
+	}
+	return match;
+}
+
+int ActionExecutor::artifactPrice(const ArtifactID & artifact)
+{
+	return artifact == ArtifactID::SPELLBOOK ? GameConstants::SPELLBOOK_GOLD_COST : artifact.toArtifact()->getPrice();
+}
+
 namespace
 {
+/// One of our heroes or towns, or null
+const CArmedInstance * ourArmy(const CCallback & cc, const JsonNode & id)
+{
+	const auto * object = cc.tryGetObj(ObjectInstanceID(static_cast<int32_t>(id.Integer())));
+	if(!object || object->getOwner() != *cc.getPlayerID() || (object->ID != Obj::HERO && object->ID != Obj::TOWN))
+		return nullptr;
+	if(const auto * town = dynamic_cast<const CGTownInstance *>(object); town && town->getGarrisonHero())
+		return nullptr; // The garrison hero is the upper army. The town's own slots are hidden.
+	return dynamic_cast<const CArmedInstance *>(object);
+}
+
+/// An army slot from an action's value; invalid if out of range
+SlotID armySlot(const JsonNode & value)
+{
+	const int64_t slot = value.Integer();
+	return slot >= 0 && slot < GameConstants::ARMY_SIZE ? SlotID(static_cast<int32_t>(slot)) : SlotID();
+}
+
+std::optional<GameResID> resourceByKey(const std::string & key)
+{
+	for(const auto & resource : LIBRARY->resourceTypeHandler->getAllObjects())
+		if(GameResID::encode(resource.getNum()) == key)
+			return resource;
+	return std::nullopt;
+}
+
+/// Moves count creatures from a slot of one army into another army, or into another slot of the same one,
+/// with the requests the garrison window sends; toSlot may be null (a stack of the same creature, else an empty slot)
+JsonNode moveCreatures(CCallback & cc, const CArmedInstance * from, const CArmedInstance * to, SlotID slot, int64_t count, const JsonNode & toSlot)
+{
+	if(!slot.validSlot() || !from->hasStackAtSlot(slot))
+		return errorResult("no stack in that slot");
+	const CCreature * creature = from->getCreature(slot);
+	const int have = from->getStackCount(slot);
+	if(count < 1 || count > have)
+		return errorResult("count must be 1.." + std::to_string(have) + ", the creatures in the stack");
+	if(from != to && count == have && from->stacksCount() == 1 && from->needsLastStack())
+		return errorResult("a hero keeps at least one creature");
+
+	SlotID destination;
+	if(!toSlot.isNull())
+	{
+		destination = armySlot(toSlot);
+		if(!destination.validSlot())
+			return errorResult("to_slot must be 0.." + std::to_string(GameConstants::ARMY_SIZE - 1));
+		if(from == to && destination == slot)
+			return errorResult("to_slot is the stack's own slot");
+		if(to->hasStackAtSlot(destination) && to->getCreature(destination) != creature)
+			return errorResult("to_slot holds another creature");
+	}
+	else if(from == to)
+		destination = to->getFreeSlot();
+	else
+		destination = to->getSlotFor(creature);
+	if(!destination.validSlot())
+		return errorResult("no free slot for that creature");
+
+	const bool occupied = to->hasStackAtSlot(destination);
+	if(count == have)
+	{
+		if(occupied)
+			cc.mergeStacks(from, to, slot, destination);
+		else
+			cc.swapCreatures(from, to, slot, destination);
+	}
+	else
+		cc.splitStack(from, to, slot, destination, static_cast<int>((occupied ? to->getStackCount(destination) : 0) + count));
+	auto result = okResult();
+	result["moved"].Integer() = count;
+	result["to_slot"].Integer() = destination.getNum();
+	return result;
+}
+
 JsonNode spellOption(const CCallback & cc, const CGHeroInstance * hero, const CSpell * spell)
 {
 	if(!spell->isAdventure())
@@ -516,13 +769,14 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		if(amount <= 0)
 			return errorResult("nothing affordable to recruit");
 
-		const CArmedInstance * recruiter = town->getUpperArmy();
-		if(!recruiter->getSlotFor(creature).validSlot())
-			return errorResult("no free army slot");
+		const auto * recruiter = recruitDestination(town, creature);
+		if(!recruiter)
+			return errorResult("no free army slot in the garrison or the visiting hero");
 
 		cc.recruitCreatures(town, recruiter, creature, amount, level);
 		auto result = okResult();
 		result["amount"].Integer() = amount;
+		result["into"].Integer() = recruiter->id.getNum();
 		return result;
 	}
 
@@ -664,6 +918,230 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		}
 		cc.recruitHero(town, chosen);
 		return okResult();
+	}
+
+	if(type == "trade_resources")
+	{
+		const auto objectID = ObjectInstanceID(static_cast<int32_t>(action["market"].Integer()));
+		const IMarket * market = nullptr;
+		const CGHeroInstance * trader = nullptr;
+		for(const auto & [candidate, hero] : resourceMarkets(cc))
+			if(candidate->getObjInstanceID() == objectID)
+			{
+				market = candidate;
+				trader = hero;
+				break;
+			}
+		if(!market)
+			return errorResult("no market there: use one of our towns with a marketplace, or a market one of our heroes stands on");
+		const auto sell = resourceByKey(action["sell"].String());
+		const auto buy = resourceByKey(action["buy"].String());
+		if(!sell || !buy)
+			return errorResult("unknown resource; use wood, mercury, ore, sulfur, crystal, gems or gold");
+		if(*sell == *buy)
+			return errorResult("sell and buy are the same resource");
+		const auto tradeable = market->availableItemsIds(EMarketMode::RESOURCE_RESOURCE);
+		if(!vstd::contains(tradeable, TradeItemBuy(*sell)) || !vstd::contains(tradeable, TradeItemBuy(*buy)))
+			return errorResult("this market does not trade that resource");
+		int give = 0;
+		int get = 0;
+		if(!market->getOffer(sell->getNum(), buy->getNum(), give, get, EMarketMode::RESOURCE_RESOURCE) || give <= 0 || get <= 0)
+			return errorResult("this market offers no such trade");
+		const int64_t have = cc.getResourceAmount()[*sell];
+		int64_t lots = std::min((action["amount"].Integer() + get - 1) / get, have / give);
+		if(lots <= 0)
+			return errorResult("one lot sells " + std::to_string(give) + " " + action["sell"].String() + " for " + std::to_string(get) + " "
+				+ action["buy"].String() + "; we have " + std::to_string(have));
+		cc.trade(objectID, EMarketMode::RESOURCE_RESOURCE, TradeItemSell(*sell), TradeItemBuy(*buy), static_cast<ui32>(lots * give), trader);
+		auto result = okResult();
+		result["sold"].Integer() = lots * give;
+		result["bought"].Integer() = lots * get;
+		return result;
+	}
+
+	if(type == "upgrade_creature")
+	{
+		const auto * army = ourArmy(cc, action["army"]);
+		if(!army)
+			return errorResult("no such hero or town of ours");
+		const SlotID slot = armySlot(action["slot"]);
+		if(!slot.validSlot() || !army->hasStackAtSlot(slot))
+			return errorResult("no stack in that slot");
+		UpgradeInfo info(army->getCreature(slot)->getId());
+		cc.fillUpgradeInfo(army, slot, info);
+		const auto & upgrades = info.getAvailableUpgrades();
+		if(upgrades.empty())
+			return errorResult("that stack can't be upgraded here");
+		CreatureID target = upgrades.front();
+		if(!action["creature"].isNull())
+		{
+			target = CreatureID(static_cast<int32_t>(action["creature"].Integer()));
+			if(!vstd::contains(upgrades, target))
+				return errorResult("not an upgrade of that stack here");
+		}
+		else if(upgrades.size() > 1)
+			return errorResult("that stack has more than one upgrade; say which creature");
+		const ResourceSet cost = info.getUpgradeCostsFor(target) * army->getStackCount(slot);
+		if(!cc.getResourceAmount().canAfford(cost))
+			return errorResult("the upgrade costs " + resourcesToJson(cost).toCompactString());
+		cc.upgradeCreature(army, slot, target);
+		auto result = okResult();
+		result["creature"].String() = target.toCreature()->getJsonKey();
+		result["cost"] = resourcesToJson(cost);
+		return result;
+	}
+
+	if(type == "split_stack")
+	{
+		const auto * army = ourArmy(cc, action["army"]);
+		if(!army)
+			return errorResult("no such hero or town of ours");
+		const SlotID slot = armySlot(action["slot"]);
+		if(slot.validSlot() && army->hasStackAtSlot(slot) && action["count"].Integer() >= army->getStackCount(slot))
+			return errorResult("a split leaves some of the stack in its slot; the stack has " + std::to_string(army->getStackCount(slot)));
+		return moveCreatures(cc, army, army, slot, action["count"].Integer(), action["to_slot"]);
+	}
+
+	if(type == "transfer_stack")
+	{
+		const auto * from = ourArmy(cc, action["from"]);
+		const auto * to = ourArmy(cc, action["to"]);
+		if(!from || !to)
+			return errorResult("no such hero or town of ours");
+		if(from == to)
+			return errorResult("from and to are the same army; use split_stack");
+		if(!canArrange(from, to))
+			return errorResult("these armies can't trade here: a town and its own heroes, or two heroes in one town; exchange meets elsewhere");
+		const SlotID slot = armySlot(action["slot"]);
+		const int64_t count = action["count"].isNull() && slot.validSlot() && from->hasStackAtSlot(slot) ? from->getStackCount(slot) : action["count"].Integer();
+		return moveCreatures(cc, from, to, slot, count, action["to_slot"]);
+	}
+
+	if(type == "dismiss_stack")
+	{
+		const auto * army = ourArmy(cc, action["army"]);
+		if(!army)
+			return errorResult("no such hero or town of ours");
+		const SlotID slot = armySlot(action["slot"]);
+		if(!slot.validSlot() || !army->hasStackAtSlot(slot))
+			return errorResult("no stack in that slot");
+		if(army->stacksCount() == 1 && army->needsLastStack())
+			return errorResult("a hero keeps at least one stack");
+		cc.dismissCreature(army, slot);
+		return okResult();
+	}
+
+	if(type == "equip_artifact" || type == "unequip_artifact")
+	{
+		const auto * hero = cc.getHero(ObjectInstanceID(static_cast<int32_t>(action["hero"].Integer())));
+		if(!hero || hero->getOwner() != playerID)
+			return errorResult("no such hero");
+		std::vector<std::string> items;
+		if(type == "equip_artifact")
+		{
+			for(const auto & info : hero->artifactsInBackpack)
+				if(info.getArt())
+					items.push_back(info.getArt()->getType()->getJsonKey());
+		}
+		else
+		{
+			for(const auto & [slot, info] : hero->artifactsWorn)
+				if(!info.locked && info.getArt())
+					items.push_back(info.getArt()->getType()->getJsonKey());
+		}
+		const auto key = resolveArtifactKey(action["artifact"].String(), items);
+		if(!key)
+			return errorResult("ambiguous artifact name; use the full mod:artifact key");
+		if(type == "equip_artifact")
+		{
+			for(size_t i = 0; i < hero->artifactsInBackpack.size(); ++i)
+			{
+				const auto * artifact = hero->artifactsInBackpack[i].getArt();
+				if(!artifact || artifact->getType()->getJsonKey() != *key)
+					continue;
+				const auto slots = equipSlots(hero, artifact->getTypeId());
+				if(slots.empty())
+					return errorResult("the hero has no slot that can take it");
+				const auto slot = action["target_slot"].isNull() ? slots.front() : ArtifactPosition(static_cast<int>(action["target_slot"].Integer()));
+				if(!vstd::contains(slots, slot))
+					return errorResult("the artifact cannot be equipped in that slot");
+				const auto * replaced = hero->getArt(slot);
+				auto result = okResult();
+				result["to_slot"].Integer() = slot.getNum();
+				if(replaced)
+					result["to_backpack"].String() = replaced->getType()->getJsonKey();
+				cc.swapArtifacts(ArtifactLocation(hero->id, ArtifactPosition(ArtifactPosition::BACKPACK_START + static_cast<int>(i))), ArtifactLocation(hero->id, slot));
+				return result;
+			}
+			return errorResult("not in the hero's backpack");
+		}
+		bool worn = false;
+		for(const auto & [slot, info] : hero->artifactsWorn)
+		{
+			if(info.locked || !info.getArt() || info.getArt()->getType()->getJsonKey() != *key)
+				continue;
+			worn = true;
+			if(!canUnequip(hero, slot))
+				continue;
+			cc.swapArtifacts(ArtifactLocation(hero->id, slot), ArtifactLocation(hero->id, ArtifactUtils::getArtBackpackPosition(hero, info.getArt()->getTypeId())));
+			return okResult();
+		}
+		return errorResult(worn ? "it can't go to the backpack (a war machine, the spellbook, or the backpack is full)" : "the hero doesn't wear it");
+	}
+
+	if(type == "buy_artifact")
+	{
+		const auto * hero = cc.getHero(ObjectInstanceID(static_cast<int32_t>(action["hero"].Integer())));
+		if(!hero || hero->getOwner() != playerID)
+			return errorResult("no such hero");
+		const auto sale = artifactsForSale(cc, hero);
+		std::vector<std::string> items;
+		for(const auto & artifact : sale)
+			items.push_back(artifact.toArtifact()->getJsonKey());
+		const auto key = resolveArtifactKey(action["artifact"].String(), items);
+		if(!key)
+			return errorResult("ambiguous artifact name; use the full mod:artifact key");
+		for(const auto & artifact : sale)
+		{
+			if(artifact.toArtifact()->getJsonKey() != *key)
+				continue;
+			const int price = artifactPrice(artifact);
+			if(cc.getResourceAmount()[EGameResID::GOLD] < price)
+				return errorResult("needs " + std::to_string(price) + " gold");
+			cc.buyArtifact(hero, artifact);
+			auto result = okResult();
+			result["cost"].Integer() = price;
+			return result;
+		}
+		return errorResult("not on sale for this hero: a spellbook at its town's mage guild, war machines at buildings that sell them to a visiting hero");
+	}
+
+	if(type == "dig")
+	{
+		const auto * hero = cc.getHero(ObjectInstanceID(static_cast<int32_t>(action["hero"].Integer())));
+		if(!hero || hero->getOwner() != playerID)
+			return errorResult("no such hero");
+		switch(hero->diggingStatus())
+		{
+			case EDiggingStatus::CAN_DIG:
+				break;
+			case EDiggingStatus::LACK_OF_MOVEMENT:
+				return errorResult("digging needs the hero's full movement for the day");
+			case EDiggingStatus::BACKPACK_IS_FULL:
+				return errorResult("the hero has no room for the Grail");
+			case EDiggingStatus::TILE_OCCUPIED:
+				return errorResult("this tile was dug already or has an object");
+			default:
+				return errorResult("can't dig on this terrain");
+		}
+		const ObjectInstanceID heroID = hero->id;
+		const bool hadGrail = hero->hasArt(ArtifactID::GRAIL);
+		cc.dig(hero);
+		status.waitTillFree();
+		auto result = okResult();
+		hero = cc.getHero(heroID);
+		result["found_grail"].Bool() = hero && !hadGrail && hero->hasArt(ArtifactID::GRAIL);
+		return result;
 	}
 
 	return errorResult("unknown action type '" + type + "'");

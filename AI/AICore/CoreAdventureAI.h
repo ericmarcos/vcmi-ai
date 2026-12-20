@@ -22,6 +22,8 @@ namespace AICore
 {
 class ActionExecutor;
 class PlayerView;
+class SeenEvents;
+struct RouteStep;
 
 /// Adventure AI that sees the game through PlayerView, acts through ActionExecutor and waits for
 /// the server with ServerStatus. Front ends only decide: ExternalAI asks a process over a socket,
@@ -34,6 +36,8 @@ class DLL_EXPORT CoreAdventureAI : public CAdventureAI
 	std::unique_ptr<PathfinderCache> pathfinderCache;
 	std::unique_ptr<PlayerView> view;
 	std::unique_ptr<ActionExecutor> executor;
+	std::unique_ptr<SeenEvents> seen;
+	ObjectInstanceID visitingHero; ///< our hero visiting an object now, for the dialogs of the visit; network thread only
 	JsonNode lastBattleResult;
 	JsonNode spellView;
 
@@ -52,7 +56,17 @@ protected:
 	ServerStatus status;
 
 	/// The game's fixed facts (PlayerView::describeGame); call from onGameStart or with the game-state lock held
-	JsonNode describeGame() const;
+	JsonNode describeGame(bool includeMapText = true) const;
+	/// What the player sees of an explored tile (PlayerView::describeTile); call with the game-state lock held
+	JsonNode describeTile(const int3 & tile) const;
+	/// The battles of a route the player can foresee (PlayerView::routeBattles); call with the game-state lock held
+	JsonNode routeBattles(const std::vector<RouteStep> & route) const;
+	/// The Thieves' Guild rankings our taverns show (PlayerView::describeThievesGuild); call with the game-state lock held
+	JsonNode describeThievesGuild() const;
+	/// What the player saw happen since the last call (SeenEvents::take); every later "state" holds only newer events
+	JsonNode takeSeenEvents();
+	/// The events the next take returns, without taking them
+	JsonNode pendingSeenEvents() const;
 	/// Minimap cells of every later "state" (map format 1 default: 24)
 	void setMinimapCells(int cells);
 	/// Runs a request on a task thread: callbacks on the network thread must not wait for answers to their own requests
@@ -108,6 +122,7 @@ public:
 
 	void heroGotLevel(const CGHeroInstance * hero, PrimarySkill pskill, const std::vector<SecondarySkill> & skills, bool moreLevelsFollow, QuestionID questionID) override;
 	void commanderGotLevel(const CCommanderInstance * commander, std::vector<ui32> skills, bool moreLevelsFollow, QuestionID questionID) override;
+	void showInfoDialog(EInfoWindowMode type, const std::string & text, const std::vector<Component> & components, int soundID) override;
 	void showBlockingDialog(const std::string & text, const std::vector<Component> & components, QuestionID questionID, const int soundID, bool selection, bool cancel, bool safeToAutoaccept) override;
 	void showTeleportDialog(const CGHeroInstance * hero, TeleportChannelID channel, TTeleportExitsList exits, bool impassable, QuestionID questionID) override;
 	void showGarrisonDialog(const CArmedInstance * up, const CGHeroInstance * down, QuestionID questionID, const MetaString & customTitle) override;
@@ -124,6 +139,8 @@ public:
 	void requestRealized(PackageApplied * pa) override;
 	void playerBlocked(int reason, bool start) override;
 	void heroVisit(const CGHeroInstance * visitor, const CGObjectInstance * visitedObj, bool start) override;
+	void heroMoved(const TryMoveHero & details, bool verbose) override;
+	void beforeObjectPropertyChanged(const SetObjectProperty * sop) override;
 	void battleStart(const BattleID & battleID, const CCreatureSet * army1, const CCreatureSet * army2, int3 tile, const CGHeroInstance * hero1, const CGHeroInstance * hero2, BattleSide side, bool replayAllowed) override;
 	void battleEnd(const BattleID & battleID, const BattleResult * br, QuestionID questionID) override;
 	void battleEnded() override;

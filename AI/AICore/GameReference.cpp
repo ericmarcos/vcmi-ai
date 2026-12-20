@@ -24,6 +24,7 @@
 #include "../../lib/spells/CSpellHandler.h"
 #include "../../lib/spells/SpellSchoolHandler.h"
 #include "../../lib/texts/MetaString.h"
+#include "../../lib/texts/TextOperations.h"
 
 #include <vcmi/ArtifactService.h>
 #include <vcmi/CreatureService.h>
@@ -52,6 +53,7 @@ std::string normalized(const std::string & text)
 			result += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 	return result;
 }
+}
 
 /// A game text without its H3 markup: a leading "{Title}" line is dropped, the other braces removed, and
 /// line breaks and repeated spaces become single spaces
@@ -59,7 +61,7 @@ std::string plainText(std::string text)
 {
 	boost::algorithm::trim(text);
 	if(!text.empty() && text.front() == '{')
-		if(auto end = text.find('}'); end != std::string::npos && (end + 1 == text.size() || text[end + 1] == '\n'))
+		if(auto end = text.find('}'); end != std::string::npos && end + 1 < text.size() && text[end + 1] == '\n')
 			text = text.substr(end + 1);
 	std::erase_if(text, [](char c){ return c == '{' || c == '}'; });
 	std::string result;
@@ -74,6 +76,21 @@ std::string plainText(std::string text)
 	return result;
 }
 
+std::string truncateText(const std::string & text, size_t maxChars, std::string_view suffix)
+{
+	if(text.size() <= maxChars || TextOperations::getUnicodeCharactersCount(text) <= maxChars)
+		return text;
+	const size_t suffixLength = TextOperations::getUnicodeCharactersCount(suffix);
+	if(suffixLength > maxChars)
+		return truncateText(std::string(suffix), maxChars, "");
+	size_t bytes = 0;
+	for(size_t i = 0; i < maxChars - suffixLength && bytes < text.size(); ++i)
+		bytes += TextOperations::getUnicodeCharacterSize(text[bytes]);
+	return text.substr(0, std::min(bytes, text.size())) + std::string(suffix);
+}
+
+namespace
+{
 std::string resourcesText(const TResources & resources)
 {
 	std::string text;
@@ -140,7 +157,7 @@ const std::vector<std::string> & lookupKinds()
 	return kinds;
 }
 
-std::vector<std::string> creatureAbilities(const CCreature & creature)
+std::vector<std::string> creatureAbilities(const CCreature & creature, std::set<std::string> * keys)
 {
 	std::vector<std::string> result;
 	std::set<std::tuple<int, int, std::string>> seen;
@@ -153,6 +170,13 @@ std::vector<std::string> creatureAbilities(const CCreature & creature)
 			: LIBRARY->bth->bonusToString(bonus));
 		if(text.empty())
 			continue;
+		if(keys)
+		{
+			if(bonus->type == BonusType::COMBAT_EVENT_TRIGGER)
+				keys->insert(ScriptID::encode(bonus->subtype.getNum()));
+			else
+				keys->insert(LIBRARY->bth->bonusToString(bonus->type));
+		}
 		if(seen.insert(std::make_tuple(static_cast<int>(bonus->type), bonus->subtype.getNum(), text)).second)
 			result.push_back(text);
 	}
@@ -315,6 +339,44 @@ std::string describeBuilding(const CGTownInstance & town, const BuildingID & bui
 	return text;
 }
 
+std::string describeUnbuiltBuildings(const CGTownInstance & town)
+{
+	const auto & buildings = town.getTown()->buildings;
+	std::vector<std::string> lines;
+	// The boxes of the town hall window: in each, the first building of its chain that is not built yet
+	for(const auto & row : town.getTown()->clientInfo.hallSlots)
+	{
+		for(const auto & box : row)
+		{
+			for(const auto & id : box)
+			{
+				if(!id.hasValue() || !buildings.count(id) || town.hasBuilt(id))
+					continue;
+				const auto & building = buildings.at(id);
+				if(building->mode != CBuilding::BUILD_NORMAL)
+					continue;
+				if(town.forbiddenBuildings.count(id))
+					break;
+				std::string line = "#" + std::to_string(id.getNum()) + " " + shortKey(building->getJsonKey()) + " " + resourcesText(building->resources);
+				// Direct requirements only: the line of each requirement lists its own
+				std::vector<BuildingID> required = building->requirements.getFulfillmentCandidates([&](const BuildingID & other){ return town.hasBuilt(other); });
+				if(building->upgrade != BuildingID::NONE && !town.hasBuilt(building->upgrade))
+					required.insert(required.begin(), building->upgrade);
+				std::vector<std::string> needs;
+				for(const auto & other : required)
+					if(buildings.count(other) && !vstd::contains(needs, shortKey(buildings.at(other)->getJsonKey())))
+						needs.push_back(shortKey(buildings.at(other)->getJsonKey()));
+				if(!needs.empty())
+					line += "; needs " + joined(needs);
+				lines.push_back(line);
+				break;
+			}
+		}
+	}
+	return "next buildings of " + town.getObjectName().toString(LIBRARY->staticTexts()) + " as its town hall shows them (id, key, cost; the unbuilt buildings each needs directly):\n"
+		+ (lines.empty() ? std::string("none") : boost::algorithm::join(lines, "\n"));
+}
+
 std::string lookup(const std::string & kind, const std::string & name, const CGTownInstance * town)
 {
 	Matcher matcher(name);
@@ -355,6 +417,8 @@ std::string lookup(const std::string & kind, const std::string & name, const CGT
 	{
 		if(!town)
 			return "a building lookup needs one of your towns";
+		if(boost::algorithm::iequals(name, "all"))
+			return describeUnbuiltBuildings(*town);
 		for(const auto & [id, building] : town->getTown()->buildings)
 			if(matcher.offer(building->getJsonKey(), {building->getNameTranslated(), std::to_string(id.getNum())},
 				[&](){ return describeBuilding(*town, id); }))

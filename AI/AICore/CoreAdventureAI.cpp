@@ -14,6 +14,7 @@
 #include "ActionExecutor.h"
 #include "OptionEnumerator.h"
 #include "PlayerView.h"
+#include "SeenEvents.h"
 
 #include "../../lib/AsyncRunner.h"
 #include "../../lib/spells/ViewSpellInt.h"
@@ -21,9 +22,11 @@
 #include "../../lib/CCreatureHandler.h"
 #include "../../lib/CStack.h"
 #include "../../lib/CThreadHelper.h"
+#include "../../lib/IGameSettings.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/gameState/InfoAboutArmy.h"
 #include "../../lib/texts/MetaString.h"
+#include "../../lib/constants/StringConstants.h"
 #include "../../lib/UnlockGuard.h"
 #include "../../lib/battle/CPlayerBattleCallback.h"
 #include "../../lib/callback/CBattleCallback.h"
@@ -32,6 +35,7 @@
 #include "../../lib/gameState/EVictoryLossCheckResult.h"
 #include "../../lib/mapObjects/CGDwelling.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
+#include "../../lib/mapObjects/IMarket.h"
 #include "../../lib/networkPacks/Component.h"
 #include "../../lib/networkPacks/PacksForClient.h"
 #include "../../lib/networkPacks/PacksForClientBattle.h"
@@ -96,6 +100,35 @@ void CoreAdventureAI::playerBlocked(int reason, bool start)
 void CoreAdventureAI::heroVisit(const CGHeroInstance * visitor, const CGObjectInstance * visitedObj, bool start)
 {
 	status.heroVisit(start);
+	visitingHero = start && visitor && visitor->getOwner() == playerID ? visitor->id : ObjectInstanceID();
+}
+
+void CoreAdventureAI::heroMoved(const TryMoveHero & details, bool verbose)
+{
+	if(seen)
+		seen->heroMoved(details);
+}
+
+void CoreAdventureAI::beforeObjectPropertyChanged(const SetObjectProperty * sop)
+{
+	if(seen)
+		seen->ownerChanging(*sop);
+}
+
+void CoreAdventureAI::showInfoDialog(EInfoWindowMode type, const std::string & text, const std::vector<Component> & components, int soundID)
+{
+	if(seen)
+		seen->message(text, components);
+}
+
+JsonNode CoreAdventureAI::takeSeenEvents()
+{
+	return seen->take();
+}
+
+JsonNode CoreAdventureAI::pendingSeenEvents() const
+{
+	return seen->pending();
 }
 
 void CoreAdventureAI::battleStart(const BattleID & battleID, const CCreatureSet * army1, const CCreatureSet * army2, int3 tile, const CGHeroInstance * hero1, const CGHeroInstance * hero2, BattleSide side, bool replayAllowed)
@@ -108,6 +141,8 @@ void CoreAdventureAI::battleEnd(const BattleID & battleID, const BattleResult * 
 {
 	auto battle = cbc->getBattle(battleID);
 	const bool won = battle && br->winner == battle->battleGetMySide();
+	if(battle && seen)
+		seen->battleEnded(*battle, *br);
 	if(controlsBattles())
 	{
 		JsonNode message;
@@ -124,7 +159,7 @@ void CoreAdventureAI::battleEnd(const BattleID & battleID, const BattleResult * 
 		summary["day"].Integer() = cc->getCalendar().getCurrentDay();
 		std::string enemy = "neutral";
 		if(battle && battle->battleHasHero(CBattleInfoEssentials::otherSide(battle->battleGetMySide())))
-			enemy = battle->battleGetEnemyHero().name.toString(LIBRARY->staticTexts());
+			enemy = battle->battleGetEnemyHero().name.toString(&view->texts());
 		summary["enemy"].String() = enemy;
 		onBattleResult(summary);
 	}
@@ -149,6 +184,8 @@ void CoreAdventureAI::gameOver(PlayerColor player, const EVictoryLossCheckResult
 
 	if(player == playerID)
 		status.setGameEnded();
+	else if(seen)
+		seen->playerLeft(player, victoryLossCheckResult.victory());
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +203,7 @@ void CoreAdventureAI::initGameInterface(std::shared_ptr<Environment> ENV, std::s
 	pathfinderCache = std::make_unique<PathfinderCache>(cc.get(), PathfinderOptions(*cc));
 	view = std::make_unique<PlayerView>(*cc, *pathfinderCache);
 	executor = std::make_unique<ActionExecutor>(*cc, *pathfinderCache, status);
+	seen = std::make_unique<SeenEvents>(*cc, *view);
 
 	onGameStart();
 }
@@ -175,9 +213,24 @@ void CoreAdventureAI::setMinimapCells(int cells)
 	view->setMinimapCells(cells);
 }
 
-JsonNode CoreAdventureAI::describeGame() const
+JsonNode CoreAdventureAI::describeGame(bool includeMapText) const
 {
-	return view->describeGame();
+	return view->describeGame(includeMapText);
+}
+
+JsonNode CoreAdventureAI::describeTile(const int3 & tile) const
+{
+	return view->describeTile(tile);
+}
+
+JsonNode CoreAdventureAI::routeBattles(const std::vector<RouteStep> & route) const
+{
+	return view->routeBattles(route);
+}
+
+JsonNode CoreAdventureAI::describeThievesGuild() const
+{
+	return view->describeThievesGuild();
 }
 
 void CoreAdventureAI::finish()
@@ -229,6 +282,9 @@ void CoreAdventureAI::playTurn()
 		pathfinderCache->invalidatePaths();
 		JsonNode state = view->describeState(lastResult);
 		state["options"] = enumerateAdventureOptions(*cc, state);
+		seen->rememberHeroes(state["objects"]);
+		if(JsonNode events = seen->take(); !events.Vector().empty())
+			state["events"] = std::move(events);
 
 		JsonNode action;
 		{
@@ -460,9 +516,15 @@ void CoreAdventureAI::heroGotLevel(const CGHeroInstance * hero, PrimarySkill psk
 	question["hero"].Integer() = hero->id.getNum();
 	question["level"].Integer() = hero->level;
 	question["primary_skill"].String() = PrimarySkill::encode(pskill.getNum());
+	question["hero_state"] = view->describeHero(hero);
+	question["max_skills"].Integer() = cc->getSettings().getInteger(EGameSettings::HEROES_SKILL_PER_HERO);
 	question["choices"].Vector();
 	for(size_t i = 0; i < skills.size(); ++i)
-		question["choices"].Vector().push_back(choice(static_cast<int>(i), SecondarySkill::encode(skills[i].getNum())));
+	{
+		JsonNode entry = choice(static_cast<int>(i), SecondarySkill::encode(skills[i].getNum()));
+		entry["current_level"].String() = NSecondarySkill::levels.at(hero->getSecSkillLevel(skills[i]));
+		question["choices"].Vector().push_back(entry);
+	}
 	if(skills.empty())
 		question["choices"].Vector().push_back(choice(0, "none"));
 	askQuestion(questionID, question, 0);
@@ -482,6 +544,9 @@ void CoreAdventureAI::showBlockingDialog(const std::string & text, const std::ve
 {
 	JsonNode question;
 	question["text"].String() = text;
+	question["resources"] = resourcesToJson(cc->getResourceAmount());
+	if(const auto * hero = visitingHero.hasValue() ? cc->getHero(visitingHero) : nullptr)
+		question["hero_state"] = view->describeHero(hero);
 	question["components"].Vector();
 	for(const auto & component : components)
 		question["components"].Vector().emplace_back(componentLabel(component));
@@ -509,6 +574,8 @@ void CoreAdventureAI::showBlockingDialog(const std::string & text, const std::ve
 	{
 		question["kind"].String() = "acknowledge";
 		question["choices"].Vector().push_back(choice(0, "ok"));
+		if(seen)
+			seen->message(text, components);
 	}
 	askQuestion(questionID, question, defaultValue);
 }
@@ -597,17 +664,32 @@ void CoreAdventureAI::showRecruitmentDialog(const CGDwelling * dwelling, const C
 	question["kind"].String() = "recruit";
 	question["dwelling"].Integer() = dwelling->id.getNum();
 	question["hero"].Integer() = dst->id.getNum();
+	question["resources"] = resourcesToJson(cc->getResourceAmount());
+	if(const auto * hero = dynamic_cast<const CGHeroInstance *>(dst))
+		question["hero_state"] = view->describeHero(hero);
 	question["offers"].Vector();
 	for(size_t i = 0; i < dwelling->creatures.size(); ++i)
 	{
+		if(level >= 0 && i != static_cast<size_t>(level))
+			continue;
 		const auto & [available, creatureIDs] = dwelling->creatures[i];
 		for(const auto & creatureID : creatureIDs)
 		{
+			const auto * creature = creatureID.toCreature();
 			JsonNode offer;
-			offer["creature"].String() = creatureID.toCreature()->getJsonKey();
+			if(creature->warMachine.hasValue())
+			{
+				const auto * hero = dynamic_cast<const CGHeroInstance *>(dst);
+				if(!hero || !hero->canRecruitWarMachine(creature->warMachine))
+					continue;
+				offer["war_machine"].Bool() = true;
+			}
+			else
+				offer["speed"].Integer() = creature->getBaseSpeed();
+			offer["creature"].String() = creature->getJsonKey();
 			offer["creature_id"].Integer() = creatureID.getNum();
 			offer["available"].Integer() = available;
-			offer["cost"] = resourcesToJson(creatureID.toCreature()->getFullRecruitCost());
+			offer["cost"] = resourcesToJson(creature->getFullRecruitCost());
 			question["offers"].Vector().push_back(offer);
 		}
 	}
@@ -631,7 +713,16 @@ void CoreAdventureAI::showRecruitmentDialog(const CGDwelling * dwelling, const C
 					continue;
 				vstd::amin(amount, static_cast<int>(d->creatures[level].first));
 				vstd::amin(amount, cc->getResourceAmount().affordableCount(creature.toCreature()->getFullRecruitCost()));
-				if(amount > 0 && recruiter->getSlotFor(creature).validSlot())
+				const auto warMachine = creature.toCreature()->warMachine;
+				if(warMachine.hasValue())
+				{
+					const auto * hero = dynamic_cast<const CGHeroInstance *>(recruiter);
+					if(!hero || !hero->canRecruitWarMachine(warMachine))
+						amount = 0;
+					else
+						vstd::amin(amount, 1);
+				}
+				if(amount > 0 && (warMachine.hasValue() || recruiter->getSlotFor(creature).validSlot()))
 					cc->recruitCreatures(d, recruiter, creature, amount, static_cast<int>(level));
 				break;
 			}
@@ -647,8 +738,50 @@ void CoreAdventureAI::showMarketWindow(const IMarket * market, const CGHeroInsta
 
 void CoreAdventureAI::showUniversityWindow(const IMarket * market, const CGHeroInstance * visitor, QuestionID questionID)
 {
-	status.addQuestion(questionID);
-	answerAsync(questionID, 0);
+	// The skills the university window lets the hero learn: ones it does not have and has room for, when the player has the gold
+	const int cost = cc->getSettings().getInteger(EGameSettings::MARKETS_UNIVERSITY_GOLD_COST);
+	std::vector<SecondarySkill> skills;
+	if(market && visitor && cc->getResourceAmount(EGameResID::GOLD) >= cost)
+		for(const auto & item : market->availableItemsIds(EMarketMode::RESOURCE_SKILL))
+		{
+			const auto skill = item.as<SecondarySkill>();
+			if(!visitor->getSecSkillLevel(skill) && visitor->canLearnSkill(skill))
+				skills.push_back(skill);
+		}
+	if(skills.empty())
+	{
+		status.addQuestion(questionID);
+		answerAsync(questionID, 0);
+		return;
+	}
+
+	JsonNode question;
+	question["kind"].String() = "university";
+	question["hero"].Integer() = visitor->id.getNum();
+	question["cost"].Integer() = cost;
+	question["resources"] = resourcesToJson(cc->getResourceAmount());
+	question["hero_state"] = view->describeHero(visitor);
+	question["max_skills"].Integer() = cc->getSettings().getInteger(EGameSettings::HEROES_SKILL_PER_HERO);
+	question["choices"].Vector().push_back(choice(0, "close"));
+	for(size_t i = 0; i < skills.size(); ++i)
+	{
+		JsonNode entry = choice(static_cast<int>(i + 1), SecondarySkill::encode(skills[i].getNum()));
+		entry["current_level"].String() = NSecondarySkill::levels.at(0);
+		question["choices"].Vector().push_back(entry);
+	}
+
+	const ObjectInstanceID marketID = market->getObjInstanceID();
+	const ObjectInstanceID heroID = visitor->id;
+	askQuestion(questionID, question, 0, [this, skills, cost, marketID, heroID](const JsonNode & reply)
+	{
+		// The skill is bought while the window is open; the answer then closes it
+		if(!reply["value"].isNumber() || reply["value"].Integer() < 1 || reply["value"].Integer() > static_cast<int64_t>(skills.size()))
+			return;
+		const SecondarySkill skill = skills.at(reply["value"].Integer() - 1);
+		const auto * hero = cc->getHero(heroID);
+		if(hero && !hero->getSecSkillLevel(skill) && hero->canLearnSkill(skill) && cc->getResourceAmount(EGameResID::GOLD) >= cost)
+			cc->trade(marketID, EMarketMode::RESOURCE_SKILL, GameResID(GameResID::GOLD), skill, 1, hero);
+	});
 }
 
 void CoreAdventureAI::showTavernWindow(const CGObjectInstance * object, const CGHeroInstance * visitor, QuestionID questionID)
