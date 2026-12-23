@@ -187,8 +187,11 @@ function(vcmi_copy_conan_runtime_deps tgt)
 		file(STRINGS "${CONAN_RUNTIME_LIBS_FILE}" runtimeLibs)
 		if(runtimeLibs)
 			add_custom_command(TARGET ${tgt} POST_BUILD
-				COMMAND ${CMAKE_COMMAND} -E copy_if_different ${runtimeLibs} "$<TARGET_FILE_DIR:${tgt}>"
-				COMMAND_EXPAND_LISTS
+				COMMAND ${CMAKE_COMMAND}
+					"-DLOCK_FILE=${CMAKE_BINARY_DIR}/windeployqt.lock"
+					"-DRUNTIME_LIBS_FILE=${CONAN_RUNTIME_LIBS_FILE}"
+					"-DDESTINATION=$<TARGET_FILE_DIR:${tgt}>"
+					-P "${CMAKE_SOURCE_DIR}/cmake_modules/CopyRuntimeDepsLocked.cmake"
 				VERBATIM
 			)
 		endif()

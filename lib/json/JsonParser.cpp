@@ -500,27 +500,30 @@ bool JsonParser::extractFloat(JsonNode & node)
 	//TODO: JSON5 - hexacedimal support
 	//TODO: JSON5 - Numbers may be IEEE 754 positive infinity, negative infinity, and NaN (why?)
 
-	assert(input[pos] == '-' || (input[pos] >= '0' && input[pos] <= '9'));
+	// a number may end the input, so reads past it have to be bounds checked
+	const auto peek = [this](){ return pos < input.size() ? input[pos] : '\0'; };
+
+	assert(peek() == '-' || (peek() >= '0' && peek() <= '9'));
 	bool negative = false;
 	double result = 0;
 	si64 integerPart = 0;
 	bool isFloat = false;
 
-	if(input[pos] == '+')
+	if(peek() == '+')
 	{
 		if(settings.mode < JsonParsingSettings::JsonFormatMode::JSON5)
 			error("Positive numbers should not have plus sign!", true);
 		pos++;
 	}
-	else if(input[pos] == '-')
+	else if(peek() == '-')
 	{
 		pos++;
 		negative = true;
 	}
 
-	if(input[pos] < '0' || input[pos] > '9')
+	if(peek() < '0' || peek() > '9')
 	{
-		if(input[pos] != '.' && settings.mode < JsonParsingSettings::JsonFormatMode::JSON5)
+		if(peek() != '.' && settings.mode < JsonParsingSettings::JsonFormatMode::JSON5)
 			return error("Number expected!");
 	}
 
@@ -530,9 +533,9 @@ bool JsonParser::extractFloat(JsonNode & node)
 	ui64 magnitude = 0;
 	bool overflow = false;
 	double integerValue = 0;
-	while(input[pos] >= '0' && input[pos] <= '9')
+	while(peek() >= '0' && peek() <= '9')
 	{
-		const int digit = input[pos] - '0';
+		const int digit = peek() - '0';
 		integerValue = integerValue * 10 + digit;
 		if(overflow || magnitude > (limit - digit) / 10)
 			overflow = true;
@@ -551,13 +554,13 @@ bool JsonParser::extractFloat(JsonNode & node)
 
 	result = overflow ? integerValue : static_cast<double>(magnitude);
 
-	if(input[pos] == '.')
+	if(peek() == '.')
 	{
 		//extract fractional part
 		isFloat = true;
 		pos++;
 
-		if(settings.mode < JsonParsingSettings::JsonFormatMode::JSON5 && (input[pos] < '0' || input[pos] > '9'))
+		if(settings.mode < JsonParsingSettings::JsonFormatMode::JSON5 && (peek() < '0' || peek() > '9'))
 			return error("Decimal part expected!");
 
 		// largest integer a double still holds exactly
@@ -566,12 +569,12 @@ bool JsonParser::extractFloat(JsonNode & node)
 		ui64 mantissa = magnitude;
 		int fractionDigits = 0;
 
-		while(input[pos] >= '0' && input[pos] <= '9')
+		while(peek() >= '0' && peek() <= '9')
 		{
 			// once the mantissa is full, further digits can no longer change the resulting double
 			if(mantissa <= (maxExactMantissa - 9) / 10)
 			{
-				mantissa = mantissa * 10 + (input[pos] - '0');
+				mantissa = mantissa * 10 + (peek() - '0');
 				fractionDigits++;
 			}
 			pos++;
@@ -583,7 +586,7 @@ bool JsonParser::extractFloat(JsonNode & node)
 			result = static_cast<double>(mantissa) / std::pow(10, fractionDigits);
 	}
 
-	if(input[pos] == 'e')
+	if(peek() == 'e')
 	{
 		//extract exponential part
 		pos++;
@@ -591,22 +594,22 @@ bool JsonParser::extractFloat(JsonNode & node)
 		bool powerNegative = false;
 		double power = 0;
 
-		if(input[pos] == '-')
+		if(peek() == '-')
 		{
 			pos++;
 			powerNegative = true;
 		}
-		else if(input[pos] == '+')
+		else if(peek() == '+')
 		{
 			pos++;
 		}
 
-		if(input[pos] < '0' || input[pos] > '9')
+		if(peek() < '0' || peek() > '9')
 			return error("Exponential part expected!");
 
-		while(input[pos] >= '0' && input[pos] <= '9')
+		while(peek() >= '0' && peek() <= '9')
 		{
-			power = power * 10 + (input[pos] - '0');
+			power = power * 10 + (peek() - '0');
 			pos++;
 		}
 

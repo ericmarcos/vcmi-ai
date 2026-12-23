@@ -3,9 +3,7 @@ name: Daily Builds and Tests
 on:
   push:
     branches:
-      - beta
-      - master
-      - develop
+      - '**'
   pull_request:
   workflow_dispatch:
     inputs:
@@ -28,7 +26,10 @@ concurrency:
 jobs:
   build:
     name: Build (${{ matrix.platform }})
+    # Pull requests from branches of this repository are already built by the push
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
+      fail-fast: false
       matrix:
         include:
           - platform: mac-intel
@@ -349,6 +350,7 @@ jobs:
       with:
         distribution: 'temurin'
         java-version: '17'
+        cache: gradle
 
     # Frees 10+GB on linux runners by removing unused tools (.NET, Haskell compiler)
     - name: Free up disk space
@@ -404,7 +406,12 @@ jobs:
     - name: Build Android packages
       if: ${{ startsWith(matrix.platform, 'android') }}
       run: |
-        cmake --build "$BUILD_DIR" --target build_aab
+        # Maven Central sometimes rate limits the runners (HTTP 429)
+        for attempt in 1 2 3; do
+          cmake --build "$BUILD_DIR" --target build_aab && break
+          if ((attempt == 3)); then exit 1; fi
+          sleep $((attempt * 120))
+        done
 
         OUTPUT_DIRECTORY="$BUILD_DIR/android-build/vcmi-app/build/outputs"
         mv "$OUTPUT_DIRECTORY/apk/release/vcmi-release.apk" "$BUILD_DIR/${{ env.VCMI_PACKAGE_FILE_NAME }}.apk"
@@ -592,6 +599,7 @@ jobs:
 
   test:
     name: Build+Test (${{ matrix.platform }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
@@ -734,6 +742,7 @@ jobs:
 
   lobby:
     name: Build VCMI Lobby
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     # Warning: Lobby .deb must be build on the same Ubuntu version and arch as our server. Do not change to ubuntu-latest
     runs-on: ubuntu-24.04
 
@@ -774,6 +783,7 @@ jobs:
 
   updates:
     name: Build VCMI Update Service
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     # Same Ubuntu version as the server that hosts updates.vcmi.eu
     runs-on: ubuntu-26.04
 
@@ -810,9 +820,11 @@ jobs:
 
   windows-installer:
     needs: build
-    if: ${{ needs.build.result == 'success' }}
+    # A failed build of another platform must not prevent the installers
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     name: Create Windows Installer (${{ matrix.arch }})
     strategy:
+      fail-fast: false
       matrix:
         include:
           - platform: msvc-x64
@@ -941,7 +953,7 @@ jobs:
 
   validate-code:
     name: Validate Code
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-24.04
 
     steps:
@@ -1005,7 +1017,7 @@ jobs:
 
   final-summary:
     name: Build report
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
     needs: [build, windows-installer, validate-code, test, upload-source-package]
     runs-on: ubuntu-24.04
     permissions:
