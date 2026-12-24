@@ -143,27 +143,24 @@ void GameRecord::open(const CGameState & gs, bool loaded)
 	boost::filesystem::create_directories(folder, error);
 	filePath = folder / ("game-record-" + std::to_string(startInfo->startTime) + ".jsonl");
 
-	std::vector<std::string> kept;
-	uint64_t dropped = 0;
-	lines = 0;
+	std::vector<std::string> inFile;
 	{
 		std::ifstream in(filePath.string());
 		std::string line;
 		while(std::getline(in, line))
-		{
-			if(!loaded || !linesInSave || lines < *linesInSave)
-			{
-				kept.push_back(line);
-				++lines;
-			}
-			else
-				++dropped;
-		}
+			inFile.push_back(line);
 	}
-	if(dropped > 0)
+	if(lines.empty())
+	{
+		lines = inFile;
+		if(loaded && linesInSave && lines.size() > *linesInSave)
+			lines.resize(*linesInSave);
+	}
+	const bool restored = lines != inFile;
+	if(restored)
 	{
 		std::ofstream rewrite(filePath.string(), std::ios::trunc);
-		for(const auto & line : kept)
+		for(const auto & line : lines)
 			rewrite << line << '\n';
 	}
 
@@ -173,14 +170,12 @@ void GameRecord::open(const CGameState & gs, bool loaded)
 		logGlobal->warn("Cannot write the game record to %s", filePath.string());
 		return;
 	}
-	logGlobal->info("Game record: %s%s", filePath.string(), dropped > 0 ? " (" + std::to_string(dropped) + " lines after the save dropped)" : "");
+	logGlobal->info("Game record: %s%s", filePath.string(), restored ? " (restored to the state of the save)" : "");
 
 	JsonNode entry;
 	entry["type"].String() = loaded ? "load" : "start";
 	entry["day"].Integer() = gs.getCalendar().getCurrentDay();
 	entry["map"].String() = startInfo->mapname;
-	if(dropped > 0)
-		entry["dropped_lines"].Integer() = static_cast<int64_t>(dropped);
 	for(const auto & [color, settings] : startInfo->playerInfos)
 	{
 		JsonNode player;
@@ -241,5 +236,5 @@ void GameRecord::write(const JsonNode & entry)
 	line.erase(std::remove_if(line.begin(), line.end(), [](char c){ return c == '\n' || c == '\r' || c == '\t'; }), line.end());
 	out << line << '\n';
 	out.flush();
-	++lines;
+	lines.push_back(std::move(line));
 }

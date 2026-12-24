@@ -132,7 +132,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	std::vector<std::string> lastTurnEvents; ///< what happened in the previous turn, for its prompt
 	std::vector<std::string> turnEvents; ///< what happened in this turn so far
 	int lostBattles = 0;
-	std::optional<uint64_t> savedTranscriptLines; ///< transcript lines written before the loaded save, from its memory
+	std::optional<Transcript::Position> savedTranscript; ///< end of the transcript in the loaded save, from its memory
 	bool modelsStopped = false; ///< the game's budget is used up: fallback for the rest of the game
 	std::string stopReason;
 

@@ -221,12 +221,10 @@ void ModelAI::onGameStart()
 	const std::string player = playerID.toString();
 	std::vector<std::string> secrets = {config.routerKey(), config.anthropicKey(), config.openAiKey(), config.openRouterKey()};
 	const std::string file = "ai-transcript-" + player + "-" + fileSafe(displayName) + "-" + std::to_string(startInfo ? startInfo->startTime : 0) + ".jsonl";
-	if(transcript.open(config.transcriptsFolder(), file, secrets, savedTranscriptLines))
+	if(transcript.open(config.transcriptsFolder(), file, secrets, savedTranscript))
 	{
 		JsonNode entry;
-		entry["type"].String() = savedTranscriptLines ? "load" : "start";
-		if(transcript.droppedLines() > 0)
-			entry["dropped_lines"].Integer() = static_cast<int64_t>(transcript.droppedLines());
+		entry["type"].String() = savedTranscript ? "load" : "start";
 		entry["player"].String() = player;
 		entry["opponent"].String() = opponentId;
 		entry["day"].Integer() = cc->getCalendar().getCurrentDay();
@@ -330,7 +328,7 @@ void ModelAI::loadMemory()
 	for(const auto & event : saved["last_turn"].Vector())
 		turnEvents.push_back(event.String());
 	if(saved["transcript_lines"].isNumber())
-		savedTranscriptLines = static_cast<uint64_t>(saved["transcript_lines"].Integer());
+		savedTranscript = {static_cast<uint64_t>(saved["transcript_lines"].Integer()), static_cast<uint64_t>(saved["transcript_archived"].Integer())};
 	const double spent = saved["budget"]["spent_usd"].Float();
 	budget->restore(spent, saved["budget"]["calls"].Integer(), saved["budget"]["subscription_calls"].Integer());
 	logAi->info("ModelAI: player %s restored its notes (%d characters) and the game's spend so far ($%.4f) from the save",
@@ -361,9 +359,13 @@ void ModelAI::saveMemory()
 	memory["budget"]["calls"] = spent["calls"];
 	if(!spent["subscription_calls"].isNull())
 		memory["budget"]["subscription_calls"] = spent["subscription_calls"];
-	// a loaded game cuts the transcript back to this many lines, so it holds no days from a discarded future
+	// a loaded game restores the transcript to this position, so it holds no days from a discarded future
 	if(transcript.isOpen())
-		memory["transcript_lines"].Integer() = static_cast<int64_t>(transcript.lineCount());
+	{
+		const auto position = transcript.position();
+		memory["transcript_lines"].Integer() = static_cast<int64_t>(position.lines);
+		memory["transcript_archived"].Integer() = static_cast<int64_t>(position.archived);
+	}
 	local["modelAI"] = memory;
 	cc->saveLocalState(local);
 }

@@ -87,13 +87,14 @@ enum class ESerializationVersion : int32_t
 	AI_OPPONENT_ID, // player settings name the opponent of a computer player: built-in AI, external bot or AI model
 	BATTLE_LAB_SETUP, // extended battle-only setup fields (battlefield, fort, obstacles, morale, luck, war machines, level, controllers)
 	GAME_RECORD, // server state stores the line count of the game record
+	GAME_RECORD_LINES, // server state stores the lines of the game record
 
 	RELEASE_170 = HOTA_MAP_STACK_COUNT,
 	RELEASE_174 = CUSTOM_GARRISON_TITLE,
 
 	MINIMAL = RELEASE_170,
 	MINIMAL_LOBBY = CAMPAIGN_STATIC_DATA, // client and server of lobby reject each other below this version
-	CURRENT = GAME_RECORD,
+	CURRENT = GAME_RECORD_LINES,
 };
 
 static_assert(ESerializationVersion::MINIMAL <= ESerializationVersion::CURRENT, "Invalid serialization version definition!");
