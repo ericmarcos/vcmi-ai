@@ -1571,3 +1571,60 @@ TEST(ModelAiTest, eventsBecomeShortLinesAndOldOnesAreCounted)
 	EXPECT_EQ(list.rfind("- (5 earlier events not shown)\n- event 5\n", 0), 0) << list;
 	EXPECT_EQ(eventList({}, prompts, 25, "nothing"), "nothing");
 }
+
+TEST(ModelAiTest, transcriptIsRestoredWhenSavesAreLoadedInAnyOrder)
+{
+	const auto directory = boost::filesystem::current_path() / boost::filesystem::unique_path("vcmi-transcript-%%%%-%%%%-%%%%-%%%%");
+	const std::string file = "ai-transcript-test.jsonl";
+	std::unique_ptr<Transcript> transcript;
+	auto open = [&](std::optional<Transcript::Position> saved)
+	{
+		transcript = std::make_unique<Transcript>();
+		ASSERT_TRUE(transcript->open(directory, file, {}, saved));
+	};
+	auto write = [&](const std::string & text)
+	{
+		JsonNode entry;
+		entry["text"].String() = text;
+		transcript->write(entry);
+	};
+	auto contents = [&]()
+	{
+		std::vector<std::string> result;
+		std::ifstream in((directory / file).string());
+		std::string line;
+		while(std::getline(in, line))
+			result.push_back(parse(line)["text"].String());
+		return result;
+	};
+	using Lines = std::vector<std::string>;
+
+	open({});
+	write("first");
+	const auto older = transcript->position();
+	write("second");
+	const auto newer = transcript->position();
+	write("third");
+
+	open(older);
+	EXPECT_EQ(contents(), Lines({"first"}));
+	write("other second");
+	const auto other = transcript->position();
+
+	open(newer);
+	EXPECT_EQ(contents(), Lines({"first", "second"}));
+	open(other);
+	EXPECT_EQ(contents(), Lines({"first", "other second"}));
+
+	// a save from before the archive existed only cuts the file
+	open(Transcript::Position{1, 0});
+	EXPECT_EQ(contents(), Lines({"first"}));
+	write("after an old save");
+	const auto afterOld = transcript->position();
+	open(newer);
+	open(afterOld);
+	EXPECT_EQ(contents(), Lines({"first", "after an old save"}));
+
+	transcript.reset();
+	boost::filesystem::remove_all(directory);
+}
