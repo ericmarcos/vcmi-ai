@@ -400,7 +400,8 @@ TEST(MapFixtureTest, pathFixtures)
 		const JsonNode & given = testCase["request"];
 		auto targetOf = [](const JsonNode & item)
 		{
-			if(!item.isStruct())
+			// some rejected requests carry non-numeric coordinates
+			if(!item.isStruct() || !item["x"].isNumber() || !item["y"].isNumber() || (!item["z"].isNull() && !item["z"].isNumber()))
 				return int3(-1, -1, -1);
 			return int3(static_cast<int>(item["x"].Integer()), static_cast<int>(item["y"].Integer()), static_cast<int>(item["z"].Integer()));
 		};
@@ -438,7 +439,9 @@ TEST(MapFixtureTest, pathFixtures)
 			EXPECT_EQ(reply.text, testCase["expected_error"].String());
 			// a reply refused for its size was computed first; any other error rejects the request before a lookup
 			if(reply.text.rfind("refused:", 0) != 0)
+			{
 				EXPECT_TRUE(lookedUp.empty()) << "a route was looked up for a rejected request";
+			}
 			continue;
 		}
 		ASSERT_FALSE(reply.error) << reply.text;

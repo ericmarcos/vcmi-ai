@@ -1097,7 +1097,9 @@ TEST_F(ModelAiGameTest, routesAndPlacesNameTheVisibleBattlesOnTheWay)
 	for(const auto & object : state["objects"].Vector())
 	{
 		if(object["id"].Integer() == wood->id.getNum())
+		{
 			EXPECT_TRUE(object["reach"][heroKey]["guarded_by"].isNull()) << "the hero takes the wood from a tile the monster does not guard";
+		}
 		if(object["id"].Integer() == exit->id.getNum())
 		{
 			exitListed = true;
@@ -1549,7 +1551,9 @@ TEST_F(ModelAiGameTest, marketplacesTradeAtTheRatesTheStateLists)
 	EXPECT_EQ(menu.actions.at(tradeID)["amount"].Integer(), get);
 	for(const auto & [id, action] : menu.actions)
 		if(action["type"].String() == "trade_resources")
+		{
 			EXPECT_NE(action["sell"].String(), "mercury");
+		}
 	trade["amount"] = JsonNode(get * 2);
 	result = act(trade);
 	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
@@ -1809,8 +1813,10 @@ TEST_F(ModelAiBattleTest, battlefieldShowsVisibleTerrainAndCurrentQueue)
 	EXPECT_NE(text.find("turret at hex"), std::string::npos) << text;
 	for(const auto & unit : state["units"].Vector())
 		if(unit["turret"].Bool())
+		{
 			for(const auto & option : state["melee"].Vector())
 				EXPECT_NE(option["target"], unit["id"]);
+		}
 }
 
 TEST_F(ModelAiBattleTest, removeObstacleOnlyOffersVisibleTargets)
@@ -2181,7 +2187,9 @@ TEST_F(ModelAiBattleTest, creatureAbilitiesAreLegalUnitActions)
 			const auto result = options.decide(choice.reply, *gameState(), cb, active);
 			ASSERT_EQ(result.kind, BattleTurnOptions::Kind::UNIT_ACTION) << result.error;
 			if(name == "archangel" || name == "pitLord")
+			{
 				EXPECT_EQ(choice.reply["target_hex"].Integer(), fallen->getPosition().toInt());
+			}
 			if(name == "archangel")
 			{
 				ASSERT_TRUE(act(result.action));

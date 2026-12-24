@@ -1304,7 +1304,10 @@ TEST(ModelAiTest, battleDecisionsUseVisibleAbilityKeysAndKeepDamagePreviews)
 	EXPECT_EQ(compact["corpses"][0]["hex"].Integer(), 52);
 	EXPECT_TRUE(compact["corpses"][0]["mine"].Bool());
 	EXPECT_EQ(compact.toCompactString().find("private"), std::string::npos);
-	EXPECT_NE(describeBattleUnits(battle).find("Corpses:\nmine #5 dead pikeman, hex 52"), std::string::npos);
+	// describeBattleUnits takes a battle state, where effect durations are always numbers
+	JsonNode state = battle;
+	state["units"][0]["effects"].Struct().erase("description");
+	EXPECT_NE(describeBattleUnits(state).find("Corpses:\nmine #5 dead pikeman, hex 52"), std::string::npos);
 	const auto choices = pruneBattleOptions(battle, 32);
 	ASSERT_FALSE(choices.empty());
 	EXPECT_EQ(choices.front().description.find("private"), std::string::npos);
