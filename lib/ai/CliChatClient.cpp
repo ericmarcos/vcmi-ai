@@ -73,7 +73,7 @@ std::string tomlString(const std::string & text)
 std::vector<std::string> cliModels(const std::string & cli)
 {
 	if(cli == "claude")
-		return {"haiku", "sonnet", "opus"};
+		return {"haiku", "sonnet", "opus", "claude-opus-5-6"};
 #ifdef VCMI_AI_CLI
 	// the models the player's account offers, as Codex last fetched them; empty when it never did
 	boost::filesystem::path home;

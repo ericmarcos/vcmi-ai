@@ -417,6 +417,7 @@ TEST(CliChatClientTest, outputParsing)
 	EXPECT_EQ(id->cli(), "claude");
 	EXPECT_EQ(id->kind(), AiRouter::ModelKind::CHAT);
 	EXPECT_EQ(AiRouter::displayName("cli-claude:haiku"), "Claude Code Haiku");
+	EXPECT_EQ(AiRouter::displayName("cli-claude:claude-opus-5-6"), "Claude Code Opus 5.6");
 	EXPECT_EQ(AiRouter::displayName("cli-codex:gpt-6.2-astra"), "Codex GPT-6.2-Astra");
 	EXPECT_TRUE(AiRouter::usesSubscription("composite:cli-claude:sonnet+litellm-decisions:openrouter/jev"));
 	EXPECT_FALSE(AiRouter::usesSubscription("litellm:global.anthropic.claude-haiku-5-5"));
