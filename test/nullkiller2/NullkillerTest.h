@@ -12,6 +12,7 @@
 
 #include "../../AI/Nullkiller2/AIGateway.h"
 #include "../../AI/Nullkiller2/Engine/Nullkiller.h"
+#include "../../lib/gameState/CGameState.h"
 
 namespace NK2AI
 {
@@ -34,6 +35,9 @@ public:
 
 class NullkillerTest : public TinyMapGameTest
 {
+	/// Held as in AIGateway::makeTurn: AIGateway::waitTillFree unlocks it, and unlocking a mutex that is not locked hangs with libc++
+	std::shared_lock<std::shared_mutex> gsLock{CGameState::mutex};
+
 protected:
 	static NK2AI::AIPathNodeInfo pathNode(const CGHeroInstance & hero, const int3 & coordinate)
 	{
