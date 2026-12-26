@@ -116,6 +116,9 @@ std::string displayName(const std::string & opponentId)
 	if(id->isSubscription())
 	{
 		std::string model = id->model;
+		// "claude-opus-5-6" -> "Claude Code Opus 5.6"
+		if(id->cli() == "claude" && boost::algorithm::starts_with(model, "claude-"))
+			return "Claude Code " + displayName("anthropic:" + model.substr(7));
 		// "haiku" -> "Haiku", "gpt-6.2-astra" -> "GPT-6.2-Astra"
 		if(boost::algorithm::starts_with(model, "gpt-"))
 			model.replace(0, 3, "GPT");

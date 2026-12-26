@@ -35,7 +35,7 @@ struct DLL_LINKAGE CliStatus
 	bool usable() const { return unavailableReason.empty(); }
 };
 
-/// Models a CLI offers: Claude Code's aliases, or the models the player's Codex lists in its model cache
+/// Models a CLI offers: Claude Code's aliases (the CLI picks their version) and pinned models, or the models the player's Codex lists in its model cache
 DLL_LINKAGE std::vector<std::string> cliModels(const std::string & cli);
 
 /// The CLI's arguments for one locked-down planning call (without the executable).
