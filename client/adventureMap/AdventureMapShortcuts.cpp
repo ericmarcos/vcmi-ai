@@ -52,7 +52,6 @@ AdventureMapShortcuts::AdventureMapShortcuts(AdventureMapInterface & owner)
 	, state(EAdventureState::NOT_INITIALIZED)
 	, mapLevel(0)
 	, searchLast("")
-	, searchPos(0)
 {}
 
 void AdventureMapShortcuts::setState(EAdventureState newState)
@@ -569,19 +568,54 @@ void AdventureMapShortcuts::search(bool next)
 			auto selObj = textCountList[index].first;
 
 			// filter for matching objects
-			std::vector<ObjectInstanceID> selVisitableObjInstances;
+			std::vector<const CGObjectInstance *> selVisitableObjInstances;
 			for(auto & obj : GAME->interface()->cb->getAllVisitableObjs())
 				if(selObj.first == GAME->interface()->cb->getObjInstance(obj->id)->getObjectName().toString(&GAME->translator()))
-					selVisitableObjInstances.push_back(obj->id);
+					selVisitableObjInstances.push_back(obj);
+			if(selVisitableObjInstances.empty())
+				return;
 
-			if(searchPos + 1 < selVisitableObjInstances.size() && searchLast == selObj.first)
-				searchPos++;
-			else
-				searchPos = 0;
+			const auto * currentHero = GAME->interface()->localState->getCurrentHero();
+			if(currentHero)
+			{
+				const int3 searchOrigin = currentHero->visitablePos();
+				if(searchHeroID != currentHero->id || searchHeroPosition != searchOrigin)
+					searchVisitedObjects.clear();
+				searchHeroID = currentHero->id;
+				searchHeroPosition = searchOrigin;
 
-			auto objInst = GAME->interface()->cb->getObjInstance(selVisitableObjInstances[searchPos]);
+				std::ranges::sort(selVisitableObjInstances, [&searchOrigin](const auto * lhs, const auto * rhs)
+				{
+					const auto lhsKey = std::make_tuple(lhs->visitablePos().z != searchOrigin.z, lhs->visitablePos().dist2dSQ(searchOrigin), lhs->id);
+					const auto rhsKey = std::make_tuple(rhs->visitablePos().z != searchOrigin.z, rhs->visitablePos().dist2dSQ(searchOrigin), rhs->id);
+					return lhsKey < rhsKey;
+				});
+			}
+			else if(searchHeroID != ObjectInstanceID::NONE)
+			{
+				searchVisitedObjects.clear();
+				searchHeroID = ObjectInstanceID::NONE;
+				searchHeroPosition.reset();
+			}
+
+			if(searchLast != selObj.first)
+				searchVisitedObjects.clear();
+
+			auto nextObject = std::ranges::find_if(selVisitableObjInstances, [this](const auto * object)
+			{
+				return !searchVisitedObjects.contains(object->id);
+			});
+
+			if(nextObject == selVisitableObjInstances.end())
+			{
+				searchVisitedObjects.clear();
+				nextObject = selVisitableObjInstances.begin();
+			}
+
+			auto objInst = *nextObject;
 			owner.centerOnObject(objInst);
 			searchLast = objInst->getObjectName().toString(&GAME->translator());
+			searchVisitedObjects.insert(objInst->id);
 		};
 	auto openObjMap = [textCountList](int index)
 		{
@@ -688,7 +722,7 @@ bool AdventureMapShortcuts::optionHeroAwake()
 
 bool AdventureMapShortcuts::optionCanVisitObject()
 {
-	if (!optionHeroSelected())
+	if (!optionHeroSelected() || GAME->interface()->isHeroMoving())
 		return false;
 
 	auto * hero = GAME->interface()->localState->getCurrentHero();
@@ -704,7 +738,7 @@ bool AdventureMapShortcuts::optionHeroSelected()
 
 bool AdventureMapShortcuts::optionHeroCanCastSpells()
 {
-	return optionHeroSelected() && GAME->interface()->localState->getCurrentHero()->canCastSpells();
+	return optionHeroSelected() && GAME->interface()->localState->getCurrentHero()->canCastAdventureSpells();
 }
 
 bool AdventureMapShortcuts::optionHeroCanMove()
@@ -786,7 +820,7 @@ bool AdventureMapShortcuts::optionHeroBoat(const EPathfindingLayer & layer)
 bool AdventureMapShortcuts::optionHeroDig()
 {
 	auto hero = GAME->interface()->localState->getCurrentHero();
-	return optionInMapView() && hero && hero->diggingStatus() == EDiggingStatus::CAN_DIG;
+	return optionInMapView() && hero && !GAME->interface()->isHeroMoving() && hero->diggingStatus() == EDiggingStatus::CAN_DIG;
 }
 
 bool AdventureMapShortcuts::optionViewStatistic()

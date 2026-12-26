@@ -24,6 +24,7 @@
 #include "../../constants/StringConstants.h"
 #include "../../mapObjectConstructors/AObjectTypeHandler.h"
 #include "../../mapObjectConstructors/CObjectClassesHandler.h"
+#include "../../mapObjects/ObjectTemplate.h"
 #include "../../modding/LibraryLoadContext.h"
 #include "../../modding/IdentifierStorage.h"
 #include "../../modding/ModScope.h"
@@ -78,7 +79,7 @@ std::vector<JsonNode> CTownHandler::loadLegacyData(LibraryLoadContext & context)
 		return dest[town]["town"]["buildings"][EBuildingType::names[building]];
 	};
 
-	CLegacyConfigParser parser(TextPath::builtin("DATA/BUILDING.TXT"), *context.lib.modh);
+	CLegacyConfigParser parser(TextPath::builtin("DATA/BUILDING.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::SPREADSHEET);
 
 	parser.endLine(); // header
 	parser.endLine();
@@ -130,7 +131,7 @@ std::vector<JsonNode> CTownHandler::loadLegacyData(LibraryLoadContext & context)
 		}
 	}
 	{
-		CLegacyConfigParser parser(TextPath::builtin("DATA/BLDGNEUT.TXT"), *context.lib.modh);
+		CLegacyConfigParser parser(TextPath::builtin("DATA/BLDGNEUT.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::SPREADSHEET);
 
 		for(int building=0; building<15; building++)
 		{
@@ -168,7 +169,7 @@ std::vector<JsonNode> CTownHandler::loadLegacyData(LibraryLoadContext & context)
 		}
 	}
 	{
-		CLegacyConfigParser parser(TextPath::builtin("DATA/BLDGSPEC.TXT"), *context.lib.modh);
+		CLegacyConfigParser parser(TextPath::builtin("DATA/BLDGSPEC.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::SPREADSHEET);
 
 		for(int town=0; town<dataSize; town++)
 		{
@@ -188,7 +189,7 @@ std::vector<JsonNode> CTownHandler::loadLegacyData(LibraryLoadContext & context)
 		}
 	}
 	{
-		CLegacyConfigParser parser(TextPath::builtin("DATA/DWELLING.TXT"), *context.lib.modh);
+		CLegacyConfigParser parser(TextPath::builtin("DATA/DWELLING.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::SPREADSHEET);
 
 		for(int town=0; town<dataSize; town++)
 		{
@@ -201,8 +202,8 @@ std::vector<JsonNode> CTownHandler::loadLegacyData(LibraryLoadContext & context)
 		}
 	}
 	{
-		CLegacyConfigParser typeParser(TextPath::builtin("DATA/TOWNTYPE.TXT"), *context.lib.modh);
-		CLegacyConfigParser nameParser(TextPath::builtin("DATA/TOWNNAME.TXT"), *context.lib.modh);
+		CLegacyConfigParser typeParser(TextPath::builtin("DATA/TOWNTYPE.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::TEXT);
+		CLegacyConfigParser nameParser(TextPath::builtin("DATA/TOWNNAME.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::SPREADSHEET);
 		size_t townID=0;
 		do
 		{
@@ -335,7 +336,17 @@ void CTownHandler::loadBuilding(LibraryLoadContext & context, CTown * town, cons
 		ret->fortifications.hasMoat = fortifications["hasMoat"].Bool();
 	}
 
-	loadBuildingBonuses(context, source["bonuses"], ret->buildingBonuses, ret);
+	JsonNode bonuses = source["bonuses"];
+	// MOD COMPATIBILITY: remove after 1.8 release. Schema validation reports this to modders
+	if(source["type"].String() == "escapeTunnel")
+	{
+		JsonNode canFlee;
+		canFlee["type"].String() = "BATTLE_CAN_FLEE";
+		canFlee["val"].Integer() = 10;
+		canFlee.setModScope(source.getModScope());
+		bonuses.Vector().push_back(canFlee);
+	}
+	loadBuildingBonuses(context, bonuses, ret->buildingBonuses, ret);
 
 	if(!source["mapObjectLikeBonuses"].isNull())
 	{
@@ -865,6 +876,26 @@ void CTownHandler::loadObject(LibraryLoadContext & context, const std::string & 
 				JsonNode config;
 				config["animation"] = advMap["castle"];
 				context.lib.objtypeh->getHandlerFor(index, object->index).addTemplate(context, config);
+			}
+		});
+
+		// H3 factions have their random faction dwellings defined in object config, generate them for factions from mods
+		context.resolver.requestIdentifier(scope, "object", "randomDwellingFaction", [=, &context](si32 index)
+		{
+			JsonNode config = data["town"]["randomDwelling"];
+			config.setModScope(scope, false);
+			context.lib.objtypeh->loadSubObject(context, object->identifier, config, index, object->index);
+
+			auto & handler = context.lib.objtypeh->getHandlerFor(index, object->index);
+			if (!handler.getTemplates().empty())
+				return;
+
+			for (const auto & genericTemplate : context.lib.objtypeh->getHandlerFor(Obj::RANDOM_DWELLING, 0).getTemplates())
+			{
+				auto templ = std::make_shared<ObjectTemplate>(*genericTemplate);
+				templ->id = Obj::RANDOM_DWELLING_FACTION;
+				templ->subid = object->index.getNum();
+				handler.addTemplate(context, templ);
 			}
 		});
 	}

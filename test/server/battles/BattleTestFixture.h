@@ -56,6 +56,7 @@ public:
 	bool hasPlayerAt(PlayerColor, GameConnectionID) const override { return true; }
 	bool hasBothPlayersAtSameConnection(PlayerColor, PlayerColor) const override { return true; }
 	void sendPack(CPackForClient &, GameConnectionID) override {}
+	bool canSaveGame() const override { return false; }
 	void applyPack(CPackForClient & pack) override;
 
 	/// Casts of one spell, in the order they happened.
@@ -107,7 +108,7 @@ public:
 
 	/// Melee attack of the given stack against whatever stands on `targetHex`.
 	bool attack(const CStack * attacker, const BattleHex & targetHex);
-	/// Moves the attacker to `fromHex` before attacking `targetHex`
+	/// Moves the attacker to `fromHex` before attacking `targetHex`, with the attack option that clicking the target from there selects
 	bool attackFrom(const CStack * attacker, const BattleHex & targetHex, const BattleHex & fromHex);
 	/// Moves the stack to `destination`
 	bool move(const CStack * stack, const BattleHex & destination);

@@ -76,6 +76,7 @@ EnumGroup<BonusDuration::BonusDuration> Enums::exportBonusDuration() const
 		{ "untilOwnAttack",             BonusDuration::UNTIL_OWN_ATTACK,            "Expires when the bearer initiates an attack (not counter-attack)." },
 		{ "untilTakingIndirectDamage",  BonusDuration::UNTIL_TAKING_INDIRECT_DAMAGE,"Expires when the bearer takes spell or environmental damage." },
 		{ "untilAfterAttackSequence",   BonusDuration::UNTIL_AFTER_ATTACK_SEQUENCE, "Expires after the current attack-and-counter sequence resolves." },
+		{ "untilOwnerTurn",             BonusDuration::UNTIL_OWNER_TURN,            "Expires at the start of the owner's next turn, or at the end of day if the bearer has no owner." },
 	}};
 }
 
@@ -220,9 +221,41 @@ EnumGroup<BonusValueType> Enums::exportBonusValueType() const
 EnumGroup<BonusLimitEffect> Enums::exportBonusLimitEffect() const
 {
 	return {{
-		{ "noLimit",            BonusLimitEffect::NO_LIMIT,             "Applies to every kind of combat." },
+		{ "noLimit",            BonusLimitEffect::NO_LIMIT,             "Applies to every kind of attack." },
 		{ "onlyDistanceFight",  BonusLimitEffect::ONLY_DISTANCE_FIGHT,  "Applies only while shooting." },
 		{ "onlyMeleeFight",     BonusLimitEffect::ONLY_MELEE_FIGHT,     "Applies only in melee." },
+	}};
+}
+
+EnumGroup<spells::Mode> Enums::exportSpellMode() const
+{
+	return {{
+		{ "creatureActive",  spells::Mode::CREATURE_ACTIVE,   "Active spell of a unit, cast instead of its attack." },
+		{ "spellLikeAttack", spells::Mode::SPELL_LIKE_ATTACK, "Ability of a unit that works like a spell, such as first aid or a catapult shot." },
+	}};
+}
+
+EnumGroup<BattleHex::EDir> Enums::exportHexDirection() const
+{
+	return {{
+		{ "none",        BattleHex::NONE,         "No direction." },
+		{ "topLeft",     BattleHex::TOP_LEFT,     "From the top left." },
+		{ "topRight",    BattleHex::TOP_RIGHT,    "From the top right." },
+		{ "right",       BattleHex::RIGHT,        "From the right." },
+		{ "bottomRight", BattleHex::BOTTOM_RIGHT, "From the bottom right." },
+		{ "bottomLeft",  BattleHex::BOTTOM_LEFT,  "From the bottom left." },
+		{ "left",        BattleHex::LEFT,         "From the left." },
+		{ "top",         BattleHex::TOP,          "From the top." },
+		{ "bottom",      BattleHex::BOTTOM,       "From the bottom." },
+	}};
+}
+
+EnumGroup<BattleEventType> Enums::exportBattleEvent() const
+{
+	return {{
+		{ "wait",          BattleEventType::WAIT,           "A unit waited." },
+		{ "defend",        BattleEventType::DEFEND,         "A unit defended." },
+		{ "unitSpellcast", BattleEventType::UNIT_SPELLCAST, "A unit cast its active spell." },
 	}};
 }
 

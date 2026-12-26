@@ -24,6 +24,7 @@
 #include "../../json/JsonUtils.h"
 #include "../../modding/LibraryLoadContext.h"
 #include "../../CSkillHandler.h"
+#include "../../ExceptionsCommon.h"
 #include "../../spells/CSpellHandler.h"
 #include "../../texts/CGeneralTextHandler.h"
 #include "../../texts/CLegacyConfigParser.h"
@@ -387,9 +388,9 @@ std::vector<JsonNode> CHeroHandler::loadLegacyData(LibraryLoadContext & context)
 	std::vector<JsonNode> h3Data;
 	h3Data.reserve(dataSize);
 
-	CLegacyConfigParser specParser(TextPath::builtin("DATA/HEROSPEC.TXT"), *context.lib.modh);
-	CLegacyConfigParser bioParser(TextPath::builtin("DATA/HEROBIOS.TXT"), *context.lib.modh);
-	CLegacyConfigParser parser(TextPath::builtin("DATA/HOTRAITS.TXT"), *context.lib.modh);
+	CLegacyConfigParser specParser(TextPath::builtin("DATA/HEROSPEC.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::SPREADSHEET);
+	CLegacyConfigParser bioParser(TextPath::builtin("DATA/HEROBIOS.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::TEXT);
+	CLegacyConfigParser parser(TextPath::builtin("DATA/HOTRAITS.TXT"), *context.lib.modh, CLegacyConfigParser::EFormat::SPREADSHEET);
 
 	parser.endLine(); //ignore header
 	parser.endLine();
@@ -482,6 +483,12 @@ const std::set<HeroTypeID> & CHeroHandler::getDefaultAllowed() const
 void CHeroHandler::afterLoadFinalization(LibraryLoadContext & context)
 {
 	for(const auto & hero : objects)
+	{
+		// unresolved class only logs an error, but code everywhere expects every hero to have a class
+		if (hero && !hero->heroClass)
+			throw ModLoadingException(hero->getModScope(), "hero " + hero->getJsonKey() + " has no valid hero class!");
+
 		if (hero && !hero->special)
 			defaultAllowed.insert(hero->getId());
+	}
 }

@@ -209,7 +209,7 @@ class JsonNode;
 	BONUS_NAME(SPECIAL_SPELL_SCALING) /*like SPECIAL_SPELL_LEV but with H3-correct per-target-level rounding; subtype = spell, val = percent per step*/\
 	BONUS_NAME(DIPLOMACY_ARMY_STRENGTH_MULTIPLIER) /*Scales army strength as seen by neutral creatures deciding to join or flee, and by Thieves Guild; val - multiplier in percent*/\
 	BONUS_NAME(BATTLE_CAN_SURRENDER) /*val - permission to surrender, sum of all modifiers below zero blocks surrendering, e.g. -100 for shackles of war*/\
-	BONUS_NAME(COMBAT_EVENT_TRIGGER) /* Runs a combat script on every combat event that happens to bearer */ \
+	BONUS_NAME(BATTLE_EVENT_TRIGGER) /* Runs a battle event script on every battle event that happens to bearer */ \
 	BONUS_NAME(ALIGNMENT_MIX) /*creatures of alignment in subtype can be mixed with other mixable alignments without morale penalty*/\
 	BONUS_NAME(BLOCK_CREATURE_MAGIC) /*blocks casting of magical spells and abilities by creatures, eg. Cursed Ground*/ \
 	BONUS_NAME(BLOCK_NATIVE_TERRAIN_BONUS) /*blocks bonuses of native terrain for creatures, eg. Cursed Ground*/ \
@@ -262,7 +262,7 @@ namespace BonusDuration  //when bonus is automatically removed
 {
 	// We use uint16_t directly because std::bitset<11> eats whole 8 byte word.
 	using Type = uint16_t;
-	constexpr size_t Size = 13;
+	constexpr size_t Size = 14;
 
 	enum BonusDuration : Type {
 		PERMANENT = 1 << 0,
@@ -278,7 +278,8 @@ namespace BonusDuration  //when bonus is automatically removed
 		UNTIL_OWN_ATTACK = 1 << 10 /*removed after attack is performed (not counterattack)*/,
 		UNTIL_TAKING_INDIRECT_DAMAGE = 1 << 11 /*removed after unit takes indirect damage (any damage except melee or range creature attacks, tower or ballista damage)*/,
 		UNTIL_AFTER_ATTACK_SEQUENCE = 1 << 12 /*removed on both the attacker and defendant after a full attacks and counterattack sequence is performed
-							(including creature attacks, towers and war machines)*/
+							(including creature attacks, towers and war machines)*/,
+		UNTIL_OWNER_TURN = 1 << 13 /*removed at the start of the owner's next turn, or at the end of day if bearer has no owner*/
 	};
 
 	extern JsonNode toJson(const Type & duration);

@@ -30,6 +30,7 @@
 #include "../mapObjectConstructors/AObjectTypeHandler.h"
 #include "../mapObjectConstructors/CObjectClassesHandler.h"
 #include "../mapObjectConstructors/CommonConstructors.h"
+#include "../mapObjectConstructors/ShipyardInstanceConstructor.h"
 #include "CGHeroInstance.h"
 #include "../networkPacks/PacksForClient.h"
 #include "../networkPacks/PacksForClientBattle.h"
@@ -347,10 +348,6 @@ bool CGTeleport::isConnected(const CGObjectInstance * src, const CGObjectInstanc
 
 bool CGTeleport::isExitPassable(const IGameInfoCallback & gameInfo, const CGHeroInstance * h, const CGObjectInstance * obj)
 {
-	// a template with no visitable tile, used by maps as decoration, has no tile to leave it from
-	if(!obj->isVisitable())
-		return false;
-
 	ObjectInstanceID topObjectID = gameInfo.getTile(obj->visitablePos())->topVisitableObj();
 	const CGObjectInstance * topObject = gameInfo.getObjInstance(topObjectID);
 
@@ -410,6 +407,10 @@ void CGTeleport::addToChannel(std::map<TeleportChannelID, std::shared_ptr<Telepo
 	}
 	else
 		tc = channelsList[obj->channel];
+
+	// a template with no visitable tile, used by maps as decoration, can be neither entered nor left
+	if(!obj->isVisitable())
+		return;
 
 	if(obj->isEntrance() && !vstd::contains(tc->entrances, obj->id))
 		tc->entrances.push_back(obj->id);
@@ -748,9 +749,14 @@ TTeleportExitsList CGWhirlpool::getPassableExitTiles(const IGameInfoCallback & g
 
 bool CGWhirlpool::isProtected(const CGHeroInstance * h)
 {
+	return isProtected(h, *h);
+}
+
+bool CGWhirlpool::isProtected(const CGHeroInstance * h, const CCreatureSet & army)
+{
 	return h->hasBonusOfType(BonusType::WHIRLPOOL_PROTECTION)
-		|| (h->stacksCount() == 1 && h->Slots().begin()->second->getCount() == 1)
-		|| (h->stacksCount() == 0 && h->getCommander() && h->getCommander()->alive);
+		|| (army.stacksCount() == 1 && army.Slots().begin()->second->getCount() == 1)
+		|| (army.stacksCount() == 0 && h->getCommander() && h->getCommander()->alive);
 }
 
 const CArtifactInstance * CGArtifact::getArtifactInstance() const
@@ -1179,6 +1185,16 @@ const CGHeroInstance * CGBoat::getBoardedHero() const
 		return nullptr;
 }
 
+const BoatMovementAnimation & CGBoat::getMovementAnimation() const
+{
+	return dynamic_cast<const BoatInstanceConstructor &>(getObjectHandler()).getMovementAnimation();
+}
+
+AudioPath CGBoat::getMovementSound() const
+{
+	return dynamic_cast<const BoatInstanceConstructor &>(getObjectHandler()).getMovementSound();
+}
+
 void CGSirens::initObj(IGameRandomizer & gameRandomizer)
 {
 	blockVisit = true;
@@ -1290,6 +1306,27 @@ void CGShipyard::serializeJsonOptions(JsonSerializeFormat& handler)
 BoatId CGShipyard::getBoatType() const
 {
 	return createdBoat;
+}
+
+AnimationPath CGShipyard::getKingdomOverviewImage() const
+{
+	const auto * ourHandler = dynamic_cast<const ShipyardInstanceConstructor *>(&getObjectHandler());
+	return ourHandler ? ourHandler->getKingdomOverviewImage() : AnimationPath{};
+}
+
+std::string CGShipyard::getShipyardDialogTitleTextID() const
+{
+	return dynamic_cast<const BoatInstanceConstructor &>(LIBRARY->objtypeh->getHandlerFor(Obj::BOAT, getBoatType())).getShipyardDialogTitleTextID();
+}
+
+std::string CGShipyard::getShipyardBuildButtonTooltipTextID() const
+{
+	return dynamic_cast<const BoatInstanceConstructor &>(LIBRARY->objtypeh->getHandlerFor(Obj::BOAT, getBoatType())).getShipyardBuildButtonTooltipTextID();
+}
+
+std::string CGShipyard::getShipyardCancelButtonTooltipTextID() const
+{
+	return dynamic_cast<const BoatInstanceConstructor &>(LIBRARY->objtypeh->getHandlerFor(Obj::BOAT, getBoatType())).getShipyardCancelButtonTooltipTextID();
 }
 
 EPathfindingLayer CGShipyard::getBoatLayer() const

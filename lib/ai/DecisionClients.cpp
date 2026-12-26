@@ -48,10 +48,10 @@ bool isOption(const DecisionRequest & request, const std::string & value)
 	return false;
 }
 
-DecisionResponse post(const HttpClient & http, const std::string & url, const std::string & key, const DecisionRequest & request, const JsonNode & body, JsonNode & reply, HttpResponse & response)
+DecisionResponse post(const HttpClient & http, const std::string & url, const std::string & key, const DecisionRequest & request, const JsonNode & body, JsonNode & reply, HttpClientResponse & response)
 {
 	DecisionResponse result;
-	HttpRequest httpRequest = HttpRequest::postJson(url, body.toCompactString());
+	HttpClientRequest httpRequest = HttpClientRequest::postJson(url, body.toCompactString());
 	addBearer(httpRequest, key);
 	httpRequest.timeout = request.timeout;
 	httpRequest.cancellation = request.cancellation;
@@ -73,7 +73,7 @@ DecisionResponse post(const HttpClient & http, const std::string & url, const st
 }
 
 /// Cost reported by LiteLLM when the call went through it
-bool routerCost(const HttpResponse & response, double & cost)
+bool routerCost(const HttpClientResponse & response, double & cost)
 {
 	const std::string header = response.header("x-litellm-response-cost");
 	if(header.empty())
@@ -173,7 +173,7 @@ DecisionResponse OpenAiDecisionsClient::decide(const DecisionRequest & request) 
 		return result;
 
 	JsonNode reply;
-	HttpResponse response;
+	HttpClientResponse response;
 	result = post(http, baseUrl + "/v1/decisions", key, request, buildBody(request), reply, response);
 	if(!result.ok)
 	{
@@ -262,7 +262,7 @@ DecisionResponse OpenRouterDecisionsClient::decide(const DecisionRequest & reque
 		return result;
 
 	JsonNode reply;
-	HttpResponse response;
+	HttpClientResponse response;
 	result = post(http, baseUrl + "/alpha/decisions", key, request, buildBody(request), reply, response);
 	if(!result.ok)
 	{

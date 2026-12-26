@@ -501,6 +501,13 @@ void CGHeroInstance::initHero(IGameRandomizer & gameRandomizer, bool isFake)
 	else if(exp == UNINITIALIZED_EXPERIENCE)
 	{
 		initExp(gameRandomizer.getDefault());
+
+		// starting skills that grant levels add their experience, but the level-up itself happens on next experience gain
+		int grantedLevels = 0;
+		for(const auto & [skill, mastery] : secSkills)
+			if(skill != SecondarySkill::NONE && skill.toSkill()->grantsLevelUp())
+				grantedLevels += mastery;
+		exp += experienceToGainLevels(grantedLevels);
 	}
 	else
 	{
@@ -839,7 +846,7 @@ uint64_t CGHeroInstance::getArmyStrengthPerceivedByOthers() const
 	uint64_t armyStrength = getArmyStrength();
 
 	// artifacts such as Diplomat's Cloak make hero army look stronger or weaker than it is
-	for(const auto & bonus : *getBonusesOfType(BonusType::DIPLOMACY_ARMY_STRENGTH_MULTIPLIER))
+	for(const auto matchingBonuses = getBonusesOfType(BonusType::DIPLOMACY_ARMY_STRENGTH_MULTIPLIER); const auto & bonus : *matchingBonuses)
 		armyStrength = armyStrength * bonus->val / 100;
 
 	return armyStrength;
@@ -1030,6 +1037,12 @@ static bool castableWithoutSpellbook(const Bonus & spellBonus)
 	return spellBonus.parameters && spellBonus.parameters->toCustom<bool>();
 }
 
+/// H3 checks for spellbook only in combat, so adventure spells from artifacts such as scrolls work without it
+static bool bonusSpellsNeedSpellbook(const CGHeroInstance & hero, const spells::Spell * spell)
+{
+	return !spell->isAdventure() || !hero.cb->getSettings().getBoolean(EGameSettings::SPELLS_H3_BUG_ADVENTURE_SPELLS_WITHOUT_SPELLBOOK);
+}
+
 bool CGHeroInstance::canCastSpells() const
 {
 	if(hasSpellbook())
@@ -1038,13 +1051,25 @@ bool CGHeroInstance::canCastSpells() const
 	return std::ranges::any_of(*getBonusesOfType(BonusType::SPELL), [](const auto & bonus){ return castableWithoutSpellbook(*bonus); });
 }
 
+bool CGHeroInstance::canCastAdventureSpells() const
+{
+	if(canCastSpells())
+		return true;
+
+	if(!cb->getSettings().getBoolean(EGameSettings::SPELLS_H3_BUG_ADVENTURE_SPELLS_WITHOUT_SPELLBOOK))
+		return false;
+
+	return hasBonusOfType(BonusType::SPELL) || hasBonusOfType(BonusType::SPELLS_OF_SCHOOL) || hasBonusOfType(BonusType::SPELLS_OF_LEVEL);
+}
+
 bool CGHeroInstance::canCastThisSpell(const spells::Spell * spell) const
 {
 	const bool inSpellBook = spellbookContainsSpell(spell->getId()) && hasSpellbook();
 
 	if(spell->isSpecial())
 	{
-		return std::ranges::any_of(*getBonusesOfType(BonusType::SPELL, spell->getId()), [this](const auto & bonus){ return hasSpellbook() || castableWithoutSpellbook(*bonus); });
+		const bool spellbook = hasSpellbook() || !bonusSpellsNeedSpellbook(*this, spell);
+		return std::ranges::any_of(*getBonusesOfType(BonusType::SPELL, spell->getId()), [spellbook](const auto & bonus){ return spellbook || castableWithoutSpellbook(*bonus); });
 	}
 	else if(!cb->isAllowed(spell->getId()))
 	{
@@ -1068,7 +1093,7 @@ bool CGHeroInstance::isSpellLevelBlockedOn(const spells::Spell * spell, BattleFi
 {
 	// bonuses of the special terrain the hero stands on now are replaced by the bonuses of the given terrain
 	BonusList levelLimits;
-	for(const auto & bonus : *getBonusesOfType(BonusType::BLOCK_MAGIC_ABOVE))
+	for(const auto matchingBonuses = getBonusesOfType(BonusType::BLOCK_MAGIC_ABOVE); const auto & bonus : *matchingBonuses)
 		if(bonus->source != BonusSource::TERRAIN_OVERLAY)
 			levelLimits.push_back(bonus);
 
@@ -1418,15 +1443,16 @@ std::vector<BonusSourceID> CGHeroInstance::getSourcesForSpell(const SpellID & sp
 {
 	std::vector<BonusSourceID> sources;
 	const bool spellbook = hasSpellbook();
+	const bool bonusesCastable = spellbook || !bonusSpellsNeedSpellbook(*this, spellId.toSpell());
 
 	if(spellbook && spellbookContainsSpell(spellId))
 		sources.emplace_back(getArt(ArtifactPosition::SPELLBOOK)->getId());
 
-	for(const auto & bonus : *getBonusesOfType(BonusType::SPELL, spellId))
-		if(spellbook || castableWithoutSpellbook(*bonus))
+	for(const auto matchingBonuses = getBonusesOfType(BonusType::SPELL, spellId); const auto & bonus : *matchingBonuses)
+		if(bonusesCastable || castableWithoutSpellbook(*bonus))
 			sources.emplace_back(bonus->sid);
 
-	if(!spellbook)
+	if(!bonusesCastable)
 		return sources;
 
 	bool tomesGrantBannedSpells = cb->getSettings().getBoolean(EGameSettings::SPELLS_TOMES_GRANT_BANNED_SPELLS);
@@ -1436,11 +1462,11 @@ std::vector<BonusSourceID> CGHeroInstance::getSourcesForSpell(const SpellID & sp
 		const auto spell = spellId.toSpell();
 		spell->forEachSchool([this, &sources](const SpellSchool & cnf, bool & stop)
 		{
-			for(const auto & bonus : *getBonusesOfType(BonusType::SPELLS_OF_SCHOOL, cnf))
+			for(const auto matchingBonuses = getBonusesOfType(BonusType::SPELLS_OF_SCHOOL, cnf); const auto & bonus : *matchingBonuses)
 				sources.emplace_back(bonus->sid);
 		});
 
-		for(const auto & bonus : *getBonusesOfType(BonusType::SPELLS_OF_LEVEL, BonusCustomSubtype::spellLevel(spell->getLevel())))
+		for(const auto matchingBonuses = getBonusesOfType(BonusType::SPELLS_OF_LEVEL, BonusCustomSubtype::spellLevel(spell->getLevel())); const auto & bonus : *matchingBonuses)
 			sources.emplace_back(bonus->sid);
 	}
 
@@ -1571,19 +1597,16 @@ CBonusSystemNode & CGHeroInstance::whereShouldBeAttached(CGameState & gs)
 		return CArmedInstance::whereShouldBeAttached(gs);
 }
 
-int CGHeroInstance::movementPointsAfterEmbark(int MPsBefore, int basicCost, bool disembark, const TurnInfo * ti) const
+int CGHeroInstance::movementPointsAfterEmbark(int MPsBefore, int basicCost, EPathfindingLayer sourceLayer, EPathfindingLayer destinationLayer, const TurnInfo * ti) const
 {
-	if(!ti->hasFreeShipBoarding())
-		return 0; // take all MPs by default
-	
-	auto boatLayer = inBoat() ? getBoat()->layer : EPathfindingLayer::SAIL;
+	const bool usesAirship = sourceLayer == EPathfindingLayer::AVIATE || destinationLayer == EPathfindingLayer::AVIATE;
+	const bool hasFreeBoarding = ti->hasFreeShipBoarding(usesAirship ? EPathfindingLayer::AVIATE : EPathfindingLayer::SAIL);
+	if(!hasFreeBoarding)
+		return 0;
 
-	if(boatLayer == EPathfindingLayer::AVIATE)
-		return 0; // boarding an airship takes all MPs, can be extended to support airship boarding bonuses (similar to hasFreeShipBoarding)
-
-	int mp1 = ti->getMaxMovePoints(disembark ? EPathfindingLayer::LAND : boatLayer);
-	int mp2 = ti->getMaxMovePoints(disembark ? boatLayer : EPathfindingLayer::LAND);
-	int ret = static_cast<int>((MPsBefore - basicCost) * static_cast<double>(mp1) / mp2);
+	const int sourceMaxMovePoints = ti->getMaxMovePoints(sourceLayer);
+	const int destinationMaxMovePoints = ti->getMaxMovePoints(destinationLayer);
+	const int ret = static_cast<int>((MPsBefore - basicCost) * static_cast<double>(destinationMaxMovePoints) / sourceMaxMovePoints);
 	return ret;
 }
 
@@ -1638,11 +1661,13 @@ bool CGHeroInstance::gainsLevel() const
 
 TExpType CGHeroInstance::experienceToGainLevels(ui32 levels) const
 {
-	const ui32 targetLevel = std::min(level + levels, cb->getHeroLevelLimit());
-	if(targetLevel <= level)
+	// with level-ups still pending, experience is already past the current level
+	const ui32 currentLevel = std::max(level, LIBRARY->heroh->level(exp));
+	const ui32 targetLevel = std::min(currentLevel + levels, cb->getHeroLevelLimit());
+	if(targetLevel <= currentLevel)
 		return 0;
 
-	return LIBRARY->heroh->reqExp(targetLevel) - LIBRARY->heroh->reqExp(level);
+	return LIBRARY->heroh->reqExp(targetLevel) - LIBRARY->heroh->reqExp(currentLevel);
 }
 
 void CGHeroInstance::levelUp()

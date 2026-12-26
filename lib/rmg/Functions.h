@@ -15,6 +15,7 @@
 #include <map>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class RmgMap;
@@ -59,11 +60,27 @@ float getNativeDwellingValueModifier(RmgMap & map, FactionID faction);
 /// Value of a dwelling producing given creature, placed in a zone of its own faction, as in SoD
 ui32 getNativeDwellingValue(RmgMap & map, const CCreature * creature);
 
-/// Creature of a random dwelling of given level (0-based) that becomes a dwelling of given faction, nullptr if there is none
-const CCreature * getRandomDwellingCreature(FactionID faction, int level);
+struct DwellingCandidate
+{
+	CompoundMapObjectID id;
+	const CCreature * creature; // first produced creature: decides faction and level
+};
 
-/// Value of a random dwelling of given level (0-based) that becomes a dwelling of given faction, 0 if it can't be determined
-ui32 getRandomDwellingValue(RmgMap & map, FactionID faction, int level);
+/// The dwelling `id` names: a CREATURE_GENERATOR1 or CREATURE_GENERATOR4 subobject with a DwellingInstanceConstructor
+/// and its first produced creature; nullopt for any other object, a type-level id (secondaryID -1) or a dwelling without creatures
+std::optional<DwellingCandidate> findDwelling(const CompoundMapObjectID & id);
+
+/// Whether a template entry for `id` takes effect in a zone of `zoneFaction`:
+/// false only for a dwelling (findDwelling) whose creature's faction is not `zoneFaction`
+bool appliesToZoneFaction(const CompoundMapObjectID & id, FactionID zoneFaction);
+
+/// Every dwelling whose first produced creature has `faction` and which has a template for `terrain`; the native dwelling pool of a zone
+std::vector<DwellingCandidate> factionDwellings(FactionID faction, TerrainId terrain);
+/// Dwellings a level entry may become: factionDwellings() limited to creatures of `level`,
+/// without bannedForRandomDwelling dwellings, one dwelling per creature
+std::vector<DwellingCandidate> dwellingCandidates(FactionID faction, int level, TerrainId terrain, vstd::RNG & rand);
+/// RMG value of a dwelling: its rmg value or AI value x growth, times the native-zone modifier of its faction
+ui32 dwellingValue(RmgMap & map, const DwellingCandidate & dwelling);
 
 /// Levels that get their own water zone, ascending
 std::vector<int> waterZoneLevels(EWaterContent::EWaterContent water,
@@ -103,6 +120,11 @@ bool canJoinTreasurePile(const ObjectInfo & candidate, const std::vector<ObjectI
 
 /// Whether every tile of footprint is at least minDistance (squared tile distance, as in the RMG distance map) away from placed
 bool footprintKeepsDistance(const rmg::Area & footprint, const rmg::Area & placed, float minDistance);
+
+/// Minimal distance (squared tile distance, as in the RMG distance map) between treasure piles of a tier with
+/// given `tierMin` value. `cumulativeDensity` sums the densities of this tier and all more valuable ones;
+/// objects placed in the zone before treasures add as much density as the same number of treasure piles.
+float treasureMinDistance(ui32 tierMin, int cumulativeDensity, size_t preplacedObjects, size_t zoneArea);
 
 /// Spell scroll map object holding `spell`.
 std::shared_ptr<CGObjectInstance> createSpellScroll(RmgMap & map, SpellID spell);

@@ -127,6 +127,8 @@ public:
 	/// Versions 0..5 are emittable; higher values throw at build() time.
 	TinyH3MBuilder & hotaVersion(uint32_t version);
 
+	TinyH3MBuilder & combatRoundLimit(int32_t limit);
+
 	/// Mark a player as both human- and computer-playable. Required for any
 	/// object that ownership-validates against canAnyonePlay (towns, heroes).
 	TinyH3MBuilder & playerActive(PlayerColor color);
@@ -218,6 +220,9 @@ public:
 	/// Empty Pandora's Box - no message, guards or rewards.
 	TinyH3MBuilder & pandora(const int3 & pos, std::vector<std::pair<CreatureID, uint16_t>> creatures = {});
 
+	/// Empty map event, available to all players including AI.
+	TinyH3MBuilder & event(const int3 & pos);
+
 	/// Place a terrain overlay without object data, such as Cursed Ground or Magic Plains
 	TinyH3MBuilder & terrainOverlay(const int3 & pos, MapObjectID id);
 
@@ -237,6 +242,9 @@ public:
 
 	/// One-way monolith exit. Matching entrance/exit subids form a channel.
 	TinyH3MBuilder & oneWayPortalExit(const int3 & pos, int channel);
+
+	/// Whirlpool; all whirlpools of a map share one channel
+	TinyH3MBuilder & whirlpool(const int3 & pos);
 
 	// ---- quest objects -------------------------------------------------
 
@@ -428,6 +436,7 @@ private:
 	EMapDifficulty mapDifficulty = EMapDifficulty::NORMAL;
 	uint8_t        mapAllowedDifficulties = 31;
 	uint8_t        mapHeroLevelLimit = 0;
+	int32_t        mapCombatRoundLimit = -1;
 
 	std::array<bool, 8> playerEnabled{};
 	std::array<uint32_t, 8> playerFactionMask = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};

@@ -216,8 +216,11 @@ public:
 
 	/// Writes map header and start info, in form used by lobby when saved game is selected
 	void saveHeader(BinarySerializer & h) const;
-	void saveGame(BinarySerializer & h) const;
+	/// Writes gamestate and, separately, its already compressed replay snapshots
+	void saveGame(BinarySerializer & h, BinarySerializer & replay);
 	void loadGame(BinaryDeserializer & h);
+	/// Reads replay snapshots of a saved game; the gamestate must be loaded first
+	void loadReplaySnapshots(BinaryDeserializer & replay);
 
 	/// Serializes the whole gamestate into a memory buffer. The replay log is deliberately left
 	/// out - a snapshot lives inside that very log, and including it would nest snapshots.
@@ -252,6 +255,10 @@ public:
 			h & nextBattleID;
 			h & replayLog;
 		}
+
+		// after the whole map is loaded - patches choose their battlefield from map layers of the game state
+		if(!h.saving)
+			calculateSpecialTerrain();
 
 		if(!h.saving && h.loadingGamestate)
 			restoreBonusSystemTree();
@@ -294,6 +301,7 @@ private:
 	void buildBonusSystemTree();
 	void buildGlobalTeamPlayerTree();
 	void restoreBonusSystemTree();
+	void calculateSpecialTerrain();
 
 	// ---- misc helpers -----
 

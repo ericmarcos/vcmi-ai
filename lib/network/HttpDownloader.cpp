@@ -109,6 +109,7 @@ HttpDownloadID HttpDownloader::start(const std::string & url, const boost::files
 	auto newTransfer = std::make_unique<HttpDownloaderTransfer>(listener, multiHandle, id);
 	newTransfer->url = url;
 	newTransfer->target = target;
+	const bool checkOnly = target.empty();
 
 	newTransfer->handle = curl_easy_init();
 	if(!newTransfer->handle)
@@ -125,32 +126,48 @@ HttpDownloadID HttpDownloader::start(const std::string & url, const boost::files
 	setOption(handle, CURLOPT_CONNECTTIMEOUT, 30L);
 	setOption(handle, CURLOPT_LOW_SPEED_LIMIT, 1L);
 	setOption(handle, CURLOPT_LOW_SPEED_TIME, 60L);
-	setOption(handle, CURLOPT_WRITEFUNCTION, &HttpDownloaderTransfer::writeCallback);
-	setOption(handle, CURLOPT_WRITEDATA, newTransfer.get());
+	if(checkOnly)
+		setOption(handle, CURLOPT_NOBODY, 1L);
+	else
+	{
+		setOption(handle, CURLOPT_WRITEFUNCTION, &HttpDownloaderTransfer::writeCallback);
+		setOption(handle, CURLOPT_WRITEDATA, newTransfer.get());
+	}
 	setOption(handle, CURLOPT_XFERINFOFUNCTION, &HttpDownloaderTransfer::progressCallback);
 	setOption(handle, CURLOPT_XFERINFODATA, newTransfer.get());
 	setOption(handle, CURLOPT_NOPROGRESS, 0L);
 
-	newTransfer->file.open(target.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
-	if(!newTransfer->file)
+	if(!checkOnly)
 	{
-		// reported on next poll(), same as any other failure
-		newTransfer->error = "Failed to open file " + TextOperations::filesystemPathToUtf8(target);
-		transfers[id] = std::move(newTransfer);
-		failedToStart.push_back(id);
-		return id;
+		newTransfer->file.open(target.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
+		if(!newTransfer->file)
+		{
+			// reported on next poll(), same as any other failure
+			newTransfer->error = "Failed to open file " + TextOperations::filesystemPathToUtf8(target);
+			transfers[id] = std::move(newTransfer);
+			failedToStart.push_back(id);
+			return id;
+		}
 	}
 
 	CURLMcode addResult = curl_multi_add_handle(multiHandle, handle);
 	if(addResult != CURLM_OK)
 	{
-		newTransfer->file.close();
-		newTransfer->removeTarget();
+		if(!checkOnly)
+		{
+			newTransfer->file.close();
+			newTransfer->removeTarget();
+		}
 		throw std::runtime_error(std::string("Failed to start libcurl transfer: ") + curl_multi_strerror(addResult));
 	}
 
 	transfers[id] = std::move(newTransfer);
 	return id;
+}
+
+HttpDownloadID HttpDownloader::check(const std::string & url)
+{
+	return start(url, {});
 }
 
 void HttpDownloader::poll()
@@ -199,11 +216,14 @@ void HttpDownloader::finish(HttpDownloadID download, const std::string & errorMe
 	transfers.erase(download);
 	std::string result = errorMessage;
 
-	finished->file.close();
-	if(result.empty() && !finished->file)
-		result = "Failed to write file " + TextOperations::filesystemPathToUtf8(finished->target);
+	if(!finished->target.empty())
+	{
+		finished->file.close();
+		if(result.empty() && !finished->file)
+			result = "Failed to write file " + TextOperations::filesystemPathToUtf8(finished->target);
+	}
 
-	if(!result.empty())
+	if(!result.empty() && !finished->target.empty())
 		finished->removeTarget();
 
 	finished.reset();
@@ -218,8 +238,11 @@ void HttpDownloader::cancel()
 
 	for(auto & [id, transfer] : cancelled)
 	{
-		transfer->file.close();
-		transfer->removeTarget();
+		if(!transfer->target.empty())
+		{
+			transfer->file.close();
+			transfer->removeTarget();
+		}
 	}
 }
 

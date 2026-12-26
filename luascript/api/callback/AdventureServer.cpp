@@ -16,6 +16,8 @@
 
 #include "../LuaComponent.h"
 #include "../../../lib/GameLibrary.h"
+#include "../../../lib/IGameSettings.h"
+#include "../../../lib/callback/IGameInfoCallback.h"
 #include "../LuaMetaString.h"
 
 #include <vcmi/Artifact.h>
@@ -129,7 +131,7 @@ void AdventureServerProxy::registerMethods(MethodRegistrar & R)
 			{"spell", "Spell to teach, as returned by Services:getSpellByName."}
 		}, {},
 		"Teaches a spell to a hero, writing it into the hero's spellbook. The hero needs a spellbook for the spell to be "
-		"usable in combat. Teaching a spell the hero already knows does nothing.");
+		"usable in battle. Teaching a spell the hero already knows does nothing.");
 	R.function<&AdventureServerProxy::takeSpell>("takeSpell",
 		{
 			{"hero",  "Hero that forgets the spell."},
@@ -185,7 +187,9 @@ void AdventureServerProxy::registerMethods(MethodRegistrar & R)
 		{
 			{"hero",     "Hero whose army shrinks."},
 			{"creature", "Creature to remove, as returned by Services:getCreatureByName."},
-			{"count",    "How many to remove. If the hero has fewer, all of them are removed. Emptied stacks disappear."}
+			{"count",    "How many to remove. If the hero has fewer, all of them are removed. Emptied stacks disappear."},
+			{"mayEmptyArmy", "True if the hero may be left without creatures, e.g. when the script gives other creatures in return. "
+				"If nil, follows the game setting that lets Seer Huts take the entire army."}
 		}, {},
 		"Removes creatures of one type from a hero's army.");
 	R.function<&AdventureServerProxy::grantWarMachine>("grantWarMachine",
@@ -205,7 +209,7 @@ void AdventureServerProxy::registerMethods(MethodRegistrar & R)
 		{
 			{"hero", "Hero that receives the spellbook."}
 		}, {},
-		"Gives a spellbook to a hero, without which learned spells cannot be cast in combat. Does nothing if the hero "
+		"Gives a spellbook to a hero, without which learned spells cannot be cast in battle. Does nothing if the hero "
 		"already has a spellbook.");
 	R.function<&AdventureServerProxy::takeSpellbook>("takeSpellbook",
 		{
@@ -273,14 +277,14 @@ void AdventureServerProxy::registerMethods(MethodRegistrar & R)
 		}, {},
 		"Internal plumbing for the blocking showQuestion / showRewardsMessage helpers: shows a modal dialog and "
 		"registers the question whose answer resumes the paused script. Scripts should call showQuestion / showRewardsMessage instead.");
-	R.function<&AdventureServerProxy::spawnCombat>("spawnCombat",
+	R.function<&AdventureServerProxy::spawnBattle>("spawnBattle",
 		{
 			{"host", "The visited event/pandora whose garrison is replaced with the opposing army."},
 			{"hero", "Hero that fights the army."},
 			{"army", "List of {count, creatureKey} pairs describing the opposing army."}
 		}, {},
-		"Internal plumbing for the startCombat helper: replaces the host object's garrison with the given "
-		"creatures and starts a battle against the visiting hero. Scripts should call startCombat instead.");
+		"Internal plumbing for the startBattle helper: replaces the host object's garrison with the given "
+		"creatures and starts a battle against the visiting hero. Scripts should call startBattle instead.");
 	R.function<&AdventureServerProxy::spawnCreatureGrant>("spawnCreatureGrant",
 		{
 			{"host",     "The visited object that holds the creatures the hero has no room for."},
@@ -499,7 +503,7 @@ void AdventureServerProxy::grantCreatures(IGameEventCallback & object, const CGH
 		logCreaturesLost(hero, creature, count);
 }
 
-void AdventureServerProxy::takeCreatures(IGameEventCallback & object, const CGHeroInstance & hero, const Creature & creature, int count)
+void AdventureServerProxy::takeCreatures(IGameEventCallback & object, const CGHeroInstance & hero, const Creature & creature, int count, const std::optional<bool> & mayEmptyArmy)
 {
 	if(count <= 0)
 	{
@@ -507,7 +511,8 @@ void AdventureServerProxy::takeCreatures(IGameEventCallback & object, const CGHe
 		return;
 	}
 
-	object.takeCreatures(hero.id, {CStackBasicDescriptor(creature.getId(), count)});
+	bool forceRemoval = mayEmptyArmy.value_or(hero.cb->getSettings().getBoolean(EGameSettings::MAP_OBJECTS_H3_BUG_QUEST_TAKES_ENTIRE_ARMY));
+	object.takeCreatures(hero.id, {CStackBasicDescriptor(creature.getId(), count)}, forceRemoval);
 }
 
 void AdventureServerProxy::grantWarMachine(IGameEventCallback & object, const CGHeroInstance & hero, const Artifact & machine)
@@ -621,14 +626,14 @@ void AdventureServerProxy::spawnDialog(IGameEventCallback & object, PlayerColor 
 	object.showScriptDialog(&bd);
 }
 
-void AdventureServerProxy::spawnCombat(IGameEventCallback & object, const CGObjectInstance & host, const CGHeroInstance & hero, const JsonNode & army)
+void AdventureServerProxy::spawnBattle(IGameEventCallback & object, const CGObjectInstance & host, const CGHeroInstance & hero, const JsonNode & army)
 {
 	// The visited event/pandora is reused as the opposing army: its own garrison is discarded and the
 	// event's creatures are placed into it, then the hero fights it in place.
 	const auto * armedHost = dynamic_cast<const CArmedInstance *>(&host);
 	if(!armedHost)
 	{
-		logScript->error("startCombat: host object '%s' can not hold an army", host.getObjectNameTextID());
+		logScript->error("startBattle: host object '%s' can not hold an army", host.getObjectNameTextID());
 		return;
 	}
 

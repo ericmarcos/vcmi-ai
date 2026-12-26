@@ -107,6 +107,11 @@ void PlayerStartsTurn::visitTyped(ICPackVisitor & visitor)
 	visitor.visitPlayerStartsTurn(*this);
 }
 
+void ExpireOwnerTurnBonuses::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitExpireOwnerTurnBonuses(*this);
+}
+
 void DaysWithoutTown::visitTyped(ICPackVisitor & visitor)
 {
 	visitor.visitDaysWithoutTown(*this);
@@ -784,6 +789,11 @@ void LobbyLoadProgress::visitTyped(ICPackVisitor & visitor)
 void LobbyRestartGame::visitTyped(ICPackVisitor & visitor)
 {
 	visitor.visitLobbyRestartGame(*this);
+}
+
+void LobbyReloadMods::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitLobbyReloadMods(*this);
 }
 
 void LobbyNextCampaignScenario::visitTyped(ICPackVisitor & visitor)

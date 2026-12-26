@@ -84,7 +84,7 @@ CampaignEditor::CampaignEditor(EditorCallback * cb, QWidget * parent): QWidget{p
 
 	setWindowModality(Qt::ApplicationModal);
 
-	show();
+	Helper::showEditorWindow(this);
 }
 
 CampaignEditor::~CampaignEditor()
@@ -139,7 +139,7 @@ void CampaignEditor::redraw()
 				redraw();
 		}, [this, scenario]()
 		{
-			if(ScenarioProperties::showScenarioProperties(campaign, scenario, cb))
+			if(ScenarioProperties::showScenarioProperties(this, campaign, scenario, cb))
 				changed();
 			redraw();
 		}, [this, scenario](QGraphicsSceneContextMenuEvent * event)
@@ -148,7 +148,7 @@ void CampaignEditor::redraw()
 			QAction *actionScenarioProperties = contextMenu.addAction(tr("Scenario editor"));
 			actionScenarioProperties->setIcon(ui->actionScenarioProperties->icon());
 			connect(actionScenarioProperties, &QAction::triggered, this, [this, scenario]() {
-				if(ScenarioProperties::showScenarioProperties(campaign, scenario, cb))
+				if(ScenarioProperties::showScenarioProperties(this, campaign, scenario, cb))
 					changed();
 				redraw();
 			});
@@ -166,15 +166,7 @@ void CampaignEditor::redraw()
 
 bool CampaignEditor::getAnswerAboutUnsavedChanges()
 {
-	if(unsaved)
-	{
-		auto sure = QMessageBox::question(this, tr("Confirmation"), tr("Unsaved changes will be lost, are you sure?"));
-		if(sure == QMessageBox::No)
-		{
-			return false;
-		}
-	}
-	return true;
+	return Helper::getAnswerAboutUnsavedChanges(this, unsaved);
 }
 
 void CampaignEditor::setTitle()
@@ -392,7 +384,7 @@ void CampaignEditor::on_actionCampaignProperties_triggered()
 	if(!campaign)
 		return;
 
-	if(CampaignProperties::showCampaignProperties(campaign))
+	if(CampaignProperties::showCampaignProperties(this, campaign))
 		changed();
 	redraw();
 }
@@ -402,7 +394,7 @@ void CampaignEditor::on_actionScenarioProperties_triggered()
 	if(!campaign || selectedScenario == CampaignScenarioID::NONE)
 		return;
 
-	if(ScenarioProperties::showScenarioProperties(campaign, selectedScenario, cb))
+	if(ScenarioProperties::showScenarioProperties(this, campaign, selectedScenario, cb))
 		changed();
 	redraw();
 }
@@ -412,7 +404,7 @@ void CampaignEditor::closeEvent(QCloseEvent *event)
 	if(getAnswerAboutUnsavedChanges())
 	{
 		if(parentWidget())
-			parentWidget()->show();
+			Helper::showEditorWindow(parentWidget());
 		QWidget::closeEvent(event);
 	}
 	else

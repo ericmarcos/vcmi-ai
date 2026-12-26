@@ -52,10 +52,10 @@ void LiteLlmClient::setPrices(const std::string & model, double inputPerToken, d
 
 bool LiteLlmClient::listModels(std::vector<std::string> & models, std::string & error, std::chrono::milliseconds timeout) const
 {
-	HttpRequest request = HttpRequest::get(baseUrl + "/v1/models");
+	HttpClientRequest request = HttpClientRequest::get(baseUrl + "/v1/models");
 	addBearer(request, key);
 	request.timeout = timeout;
-	HttpResponse response = http.perform(request);
+	HttpClientResponse response = http.perform(request);
 	if(!response.ok())
 	{
 		error = "GET /v1/models: " + describeFailure(response);
@@ -86,10 +86,10 @@ bool LiteLlmClient::listModelInfo(std::vector<ModelInfo> & models, std::string &
 	std::map<std::string, JsonNode> infos;
 	for(const std::string & path : {std::string("/model_group/info"), std::string("/model/info")})
 	{
-		HttpRequest request = HttpRequest::get(baseUrl + path);
+		HttpClientRequest request = HttpClientRequest::get(baseUrl + path);
 		addBearer(request, key);
 		request.timeout = timeout;
-		HttpResponse response = http.perform(request);
+		HttpClientResponse response = http.perform(request);
 		JsonNode body;
 		std::string parseError;
 		if(!response.ok() || !parseJson(response.body, body, parseError) || !body["data"].isVector())
@@ -189,13 +189,13 @@ ChatResponse LiteLlmClient::chat(const ChatRequest & chatRequest) const
 	if(!chatRequest.effort.empty())
 		body["reasoning_effort"].String() = chatRequest.effort;
 
-	HttpRequest request = HttpRequest::postJson(baseUrl + "/v1/chat/completions", body.toCompactString());
+	HttpClientRequest request = HttpClientRequest::postJson(baseUrl + "/v1/chat/completions", body.toCompactString());
 	addBearer(request, key);
 	request.timeout = chatRequest.timeout;
 	request.cancellation = chatRequest.cancellation;
 
 	auto started = std::chrono::steady_clock::now();
-	HttpResponse response = http.perform(request);
+	HttpClientResponse response = http.perform(request);
 	result.latency = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
 	result.httpStatus = response.status;
 	if(!response.ok())

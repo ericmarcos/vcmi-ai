@@ -830,10 +830,13 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 			for(const auto & targetHex : enemy->getHexes())
 				if(battle.battleCanAttackFromHex(standable, stack, targetHex, from))
 					canAttack = true;
-			// battleCanAttackFromHex is looser than the server's check (isMeleeAttackPossible in
-			// MeleeAttackBase::validate) for some positions; the server refuses those attacks and
-			// the unit loses its turn, so only attacks the server accepts are offered
-			if(!canAttack || !battleActionAccepted(game, battle, BattleAction::makeMeleeAttack(stack, enemy, from)))
+			if(!canAttack)
+				continue;
+			// battleCanAttackFromHex is looser than the server's check (validate in
+			// scripts/battleAction/meleeAttack.lua) for some positions; the server refuses those attacks
+			// and the unit loses its turn, so only attacks the server accepts are offered
+			const auto attack = BattleActionType::buildAutomaticAttack(battle, *stack, enemy->getPosition(), from);
+			if(!attack || !battleActionAccepted(game, battle, *attack))
 				continue;
 			if(!result.melee.emplace(enemy->unitId(), from.toInt()).second)
 				continue;
@@ -926,7 +929,7 @@ BattleTurnOptions::Decision BattleTurnOptions::decideListed(const JsonNode & rep
 		const auto * target = battleNow.battleGetUnitByID(targetID);
 		if(!target || !melee.count({targetID, from}))
 			return invalid("not a listed melee option");
-		return unitAction(BattleAction::makeMeleeAttack(stack, target, BattleHex(from)));
+		return unitAction(BattleActionType::makeAutomaticAttack(battleNow, *stack, target->getPosition(), BattleHex(from)));
 	}
 	if(type == "shoot")
 	{

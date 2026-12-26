@@ -106,7 +106,8 @@
 	"scripts" :
 	[
 		"config/scriptsSpells.json",
-		"config/scriptsCombat.json"
+		"config/scriptsBattleEvents.json",
+		"config/scriptsBattleActions.json"
 	],
 	"skills" :
 	[
@@ -148,6 +149,10 @@
 	[
 		"config/rumors.json"
 	],
+	"battleActions":
+	[
+		"config/battleActions.json"
+	],
 
 	"settings":
 	{
@@ -172,7 +177,8 @@
 				"iconIndex" : 0,
 				"settings": {
 					"spells": {
-						"tomesGrantBannedSpells" : true
+						"tomesGrantBannedSpells" : true,
+						"h3BugAdventureSpellsWithoutSpellbook" : true
 					}
 				},
 				"buildingsCommon": {
@@ -640,6 +646,10 @@
 			"noSpellHitAndRunRounds" : 0,
 			// Cost of surrendering is recruit cost of hero army divided by this value, before any discounts are applied
 			"surrenderCostDivisor" : 2.0,
+			// If set to true, war machines (except catapult) are included in surrender cost. HotA default is false
+			"surrenderCostIncludesWarMachines" : true,
+			// The attacker retreats or is defeated after this many rounds. Zero or negative values disable the limit.
+			"maxRounds" : 0,
 
 			// Positions of units on start of the combat
 			// If battle does not defines specific configuration, 'default' configuration will be used
@@ -841,6 +851,9 @@
 		{
 			// if enabled, dimension door will initiate a fight upon landing on tile adjacent to neutral creature
 			"dimensionDoorTriggersGuards" : false,
+			// if enabled, hero without spellbook can cast adventure spells granted by artifacts, such as spell scrolls (H3 behavior)
+			// NOTE: this value only affects random maps and .vmap's. For h3m's value is loaded from map format configuration
+			"h3BugAdventureSpellsWithoutSpellbook" : false,
 			// if enabled, SPELLS_OF_SCHOOL bonus (Tomes of Water/Air/Earth/Fire Magic)
 			// and SPELLS_OF_LEVEL bonus (Spellbinder Hat) will grant spells that are banned on map (SoD behavior)
 			// NOTE: this value only affects random maps and .vmap's. For h3m's value is loaded from map format configuration

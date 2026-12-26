@@ -84,17 +84,25 @@ enum class ESerializationVersion : int32_t
 	CAMPAIGN_STATIC_DATA, // campaign state refers to its campaign by pointer, shared between start infos
 	VISITABLE_FROM_TOP_IN_OBJECT_TYPE, // object templates no longer store visitable directions, object type defines whether it is visitable from top
 	BATTLE_ACTION_ID, // battle actions name their type by identifier
+	// Versions of this fork keep their values, so that its saves still load. Versions merged from upstream VCMI go after them
 	AI_OPPONENT_ID, // player settings name the opponent of a computer player: built-in AI, external bot or AI model
 	BATTLE_LAB_SETUP, // extended battle-only setup fields (battlefield, fort, obstacles, morale, luck, war machines, level, controllers)
 	GAME_RECORD, // server state stores the line count of the game record
 	GAME_RECORD_LINES, // server state stores the lines of the game record
+	// Upstream versions, merged 2026-12-26
+	BATTLE_ACTION_SUBTYPE, // battle actions carry the subtype of the trigger bonuses that grant them
+	SCENARIO_LIST_STATUS, // scenario list includes entries incompatible with active mods, with the reason
+	HERO_MOVEMENT_LAYER, // hero movement packets store the pathfinding layer used by the movement step
+	COMPACT_SAVES, // saves no longer duplicate map data, and keep compressed replay snapshots in a chunk of their own
+	REPEATABLE_QUESTS, // quests store whether they can be completed more than once
+	MAP_GEN_TEMPLATE_PACK, // CMapGenOptions selected template pack id
 
 	RELEASE_170 = HOTA_MAP_STACK_COUNT,
 	RELEASE_174 = CUSTOM_GARRISON_TITLE,
 
 	MINIMAL = RELEASE_170,
-	MINIMAL_LOBBY = CAMPAIGN_STATIC_DATA, // client and server of lobby reject each other below this version
-	CURRENT = GAME_RECORD_LINES,
+	MINIMAL_LOBBY = SCENARIO_LIST_STATUS, // client and server of lobby reject each other below this version
+	CURRENT = MAP_GEN_TEMPLATE_PACK,
 };
 
 static_assert(ESerializationVersion::MINIMAL <= ESerializationVersion::CURRENT, "Invalid serialization version definition!");

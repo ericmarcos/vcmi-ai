@@ -26,10 +26,11 @@ Changes mastery level of spells of affected heroes and units. Examples are magic
 
 - subtype: school of magic
 - val: level
+- addInfo: optional, `true` - also affects spells cast by creature abilities (like Magic Plains)
 
 ### ON_COMBAT_EVENT
 
-DEPRECATED. Use [COMBAT_EVENT_TRIGGER](#combat_event_trigger) instead, which reacts to the same events through a [combat script](../Lua/Combat_Event_Scripts.md) and is not limited to the two predefined actions below. Existing content declaring this bonus keeps working.
+DEPRECATED. Use [BATTLE_EVENT_TRIGGER](#battle_event_trigger) instead, which handles the same events through a [battle event script](../Lua/Battle_Event_Scripts.md) and is not limited to the two predefined actions below. Existing content declaring this bonus keeps working.
 
 Allows to execute an action when specific event happens with affected unit
 
@@ -85,13 +86,13 @@ Example:
 }
 ```
 
-### COMBAT_EVENT_TRIGGER
+### BATTLE_EVENT_TRIGGER
 
-Assigns a [combat event script](../Lua/Combat_Event_Scripts.md) to affected units.
+Assigns a [battle event script](../Lua/Battle_Event_Scripts.md) to affected units.
 
 The subtype selects a script, not an event. Matching handlers execute for all supported events, including battle and round starts unsupported by [ON_COMBAT_EVENT](#on_combat_event).
 
-- subtype: combat event script identifier
+- subtype: battle event script identifier
 - val: script-defined ability value
 - addInfo: optional json object used to initialize the script. Values are read-only; persistent state requires a separate bonus.
 
@@ -101,7 +102,7 @@ Example:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "spikes",
 	"val" : 10,
 	"addInfo" : {
@@ -153,11 +154,9 @@ Allows flying movement for affected heroes
 
 ### NO_TERRAIN_PENALTY
 
-Eliminates terrain penalty on certain terrain types for affected heroes (Nomads ability).
+Eliminates terrain penalty on certain terrain types for affected heroes (Nomads ability), same as having army native to that terrain.
 
-Note: to eliminate all terrain penalties see [ROUGH_TERRAIN_DISCOUNT](#rough_terrain_discount) bonus
-
-- subtype: type of terrain, eg `sand`
+- subtype: type of terrain, eg `sand`. If not set, affects all terrains
 
 ### TERRAIN_NATIVE
 
@@ -488,7 +487,7 @@ Changes duration of timed spells cast by affected hero
 
 ### SPELL
 
-Allows affected heroes to cast specified spell, even if this spell is banned in map options or set to "special". Hero must have a spellbook, unless addInfo is set to true.
+Allows affected heroes to cast specified spell, even if this spell is banned in map options or set to "special". Hero must have a spellbook, unless addInfo is set to true or game setting `h3BugAdventureSpellsWithoutSpellbook` allows casting adventure spells without it.
 
 - subtype: spell identifier
 - val: skill level mastery (0 - 3)
@@ -496,13 +495,13 @@ Allows affected heroes to cast specified spell, even if this spell is banned in 
 
 ### SPELLS_OF_LEVEL
 
-Allows affected heroes to cast any spell of specified level. Does not grant spells banned in map options. Hero must have a spellbook.
+Allows affected heroes to cast any spell of specified level. Does not grant spells banned in map options. Hero must have a spellbook, except for adventure spells when game setting `h3BugAdventureSpellsWithoutSpellbook` is enabled.
 
 - subtype: spell level, in form "spellLevelX" where X is desired level (1-5)
 
 ### SPELLS_OF_SCHOOL
 
-Allows affected heroes to cast any spell of specified school. Does not grant spells banned in map options. Hero must have a spellbook.
+Allows affected heroes to cast any spell of specified school. Does not grant spells banned in map options. Hero must have a spellbook, except for adventure spells when game setting `h3BugAdventureSpellsWithoutSpellbook` is enabled.
 
 - subtype: spell school
 
@@ -556,7 +555,9 @@ In battle, army affected by this bonus will cast spell at the very start of the 
 
 ### FREE_SHIP_BOARDING
 
-Heroes affected by this bonus will not lose all movement points when embarking or disembarking ship. Movement points are converted depending on max land and water movement range.
+Heroes affected by this bonus will not lose all movement points when embarking or disembarking a ship. Movement points are converted depending on maximum land and ship movement range.
+
+- subtype: ship movement layer, `shipBoardingSail` or `shipBoardingAviate`. If omitted, `shipBoardingSail` is used for compatibility.
 
 ### WHIRLPOOL_PROTECTION
 
@@ -608,7 +609,7 @@ Increases starting amount of shots that unit has in battle
 
 Affected unit is considered to be alive. Automatically granted to any unit that does not have any other creature nature bonus
 
-Living units can be affected by TRANSMUTATION, and by the lifeDrain and soulSteal combat scripts
+Living units can be affected by TRANSMUTATION, and by the lifeDrain and soulSteal battle event scripts
 
 ### NON_LIVING
 
@@ -876,11 +877,11 @@ Affected unit will never receive retaliations when attacking
 
 ### SOUL_STEAL
 
-DEPRECATED. Configs and saves declaring it are converted to the [soulSteal](../Lua/Combat_Event_Scripts.md#soulsteal) combat script on load, so existing content keeps working, but new content should declare the script directly:
+DEPRECATED. Configs and saves declaring it are converted to the [soulSteal](../Lua/Battle_Event_Scripts.md#soulsteal) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "soulSteal",
 	"val" : 1,
 	"addInfo" : { "permanent" : true }
@@ -891,11 +892,11 @@ DEPRECATED. Configs and saves declaring it are converted to the [soulSteal](../L
 
 ### TRANSMUTATION
 
-DEPRECATED. Configs and saves declaring it are converted to the [transmutation](../Lua/Combat_Event_Scripts.md#transmutation) combat script on load, so existing content keeps working, but new content should declare the script directly:
+DEPRECATED. Configs and saves declaring it are converted to the [transmutation](../Lua/Battle_Event_Scripts.md#transmutation) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "transmutation",
 	"val" : 40,
 	"addInfo" : { "transmuteBy" : "health", "creature" : "core:goldGolem" }
@@ -906,15 +907,15 @@ DEPRECATED. Configs and saves declaring it are converted to the [transmutation](
 
 ### TRANSMUTATION_IMMUNITY
 
-Affected unit can not be transmuted by the `transmutation` combat script
+Affected unit can not be transmuted by the `transmutation` battle event script
 
 ### SUMMON_GUARDIANS
 
-DEPRECATED. Configs and saves declaring it are converted to the [summonGuardians](../Lua/Combat_Event_Scripts.md#summonguardians) combat script on load, so existing content keeps working, but new content should declare the script directly:
+DEPRECATED. Configs and saves declaring it are converted to the [summonGuardians](../Lua/Battle_Event_Scripts.md#summonguardians) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "summonGuardians",
 	"val" : 50,
 	"addInfo" : { "creature" : "core:woodElf" }
@@ -946,11 +947,11 @@ Affected unit will attack units on all hexes that surround attacked hex in range
 
 ### DESTRUCTION
 
-DEPRECATED. Configs and saves declaring it are converted to the [destruction](../Lua/Combat_Event_Scripts.md#destruction) combat script on load, so existing content keeps working, but new content should declare the script directly:
+DEPRECATED. Configs and saves declaring it are converted to the [destruction](../Lua/Battle_Event_Scripts.md#destruction) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "destruction",
 	"val" : 20,
 	"addInfo" : { "killBy" : "percentage", "amount" : 10 }
@@ -1047,11 +1048,11 @@ Affected unit will give his hero specified portion of mana points spent by enemy
 
 ### LIFE_DRAIN
 
-DEPRECATED. Configs and saves declaring it are converted to the [lifeDrain](../Lua/Combat_Event_Scripts.md#lifedrain) combat script on load, so existing content keeps working, but new content should declare the script directly:
+DEPRECATED. Configs and saves declaring it are converted to the [lifeDrain](../Lua/Battle_Event_Scripts.md#lifedrain) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "lifeDrain",
 	"val" : 100
 }
@@ -1077,11 +1078,11 @@ Affected unit acts as healing tent and can heal allied units on each turn
 
 ### FIRE_SHIELD
 
-DEPRECATED. Configs and saves declaring it are converted to the [fireShield](../Lua/Combat_Event_Scripts.md#fireshield) combat script on load, so existing content keeps working, but new content should declare the script directly:
+DEPRECATED. Configs and saves declaring it are converted to the [fireShield](../Lua/Battle_Event_Scripts.md#fireshield) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "fireShield",
 	"val" : 20,
 	"stacking" : "fireShield"
@@ -1119,11 +1120,11 @@ Note that the defence reduction half of the rust dragon's acid breath was always
 
 ### DEATH_STARE
 
-DEPRECATED. Configs and saves declaring it are converted to the [deathStare](../Lua/Combat_Event_Scripts.md#deathstare) combat script on load, so existing content keeps working, but new content should declare the script directly:
+DEPRECATED. Configs and saves declaring it are converted to the [deathStare](../Lua/Battle_Event_Scripts.md#deathstare) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "deathStare",
 	"val" : 10,
 	"addInfo" : { "situation" : "melee" }
@@ -1224,11 +1225,11 @@ Determines how many times per combat affected creature can cast its targeted spe
 
 ### REBIRTH
 
-DEPRECATED. Configs and saves convert this bonus to the [rebirth](../Lua/Combat_Event_Scripts.md#rebirth) combat script during loading. Use the combat script in new content.
+DEPRECATED. Configs and saves declaring it are converted to the [rebirth](../Lua/Battle_Event_Scripts.md#rebirth) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "rebirth",
 	"val" : 20,
 	"addInfo" : { "guaranteed" : true }
@@ -1237,13 +1238,15 @@ DEPRECATED. Configs and saves convert this bonus to the [rebirth](../Lua/Combat_
 
 - `guaranteed`: true for the old `rebirthSpecial` subtype; false for `rebirthRegular`
 
+The converted ability resurrects the stack at most once per battle and ignores `CASTS` of the creature, while the old bonus spent one cast per rebirth. Several rebirth bonuses on one creature, for example from its ability and from stack experience, no longer add up: only one of them takes effect.
+
 ### ENCHANTED
 
-DEPRECATED. Configs and saves declaring it are converted to the [enchanted](../Lua/Combat_Event_Scripts.md#enchanted) combat script on load, so existing content keeps working, but new content should declare the script directly:
+DEPRECATED. Configs and saves declaring it are converted to the [enchanted](../Lua/Battle_Event_Scripts.md#enchanted) battle event script on load, so existing content keeps working, but new content should declare the script directly:
 
 ```json
 {
-	"type" : "COMBAT_EVENT_TRIGGER",
+	"type" : "BATTLE_EVENT_TRIGGER",
 	"subtype" : "enchanted",
 	"val" : 2,
 	"addInfo" : { "spell" : "core:bless", "massive" : true }
@@ -1257,7 +1260,7 @@ Since mastery stays in `val`, stack experience can raise it by rank as before:
 ```json
 "stackExperience" : [
 	{
-		"bonus" : { "type" : "COMBAT_EVENT_TRIGGER", "subtype" : "enchanted", "addInfo" : { "spell" : "core:shield" } },
+		"bonus" : { "type" : "BATTLE_EVENT_TRIGGER", "subtype" : "enchanted", "addInfo" : { "spell" : "core:shield" } },
 		"values" : [ 0, 0, 1, 1, 1, 2, 2, 2, 3, 3 ]
 	}
 ]

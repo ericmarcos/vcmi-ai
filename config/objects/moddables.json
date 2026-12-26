@@ -160,6 +160,10 @@
 			},
 			"onboardAssaultAllowed" : true,
 			"onboardVisitAllowed" : true,
+			"previewBackground" : "TPSHIPBK",
+			"dialogTitle" : "@core.jktext.13",
+			"buildButtonTooltip" : "@core.genrltxt.598",
+			"cancelButtonTooltip" : "@core.genrltxt.599",
 			"base" : {
 				"visitableFrom" : [ "+++", "+-+", "+++" ],
 				"mask" : [ "VVV", "VAV" ]
@@ -395,7 +399,6 @@
 			"abandoned" :	{
 				"index" : 7,
 				"name" : "@core.minename.7",
-				"description" : "@core.mineevnt.7",
 					"guards" : [{
 						"type" : "troglodyte",
 						"min" : 100,
@@ -427,7 +430,6 @@
 			"mine" : {
 				"index" : 7,
 				"name" : "@core.minename.7",
-				"description" : "@core.mineevnt.7",
 				"battleTerrain": "subterra",
 				"guards" : [{
 					"type" : "troglodyte",

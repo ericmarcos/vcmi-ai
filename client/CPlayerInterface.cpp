@@ -74,6 +74,8 @@
 #include "../lib/callback/AIFactory.h"
 #include "../lib/CConfigHandler.h"
 #include "../lib/GameLibrary.h"
+#include "../lib/mapObjectConstructors/CommonConstructors.h"
+#include "../lib/mapObjectConstructors/CObjectClassesHandler.h"
 #include "../lib/texts/CGeneralTextHandler.h"
 #include "../lib/texts/TextOperations.h"
 #include "../lib/CPlayerState.h"
@@ -198,13 +200,13 @@ void CPlayerInterface::closeAllDialogs()
 	{
 		auto adventureWindow = ENGINE->windows().topWindow<AdventureMapInterface>();
 		auto settingsWindow = ENGINE->windows().topWindow<SettingsMainWindow>();
-		auto infoWindow = ENGINE->windows().topWindow<CInfoWindow>();
 		auto topWindow = ENGINE->windows().topWindow<WindowBase>();
 
 		if(adventureWindow != nullptr)
 			break;
 
-		if(infoWindow && infoWindow->ID != QuestionID::NONE)
+		// e.g. a level-up from a defensive battle, unanswered when the turn starts
+		if(topWindow && topWindow->awaitsAnswer())
 			break;
 
 		if (settingsWindow)
@@ -786,6 +788,10 @@ void CPlayerInterface::activeStack(const BattleID & battleID, const CStack * sta
 		cb->battleMakeUnitAction(battleID, BattleAction::makeDefend(stack));
 		return ;
 	}
+
+	// autocombat was started, but its AI is not created yet; task from BattleInterface::startAutofighting takes this stack
+	if (isAutoFightOn && !autofightingAI)
+		return;
 
 	if (autofightingAI)
 	{
@@ -1505,7 +1511,13 @@ void CPlayerInterface::showShipyardDialog(const IShipyard *obj)
 	auto state = obj->shipyardStatus();
 	TResources cost;
 	obj->getBoatCost(cost);
-	ENGINE->windows().createAndPushWindow<CShipyardWindow>(cost, state, obj->getBoatType(), [this, obj](){ cb->buildBoat(obj); });
+	const auto & boatConstructor = dynamic_cast<const BoatInstanceConstructor &>(LIBRARY->objtypeh->getHandlerFor(Obj::BOAT, obj->getBoatType()));
+	const auto previewBackground = boatConstructor.getShipyardPreviewBackground();
+	const auto * previewTerrain = previewBackground.empty() ? cb->getTile(obj->getObject()->visitablePos()) : nullptr;
+	const auto titleText = LIBRARY->generaltexth->translate(obj->getShipyardDialogTitleTextID());
+	const auto buildButtonTooltip = LIBRARY->generaltexth->translate(obj->getShipyardBuildButtonTooltipTextID());
+	const auto cancelButtonTooltip = LIBRARY->generaltexth->translate(obj->getShipyardCancelButtonTooltipTextID());
+	ENGINE->windows().createAndPushWindow<CShipyardWindow>(cost, state, obj->getBoatType(), previewBackground, previewTerrain, titleText, buildButtonTooltip, cancelButtonTooltip, [this, obj](){ cb->buildBoat(obj); });
 }
 
 void CPlayerInterface::newObject( const CGObjectInstance * obj )
@@ -1653,6 +1665,11 @@ void CPlayerInterface::gameOver(PlayerColor player, const EVictoryLossCheckResul
 
 	if (player == playerID)
 	{
+		// e.g. an ally's victory ends the game while our level-up is open, and the server will never resolve it
+		vstd::erase_if(dialogs, [](const PendingDialog & dialog){ return dialog.isLevelUpDialog(); });
+		levelUpChainPendingContinuation = false;
+		closeActiveLevelUpDialog();
+
 		if (victoryLossCheckResult.loss())
 			showInfoDialog(LIBRARY->generaltexth->allTexts[95]);
 
@@ -1877,6 +1894,10 @@ void CPlayerInterface::showShipyardDialogOrProblemPopup(const IShipyard *obj)
 
 void CPlayerInterface::askToAssembleArtifact(const ArtifactLocation &al)
 {
+	// the replayed session is torn down without waiting for the question thread
+	if(GAME->server().isReplayActive())
+		return;
+
 	artifactController->askToAssemble(al, true, true);
 }
 

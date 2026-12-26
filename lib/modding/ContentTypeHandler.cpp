@@ -38,9 +38,11 @@
 #include "../TerrainHandler.h"
 #include "../MapLayerHandler.h"
 #include "../entities/RumorTypeHandler.h"
+#include "../battle/actions/BattleActionTypeHandler.h"
 #include "../json/JsonUtils.h"
 #include "../mapObjectConstructors/CObjectClassesHandler.h"
 #include "../rmg/CRmgTemplateStorage.h"
+#include "../rmg/CRmgTemplatePackStorage.h"
 #include "../spells/CSpellHandler.h"
 #include "../spells/SpellSchoolHandler.h"
 #include "../scripting/ScriptHandler.h"
@@ -280,6 +282,7 @@ void CContentHandler::init()
 	handlers.insert(std::make_pair("spellSchools", ContentTypeHandler(context, context.lib.spellSchoolHandler.get(), "spellSchool")));
 	handlers.insert(std::make_pair("skills", ContentTypeHandler(context, context.lib.skillh.get(), "skill")));
 	handlers.insert(std::make_pair("templates", ContentTypeHandler(context, context.lib.tplh.get(), "template")));
+	handlers.try_emplace("templatePacks", context, context.lib.templatePackh.get(), "templatePack");
 	handlers.insert(std::make_pair("battlefields", ContentTypeHandler(context, context.lib.battlefieldsHandler.get(), "battlefield")));
 	handlers.insert(std::make_pair("terrains", ContentTypeHandler(context, context.lib.terrainTypeHandler.get(), "terrain")));
 	handlers.insert(std::make_pair("rivers", ContentTypeHandler(context, context.lib.riverTypeHandler.get(), "river")));
@@ -289,6 +292,7 @@ void CContentHandler::init()
 	handlers.insert(std::make_pair("resources", ContentTypeHandler(context, context.lib.resourceTypeHandler.get(), "resources")));
 	handlers.insert(std::make_pair("mapLayers", ContentTypeHandler(context, context.lib.mapLayerHandler.get(), "mapLayer")));
 	handlers.insert(std::make_pair("rumors", ContentTypeHandler(context, context.lib.rumorHandler.get(), "rumor")));
+	handlers.insert(std::make_pair("battleActions", ContentTypeHandler(context, context.lib.battleActionTypeHandler.get(), "battleAction")));
 }
 
 std::vector<std::string> CContentHandler::getContentTypeNames() const

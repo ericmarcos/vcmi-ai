@@ -14,8 +14,8 @@
 #include "../json/JsonNode.h"
 
 class HttpClient;
-struct HttpRequest;
-struct HttpResponse;
+struct HttpClientRequest;
+struct HttpClientResponse;
 
 /// Helpers shared by the router clients
 namespace AiRouter
@@ -31,14 +31,14 @@ DLL_LINKAGE double numberOf(const JsonNode & node, double fallback = 0);
 
 /// A readable error for a failed call: transport error, or HTTP status plus the provider's
 /// {"error": {"message": ...}} message when there is one
-DLL_LINKAGE std::string describeFailure(const HttpResponse & response);
+DLL_LINKAGE std::string describeFailure(const HttpClientResponse & response);
 
 /// Whether a failed call says the account's credits or quota are used up (HTTP 402, OpenAI's insufficient_quota,
 /// Anthropic's low credit balance, a LiteLLM budget), as opposed to a rate limit that lifts within minutes
-DLL_LINKAGE bool isOutOfCredits(const HttpResponse & response);
+DLL_LINKAGE bool isOutOfCredits(const HttpClientResponse & response);
 
 /// Adds "Authorization: Bearer <key>" when the key is not empty
-DLL_LINKAGE void addBearer(HttpRequest & request, const std::string & key);
+DLL_LINKAGE void addBearer(HttpClientRequest & request, const std::string & key);
 }
 
 #endif

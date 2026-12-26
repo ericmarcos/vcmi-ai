@@ -14,6 +14,7 @@
 #include "../../lib/mapping/CMapInfo.h"
 #include "../../lib/serializer/CMemorySerializer.h"
 #include "../../server/CVCMIServer.h"
+#include "../../server/IServerLibraryReloader.h"
 
 #include <boost/filesystem.hpp>
 #include <fstream>
@@ -210,7 +211,7 @@ TEST(PlayerSettingsSerializationTest, battleOnlyServerControllerMapping)
 
 	// Single human host + model defender; invalid/subscription controllers fall back to builtin:BattleAI
 	{
-		CVCMIServer srv(0, true);
+		CVCMIServer srv(0, true, nullptr);
 		srv.si->mode = EStartMode::NEW_GAME;
 		srv.playerNames[PlayerConnectionID::FIRST_HUMAN] = ClientPlayer{GameConnectionID::FIRST_CONNECTION, "Host"};
 		srv.battleOnlyModeStartInfo = std::make_shared<BattleOnlyModeStartInfo>();
@@ -233,7 +234,7 @@ TEST(PlayerSettingsSerializationTest, battleOnlyServerControllerMapping)
 
 	// Two-player lobby: guest gets side 2 even if setup still had default builtin:BattleAI on side 2
 	{
-		CVCMIServer srv(0, true);
+		CVCMIServer srv(0, true, nullptr);
 		srv.si->mode = EStartMode::NEW_GAME;
 		srv.playerNames[PlayerConnectionID::FIRST_HUMAN] = ClientPlayer{GameConnectionID::FIRST_CONNECTION, "Host"};
 		srv.playerNames[vstd::next(PlayerConnectionID::FIRST_HUMAN, 1)] = ClientPlayer{vstd::next(GameConnectionID::FIRST_CONNECTION, 1), "Guest"};

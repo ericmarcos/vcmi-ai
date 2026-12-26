@@ -58,7 +58,7 @@ const std::map<LegacyKey, LegacyTemplate> & legacyTemplates()
 		std::map<LegacyKey, LegacyTemplate> out;
 		auto loadFile = [&](const std::string & resourcePath)
 		{
-			CLegacyConfigParser parser(TextPath::builtin(resourcePath), *LIBRARY->modh);
+			CLegacyConfigParser parser(TextPath::builtin(resourcePath), *LIBRARY->modh, CLegacyConfigParser::EFormat::TEXT);
 			const auto total = static_cast<size_t>(parser.readNumber());
 			parser.endLine();
 
@@ -66,7 +66,7 @@ const std::map<LegacyKey, LegacyTemplate> & legacyTemplates()
 			{
 				const std::string data = parser.readString();
 				std::vector<std::string> fields;
-				boost::split(fields, data, boost::is_any_of(" "));
+				boost::split(fields, boost::trim_copy(data), boost::is_space(), boost::token_compress_on);
 				assert(fields.size() == 9);
 
 				LegacyTemplate t;
@@ -216,6 +216,12 @@ TinyH3MBuilder & TinyH3MBuilder::road(const int3 & pos)
 TinyH3MBuilder & TinyH3MBuilder::hotaVersion(uint32_t version)
 {
 	hotaFormatVersion = version;
+	return *this;
+}
+
+TinyH3MBuilder & TinyH3MBuilder::combatRoundLimit(int32_t limit)
+{
+	mapCombatRoundLimit = limit;
 	return *this;
 }
 
@@ -437,6 +443,17 @@ TinyH3MBuilder & TinyH3MBuilder::pandora(const int3 & pos, std::vector<std::pair
 	return *this;
 }
 
+TinyH3MBuilder & TinyH3MBuilder::event(const int3 & pos)
+{
+	ObjectSpec spec;
+	spec.id            = Obj::EVENT;
+	spec.subid         = MapObjectSubID(0);
+	spec.position      = pos;
+	spec.templateIndex = registerTemplate(spec.id, spec.subid);
+	registerObject(std::move(spec));
+	return *this;
+}
+
 TinyH3MBuilder & TinyH3MBuilder::terrainOverlay(const int3 & pos, MapObjectID id)
 {
 	ObjectSpec spec;
@@ -537,6 +554,17 @@ TinyH3MBuilder & TinyH3MBuilder::oneWayPortalExit(const int3 & pos, int channel)
 	ObjectSpec spec;
 	spec.id            = Obj::MONOLITH_ONE_WAY_EXIT;
 	spec.subid         = MapObjectSubID(channel);
+	spec.position      = pos;
+	spec.templateIndex = registerTemplate(spec.id, spec.subid);
+	registerObject(std::move(spec));
+	return *this;
+}
+
+TinyH3MBuilder & TinyH3MBuilder::whirlpool(const int3 & pos)
+{
+	ObjectSpec spec;
+	spec.id            = Obj::WHIRLPOOL;
+	spec.subid         = MapObjectSubID(0);
 	spec.position      = pos;
 	spec.templateIndex = registerTemplate(spec.id, spec.subid);
 	registerObject(std::move(spec));
@@ -1018,7 +1046,7 @@ void TinyH3MBuilder::writeMapOptions(TinyH3MWriter & w) const
 	if(features.levelHOTA1)
 		w.writeInt32(0);    // combinedArtifactsCount = none banned (no bitmask bytes follow)
 	if(features.levelHOTA3)
-		w.writeInt32(-1);   // roundLimit = no limit
+		w.writeInt32(mapCombatRoundLimit);
 	if(features.levelHOTA5)
 	{
 		for(int i = 0; i < PlayerColor::PLAYER_LIMIT_I; ++i)
@@ -1228,8 +1256,9 @@ void TinyH3MBuilder::writeObjects(TinyH3MWriter & w) const
 				}
 				break;
 
+			case Obj::EVENT:
 			case Obj::PANDORAS_BOX:
-				// Mirror of readBoxContent, readPandora and readBoxHotaContent
+				// Mirror of readBoxContent, readEvent, readPandora and readBoxHotaContent
 				w.writeBool(false);                                    // hasMessage (=> no guards / no skip)
 				w.writeUInt32(0);                                      // heroExperience
 				w.writeInt32(0);                                       // manaDiff
@@ -1250,9 +1279,20 @@ void TinyH3MBuilder::writeObjects(TinyH3MWriter & w) const
 				}
 				w.skipZero(8);                                         // reserved
 
+				if(obj.id == Obj::EVENT)
+				{
+					w.writeUInt8(0xff);                                // available for all players
+					w.writeBool(true);                                 // computerActivate
+					w.writeBool(false);                                // removeAfterVisit
+					w.skipZero(4);
+					if(features.levelHOTA3)
+						w.writeBool(true);                             // humanActivate
+				}
+				else if(features.levelHOTA5)
+					w.skipZero(1);                                     // readPandora: unknown, always 0
+
 				if(features.levelHOTA5)
 				{
-					w.skipZero(1);                                     // readPandora: unknown, always 0
 					w.writeInt32(0);                                   // movement mode: 0 = give
 					w.writeInt32(0);                                   // movement amount
 				}
@@ -1297,6 +1337,7 @@ void TinyH3MBuilder::writeObjects(TinyH3MWriter & w) const
 			case Obj::BORDERGUARD:
 			case Obj::MONOLITH_ONE_WAY_ENTRANCE:
 			case Obj::MONOLITH_ONE_WAY_EXIT:
+			case Obj::WHIRLPOOL:
 				// readGeneric — no body bytes. Object-specific data lives in the template.
 				break;
 

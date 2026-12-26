@@ -15,6 +15,7 @@
 #include "battle/BattleHex.h"
 #include "battle/BattleStateInfoForRetreat.h"
 #include "battle/CBattleInfoEssentials.h"
+#include "battle/actions/BattleActionType.h"
 #include "callback/CBattleCallback.h"
 
 #include "AI/BattleAI/BattleAI.h"
@@ -206,6 +207,11 @@ bool BAI::maybeCastSpell(const CStack * astack, const BattleID & bid)
 	if(battle->battleCanCastSpell(hero, spells::Mode::HERO) != ESpellCastProblem::OK)
 		return false;
 
+	// getBattleAIAction() here is called to here only to force a
+	// side-effect: evaluator.selectStackAction() sets `cachedAttack`
+	// which is used by attemptCastingSpell().
+	getBattleAIAction(astack, bid);
+
 	logger.debug("Attempting a BattleAI spellcast");
 	return getBattleAIEvaluator(astack, bid)->attemptCastingSpell(astack);
 }
@@ -348,7 +354,7 @@ namespace
 				assert(a->by && &a->by->cstack == acstack);
 				assert(a->endsAt.size() > 0);
 				assert(a->target && battle.isMeleeAttackPossible(acstack, &a->target->cstack, a->endsAt.front()->bhex));
-				return BattleAction::makeMeleeAttack(acstack, &a->target->cstack, a->endsAt.front()->bhex);
+				return BattleActionType::makeAutomaticAttack(battle, *acstack, a->target->cstack.getPosition(), a->endsAt.front()->bhex);
 			case AT::SHOOT:
 				assert(a->by && &a->by->cstack == acstack);
 				assert(a->target && battle.battleCanShoot(acstack, a->target->cstack.getPosition()));

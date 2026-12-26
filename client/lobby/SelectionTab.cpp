@@ -43,8 +43,12 @@
 #include "../../lib/campaign/CampaignState.h"
 #include "../../lib/mapping/CMapHeader.h"
 #include "../../lib/mapping/MapFormat.h"
+#include "../../lib/mapping/ScenarioMetadata.h"
+#include "../../lib/modding/CModHandler.h"
+#include "../../lib/modding/ModDescription.h"
 #include "../../lib/networkPacks/PacksForLobby.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
+#include "../../lib/texts/MetaString.h"
 #include "../../lib/texts/TextOperations.h"
 #include "../../lib/TerrainHandler.h"
 #include "../../lib/UnlockGuard.h"
@@ -147,6 +151,73 @@ bool mapSorter::operator()(const std::shared_ptr<ElementInfo> aaa, const std::sh
 	}
 }
 
+/// Returns description of the reasons why the entry can not be loaded
+static std::string getIncompatibilityText(const ScenarioListEntry & entry)
+{
+	std::string result;
+	switch(entry.problem)
+	{
+		case ScenarioListEntry::EProblem::MAP_FORMAT:
+			result = LIBRARY->generaltexth->translate("vcmi.lobby.incompatible.mapFormat");
+			break;
+		case ScenarioListEntry::EProblem::SAVE_TOO_OLD:
+			result = LIBRARY->generaltexth->translate("vcmi.lobby.incompatible.saveTooOld");
+			break;
+		case ScenarioListEntry::EProblem::SAVE_TOO_NEW:
+		{
+			const std::string & version = entry.metadata["vcmiVersion"].String();
+			MetaString text = MetaString::createFromTextID("vcmi.lobby.incompatible.saveTooNew");
+			text.replaceRawString(version.empty() ? "?" : version);
+			result = text.toString(&GAME->translator());
+			break;
+		}
+		case ScenarioListEntry::EProblem::INVALID_FILE:
+			result = LIBRARY->generaltexth->translate("vcmi.lobby.incompatible.invalidFile") + "\n" + entry.error;
+			break;
+		default:
+			break;
+	}
+
+	const std::vector<std::pair<ModVerificationStatus, std::string>> groups = {
+		{ ModVerificationStatus::NOT_INSTALLED, "vcmi.lobby.incompatible.modsMissing" },
+		{ ModVerificationStatus::VERSION_MISMATCH, "vcmi.lobby.incompatible.modsVersion" },
+		{ ModVerificationStatus::DISABLED, "vcmi.server.errors.modsToEnable" },
+		{ ModVerificationStatus::EXCESSIVE, "vcmi.server.errors.modsToDisable" },
+	};
+
+	for(const auto & [groupStatus, textID] : groups)
+	{
+		std::string lines;
+		for(const auto & [modID, status] : entry.mods)
+		{
+			if(status != groupStatus)
+				continue;
+
+			const TModID rootID = modID.substr(0, modID.find('.'));
+			const std::string & requiredVersion = entry.metadata["mods"][rootID]["version"].String();
+			std::string line = ScenarioMetadata::getModName(entry.metadata["mods"], modID, LIBRARY->modh->getModList());
+			if(status == ModVerificationStatus::NOT_INSTALLED && !requiredVersion.empty() && modID == rootID)
+				line += " " + requiredVersion;
+			if(status == ModVerificationStatus::VERSION_MISMATCH)
+			{
+				MetaString versions = MetaString::createFromTextID("vcmi.lobby.incompatible.modVersion");
+				versions.replaceRawString(line);
+				versions.replaceRawString(requiredVersion);
+				versions.replaceRawString(LIBRARY->modh->getModInfo(modID).getVersion().toString());
+				line = versions.toString(&GAME->translator());
+			}
+			lines += "\n" + line;
+		}
+
+		if(lines.empty())
+			continue;
+		if(!result.empty())
+			result += "\n\n";
+		result += LIBRARY->generaltexth->translate(textID) + lines;
+	}
+	return result;
+}
+
 // pick sorting order based on selection
 static ESortBy getSortBySelectionScreen(ESelectionScreen Type)
 {
@@ -184,16 +255,21 @@ SelectionTab::SelectionTab(ESelectionScreen Type)
 	generalSortingBy = getSortBySelectionScreen(tabType);
 	sortingBy = _format;
 
+	bool useNarrowLayout = ENGINE->isRoeData();
 	if(tabType != ESelectionScreen::campaignList)
 	{
-		background = std::make_shared<CPicture>(ImagePath::builtin("SCSELBCK.bmp"), ENGINE->isRoeData() ? 36 : 0, 6);
+		background = std::make_shared<CPicture>(ImagePath::builtin("SCSELBCK.bmp"), 0, 6);
+		// The original RoE background is narrower than the standard scenario list background.
+		useNarrowLayout = background->pos.w == 445;
+		if(useNarrowLayout)
+			background->moveBy(Point(36, 0));
 		pos = background->pos;
 		inputName = std::make_shared<CTextInput>(inputNameRect, Point(-32, -25), ImagePath::builtin("GSSTRIP.bmp"));
 		inputName->setFilterFilename();
 
 		scenarioTabConfigurable = std::make_shared<ScenarioTabConfigurable>(*this);
 		addChild(scenarioTabConfigurable.get(), false);
-		if(ENGINE->isRoeData())
+		if(useNarrowLayout)
 		{
 			if(auto group = scenarioTabConfigurable->mapSizeFilterGroup())
 				group->moveBy(Point(-36, 0));
@@ -203,13 +279,13 @@ SelectionTab::SelectionTab(ESelectionScreen Type)
 		scenarioTabConfigurable->setMapSizeLabelVisible(!CResourceHandler::get()->existsResource(AnimationPath::builtin("SCGTBUT.DEF")));
 
 		std::array xpos = {23, 55, 88, 121, 306, 339};
-		if(ENGINE->isRoeData())
+		if(useNarrowLayout)
 			xpos = {20, 52, 0, 85, 270, 303};
 		constexpr std::array sortIconNames = {"SCBUTT1.DEF", "SCBUTT2.DEF", "SCBUTCP.DEF", "SCBUTT3.DEF", "SCBUTT4.DEF", "SCBUTT5.DEF"};
 		constexpr std::array sortShortcuts = { EShortcut::MAPS_SORT_PLAYERS, EShortcut::MAPS_SORT_SIZE, EShortcut::MAPS_SORT_FORMAT, EShortcut::MAPS_SORT_NAME, EShortcut::MAPS_SORT_VICTORY, EShortcut::MAPS_SORT_DEFEAT };
 		for(int i = 0; i < 6; i++)
 		{
-			if(ENGINE->isRoeData() && i == 2)
+			if(i == 2 && ENGINE->isRoeData())
 				continue;
 
 			ESortBy criteria = (ESortBy)i;
@@ -255,12 +331,12 @@ SelectionTab::SelectionTab(ESelectionScreen Type)
 
 	if(enableUiEnhancements)
 	{
-		auto sortByDate = std::make_shared<CButton>(Point(371 - (ENGINE->isRoeData() ? 36 : 0), 85), AnimationPath::builtin("selectionTabSortDate"), CButton::tooltip("", LIBRARY->generaltexth->translate("vcmi.lobby.sortDate")), std::bind(&SelectionTab::sortBy, this, ESortBy::_changeDate), EShortcut::MAPS_SORT_CHANGEDATE);
+		auto sortByDate = std::make_shared<CButton>(Point(371 - (useNarrowLayout ? 36 : 0), 85), AnimationPath::builtin("selectionTabSortDate"), CButton::tooltip("", LIBRARY->generaltexth->translate("vcmi.lobby.sortDate")), std::bind(&SelectionTab::sortBy, this, ESortBy::_changeDate), EShortcut::MAPS_SORT_CHANGEDATE);
 		sortByDate->setOverlay(std::make_shared<CPicture>(ImagePath::builtin("lobby/selectionTabSortDate")));
 		buttonsSortBy.push_back(sortByDate);
 
-		Rect searchWidgetArea(22 - (ENGINE->isRoeData() ? 3 : 0), 115, 366 - (ENGINE->isRoeData() ? 33 : 0), 26);
-		Rect searchTextInputArea(87, 115, 301 - (ENGINE->isRoeData() ? 36 : 0), 26);
+		Rect searchWidgetArea(22 - (useNarrowLayout ? 3 : 0), 115, 366 - (useNarrowLayout ? 33 : 0), 26);
+		Rect searchTextInputArea(87, 115, 301 - (useNarrowLayout ? 36 : 0), 26);
 
 		searchWidgetBackground = std::make_shared<FilledTexturePlayerColored>(searchWidgetArea);
 		searchWidgetBackground->setPlayerColor(PlayerColor(1));
@@ -268,7 +344,7 @@ SelectionTab::SelectionTab(ESelectionScreen Type)
 		searchBoxLabel = std::make_shared<CLabel>(55, 128, FONT_MEDIUM, ETextAlignment::CENTER, Colors::YELLOW, "Filter:");
 		searchInputRectangle = std::make_shared<TransparentFilledRectangle>(searchTextInputArea, ColorRGBA(0, 0, 0, 128));
 
-		searchInput = std::make_shared<CTextInput>(searchTextInputArea, FONT_SMALL, ETextAlignment::CENTER, true);
+		searchInput = std::make_shared<CTextInput>(searchTextInputArea, FONT_SMALL, ETextAlignment::CENTER, false);
 		searchInput->setCallback([this](const std::string & text) {
 									 std::shared_ptr<ElementInfo> selectedMap = getSelectedElement();
 									 bool hideSelectedElement = !selectedMap || !checkNameFilter(selectedMap->name);
@@ -284,7 +360,7 @@ SelectionTab::SelectionTab(ESelectionScreen Type)
 
 		if(tabType == ESelectionScreen::loadGame || tabType == ESelectionScreen::newGame)
 		{
-			buttonDeleteMode = std::make_shared<CButton>(Point(367 - (ENGINE->isRoeData() ? 36 : 0), 18), AnimationPath::builtin("lobby/deleteButton"), CButton::tooltip("", LIBRARY->generaltexth->translate("vcmi.lobby.deleteMode")), [this, tabTitle, tabTitleDelete](){
+			buttonDeleteMode = std::make_shared<CButton>(Point(367 - (useNarrowLayout ? 36 : 0), 18), AnimationPath::builtin("lobby/deleteButton"), CButton::tooltip("", LIBRARY->generaltexth->translate("vcmi.lobby.deleteMode")), [this, tabTitle, tabTitleDelete](){
 				deleteMode = !deleteMode;
 				if(deleteMode)
 					labelTabTitle->setText(tabTitleDelete);
@@ -336,10 +412,10 @@ SelectionTab::SelectionTab(ESelectionScreen Type)
 	}
 
 	for(int i = 0; i < positionsToShow; i++)
-		listItems.push_back(std::make_shared<ListItem>(Point(30, (enableUiEnhancements ? 154 : 129) + i * 25)));
+		listItems.push_back(std::make_shared<ListItem>(Point(30, (enableUiEnhancements ? 154 : 129) + i * 25), useNarrowLayout));
 
-	labelTabTitle = std::make_shared<CLabel>(205 - (ENGINE->isRoeData() ? 18 : 0), 28, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, tabTitle);
-	slider = std::make_shared<CSlider>(Point(372 - (ENGINE->isRoeData() ? 36 : 0), 86 + (enableUiEnhancements ? 54 : 0)), (tabType != ESelectionScreen::saveGame ? 480 : 430) - (enableUiEnhancements ? 54 : 0), std::bind(&SelectionTab::sliderMove, this, _1), positionsToShow, (int)curItems.size(), 0, Orientation::VERTICAL, CSlider::BLUE);
+	labelTabTitle = std::make_shared<CLabel>(205 - (useNarrowLayout ? 18 : 0), 28, FONT_MEDIUM, ETextAlignment::CENTER, Colors::WHITE, tabTitle);
+	slider = std::make_shared<CSlider>(Point(372 - (useNarrowLayout ? 36 : 0), 86 + (enableUiEnhancements ? 54 : 0)), (tabType != ESelectionScreen::saveGame ? 480 : 430) - (enableUiEnhancements ? 54 : 0), std::bind(&SelectionTab::sliderMove, this, _1), positionsToShow, (int)curItems.size(), 0, Orientation::VERTICAL, CSlider::BLUE);
 	slider->setPanningStep(24);
 	slider->setInertiaEnabled(true);
 
@@ -420,7 +496,8 @@ void SelectionTab::openFolder(const std::string & folder, const std::function<vo
 void SelectionTab::requestLastSelection()
 {
 	LobbyRequestScenarioList request;
-	request.selectLast = true;
+	request.selectFile = GAME->server().takeFileToSelectAfterReload();
+	request.selectLast = request.selectFile.empty();
 	sendListRequest(request, [this](const LobbyScenarioList & pack)
 	{
 		filter(0);
@@ -536,31 +613,59 @@ void SelectionTab::clickReleased(const Point & cursorPosition)
 
 void SelectionTab::keyPressed(EShortcut key)
 {
-	int moveBy = 0;
+	const int lastIndex = static_cast<int>(curItems.size()) - 1;
+	int target = 0;
+	int direction = 0;
 	switch(key)
 	{
 	case EShortcut::MOVE_UP:
-		moveBy = -1;
+		target = static_cast<int>(selectionPos) - 1;
+		direction = -1;
 		break;
 	case EShortcut::MOVE_DOWN:
-		moveBy = +1;
+		target = static_cast<int>(selectionPos) + 1;
+		direction = +1;
 		break;
 	case EShortcut::MOVE_PAGE_UP:
-		moveBy = -(int)listItems.size() + 1;
+		target = static_cast<int>(selectionPos) - static_cast<int>(listItems.size()) + 1;
+		direction = -1;
 		break;
 	case EShortcut::MOVE_PAGE_DOWN:
-		moveBy = +(int)listItems.size() - 1;
+		target = static_cast<int>(selectionPos) + static_cast<int>(listItems.size()) - 1;
+		direction = +1;
 		break;
 	case EShortcut::MOVE_FIRST:
-		select(-slider->getValue());
-		return;
+		target = 0;
+		direction = +1;
+		break;
 	case EShortcut::MOVE_LAST:
-		select((int)curItems.size() - slider->getValue());
-		return;
+		target = lastIndex;
+		direction = -1;
+		break;
 	default:
 		return;
 	}
-	select((int)selectionPos - slider->getValue() + moveBy);
+
+	if(curItems.empty())
+		return;
+
+	const int index = findSelectable(std::clamp(target, 0, lastIndex), direction);
+	if(index != -1)
+		select(index - slider->getValue());
+}
+
+bool SelectionTab::isSelectable(const ElementInfo & item) const
+{
+	// saves on the save screen are only overwritten, not loaded
+	return item.isFolder || tabType == ESelectionScreen::saveGame || item.status == ScenarioListEntry::EStatus::COMPATIBLE;
+}
+
+int SelectionTab::findSelectable(int index, int direction) const
+{
+	for(; index >= 0 && index < static_cast<int>(curItems.size()); index += direction)
+		if(isSelectable(*curItems[index]))
+			return index;
+	return -1;
 }
 
 void SelectionTab::clickDouble(const Point & cursorPosition)
@@ -602,6 +707,12 @@ void SelectionTab::showPopupWindow(const Point & cursorPosition)
 
 	if(py >= curItems.size())
 		return;
+
+	if(!curItems[py]->isFolder && curItems[py]->status != ScenarioListEntry::EStatus::COMPATIBLE)
+	{
+		CRClickPopup::createAndPush(getIncompatibilityText(*curItems[py]->entry));
+		return;
+	}
 
 	if(!curItems[py]->isFolder)
 	{
@@ -689,7 +800,7 @@ void SelectionTab::filter(int size, bool selectFirst)
 		sort();
 		if(selectFirst)
 		{
-			int firstPos = std::ranges::find_if(curItems, [](std::shared_ptr<ElementInfo> e) { return !e->isFolder; }) - curItems.begin();
+			int firstPos = std::ranges::find_if(curItems, [this](std::shared_ptr<ElementInfo> e) { return !e->isFolder && isSelectable(*e); }) - curItems.begin();
 			if(firstPos < curItems.size())
 			{
 				slider->scrollTo(firstPos);
@@ -756,6 +867,25 @@ void SelectionTab::select(int position)
 	vstd::amax(py, 0);
 	vstd::amin(py, curItems.size() - 1);
 
+	if(!isSelectable(*curItems[py]))
+	{
+		const ElementInfo & item = *curItems[py];
+		const std::string text = getIncompatibilityText(*item.entry);
+		if(item.status != ScenarioListEntry::EStatus::MODS_INACTIVE)
+		{
+			CInfoWindow::showInfoDialog(text, {});
+			return;
+		}
+
+		const ScenarioSelection selection = makeSelection(item);
+		const std::string question = LIBRARY->generaltexth->translate("vcmi.lobby.reloadMods.question");
+		CInfoWindow::showYesNoDialog(text + "\n\n" + question, {}, [selection]()
+		{
+			GAME->server().selectScenario(selection, {}, true);
+		}, nullptr);
+		return;
+	}
+
 	selectionPos = py;
 
 	if(position < 0)
@@ -800,7 +930,7 @@ void SelectionTab::select(int position)
 void SelectionTab::selectAbs(int position)
 {
 	if(position == -1)
-		position = std::ranges::find_if(curItems, [](std::shared_ptr<ElementInfo> e) { return !e->isFolder; }) - curItems.begin();
+		position = std::ranges::find_if(curItems, [this](std::shared_ptr<ElementInfo> e) { return !e->isFolder && isSelectable(*e); }) - curItems.begin();
 	select(position - slider->getValue());
 }
 
@@ -885,6 +1015,7 @@ void SelectionTab::selectFirstFile()
 	int firstPos = std::ranges::find_if(curItems, [this](const std::shared_ptr<ElementInfo> & element)
 	{
 		return !element->isFolder
+			&& isSelectable(*element)
 			&& (tabType != ESelectionScreen::saveGame || !SavegamePath::isAutosaveName(element->fileURI));
 	}) - curItems.begin();
 	if(firstPos < curItems.size())
@@ -908,7 +1039,7 @@ void SelectionTab::selectNewestFile(bool skipAutosaves)
 	std::string newestFile = "";
 	for(const auto & item : curItems)
 	{
-		if(item->isFolder)
+		if(item->isFolder || !isSelectable(*item))
 			continue;
 		if(skipAutosaves && SavegamePath::isAutosaveName(item->fileURI))
 			continue;
@@ -934,13 +1065,17 @@ std::shared_ptr<ElementInfo> SelectionTab::getSelectedElement() const
 
 ScenarioSelection SelectionTab::getSelection() const
 {
-	ScenarioSelection selection;
 	const auto element = getSelectedElement();
 	if(!element)
-		return selection;
+		return {};
+	return makeSelection(*element);
+}
 
-	selection.fileURI = element->fileURI;
-	switch(element->entry->type)
+ScenarioSelection SelectionTab::makeSelection(const ElementInfo & element)
+{
+	ScenarioSelection selection;
+	selection.fileURI = element.fileURI;
+	switch(element.entry->type)
 	{
 		case ScenarioListEntry::EType::MAP:
 			selection.type = ScenarioSelection::EType::MAP;
@@ -984,6 +1119,19 @@ bool SelectionTab::checkNameFilter(const std::string & fullstring) const
 	std::string filter = searchInput->getText();
 	return std::search(fullstring.begin(), fullstring.end(), filter.begin(), filter.end(),
 					   [](char a, char b) -> bool {return std::tolower(a) == std::tolower(b);}) != fullstring.end();
+}
+
+static ColorRGBA getStatusColor(ScenarioListEntry::EStatus status)
+{
+	switch(status)
+	{
+		case ScenarioListEntry::EStatus::MODS_INACTIVE:
+			return Colors::GRAY;
+		case ScenarioListEntry::EStatus::INCOMPATIBLE:
+			return Colors::RED;
+		default:
+			return Colors::WHITE;
+	}
 }
 
 static std::string getMapSizeName(int width)
@@ -1055,6 +1203,7 @@ void SelectionTab::setScenarioList(const ScenarioList & list)
 		element->entry = entry;
 		element->fileURI = entry.fileURI;
 		element->lastWrite = entry.lastWrite;
+		element->status = entry.getStatus();
 		allItems.push_back(element);
 	}
 	updateNames(offset);
@@ -1063,14 +1212,13 @@ void SelectionTab::setScenarioList(const ScenarioList & list)
 	{
 		if(tabType == ESelectionScreen::newGame && subfolder.name == "RandomMaps")
 			continue;
-		if(subfolder.compatible == false)
-			continue;
 
 		auto folder = std::make_shared<ElementInfo>();
 		folder->isFolder = true;
 		folder->folderName = subfolder.name;
 		folder->isAutoSaveFolder = boost::starts_with(curFolder, "Autosave/");
 		folder->lastWrite = subfolder.lastWrite;
+		folder->status = subfolder.status;
 		allItems.push_back(folder);
 	}
 
@@ -1125,11 +1273,11 @@ void SelectionTab::updateNames(size_t offset)
 	for(size_t i = offset; i < allItems.size(); ++i)
 	{
 		const auto & item = allItems[i];
-		if(item->entry->type == ScenarioListEntry::EType::CAMPAIGN)
+		if(item->entry->type == ScenarioListEntry::EType::CAMPAIGN && item->entry->hasDescription())
 		{
 			item->name = item->entry->getName(&GAME->translator());
 		}
-		else if(item->entry->type == ScenarioListEntry::EType::SAVE)
+		else if(item->entry->type != ScenarioListEntry::EType::MAP || !item->entry->hasDescription())
 		{
 			std::vector<std::string> path;
 			boost::split(path, item->entry->originalFileURI, boost::is_any_of("\\/"));
@@ -1144,26 +1292,27 @@ void SelectionTab::updateNames(size_t offset)
 	}
 }
 
-SelectionTab::ListItem::ListItem(Point position)
+SelectionTab::ListItem::ListItem(Point position, bool useNarrowLayout)
 	: CIntObject(LCLICK, position)
+	, useNarrowLayout(useNarrowLayout)
 {
 	OBJECT_CONSTRUCTION;
 	if(!ENGINE->isDemoData())
 		pictureEmptyLine = std::make_shared<CPicture>(ImagePath::builtin("camcust"), Rect(25, 121, 349, 26), -8, -14);
-	labelName = std::make_shared<CLabel>(LABEL_POS_X - (ENGINE->isRoeData() ? 36 : 0), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, "", 185);
+	labelName = std::make_shared<CLabel>(LABEL_POS_X - (useNarrowLayout ? 36 : 0), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, "", 185);
 	labelName->setAutoRedraw(false);
-	labelAmountOfPlayers = std::make_shared<CLabel>(8 - (ENGINE->isRoeData() ? 3 : 0), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE);
+	labelAmountOfPlayers = std::make_shared<CLabel>(8 - (useNarrowLayout ? 3 : 0), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE);
 	labelAmountOfPlayers->setAutoRedraw(false);
-	labelNumberOfCampaignMaps = std::make_shared<CLabel>(8 - (ENGINE->isRoeData() ? 3 : 0), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE);
+	labelNumberOfCampaignMaps = std::make_shared<CLabel>(8 - (useNarrowLayout ? 3 : 0), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE);
 	labelNumberOfCampaignMaps->setAutoRedraw(false);
-	labelMapSizeLetter = std::make_shared<CLabel>(41 - (ENGINE->isRoeData() ? 3 : 0), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE);
+	labelMapSizeLetter = std::make_shared<CLabel>(41 - (useNarrowLayout ? 3 : 0), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE);
 	labelMapSizeLetter->setAutoRedraw(false);
 	// FIXME: This -12 should not be needed, but for some reason CAnimImage displaced otherwise
 	iconFolder = std::make_shared<CPicture>(ImagePath::builtin("lobby/iconFolder.png"), -8, -12);
 	if(!ENGINE->isRoeData())
 		iconFormat = std::make_shared<CAnimImage>(AnimationPath::builtin("SCSELC.DEF"), 0, 0, 59, -12);
-	iconVictoryCondition = std::make_shared<CAnimImage>(AnimationPath::builtin("SCNRVICT.DEF"), 0, 0, 277 - (ENGINE->isRoeData() ? 36 : 0), -12);
-	iconLossCondition = std::make_shared<CAnimImage>(AnimationPath::builtin("SCNRLOSS.DEF"), 0, 0, 310 - (ENGINE->isRoeData() ? 36 : 0), -12);
+	iconVictoryCondition = std::make_shared<CAnimImage>(AnimationPath::builtin("SCNRVICT.DEF"), 0, 0, 277 - (useNarrowLayout ? 36 : 0), -12);
+	iconLossCondition = std::make_shared<CAnimImage>(AnimationPath::builtin("SCNRLOSS.DEF"), 0, 0, 310 - (useNarrowLayout ? 36 : 0), -12);
 }
 
 void SelectionTab::ListItem::updateItem(std::shared_ptr<ElementInfo> info, bool selected)
@@ -1184,7 +1333,7 @@ void SelectionTab::ListItem::updateItem(std::shared_ptr<ElementInfo> info, bool 
 		return;
 	}
 
-	auto color = selected ? Colors::YELLOW : Colors::WHITE;
+	auto color = selected ? Colors::YELLOW : getStatusColor(info->status);
 	if(info->isFolder)
 	{
 		labelAmountOfPlayers->disable();
@@ -1202,12 +1351,12 @@ void SelectionTab::ListItem::updateItem(std::shared_ptr<ElementInfo> info, bool 
 		if(info->isAutoSaveFolder) // align autosave folder left (starting timestamps in list should be in one line)
 		{
 			labelName->alignment = ETextAlignment::CENTERLEFT;
-			labelName->moveTo(Point(pos.x + 80 - (ENGINE->isRoeData() ? 22 : 0), labelName->pos.y));
+			labelName->moveTo(Point(pos.x + 80 - (useNarrowLayout ? 22 : 0), labelName->pos.y));
 		}
 		else
 		{
 			labelName->alignment = ETextAlignment::CENTER;
-			labelName->moveTo(Point(pos.x + LABEL_POS_X - (ENGINE->isRoeData() ? 22 : 0), labelName->pos.y));
+			labelName->moveTo(Point(pos.x + LABEL_POS_X - (useNarrowLayout ? 22 : 0), labelName->pos.y));
 		}
 		labelName->setText(info->folderName);
 		labelName->setColor(color);
@@ -1226,14 +1375,14 @@ void SelectionTab::ListItem::updateItem(std::shared_ptr<ElementInfo> info, bool 
 			iconFormat->disable();
 		iconVictoryCondition->disable();
 		iconLossCondition->disable();
-		labelNumberOfCampaignMaps->enable();
+		labelNumberOfCampaignMaps->setEnabled(info->entry->hasDescription());
 		std::ostringstream ostr(std::ostringstream::out);
 		ostr << info->entry->getCampaignScenarios();
 		labelNumberOfCampaignMaps->setText(ostr.str());
 		labelNumberOfCampaignMaps->setColor(color);
 		labelName->setMaxWidth(316);
 		labelName->alignment = ETextAlignment::CENTER;
-		labelName->moveTo(Point(pos.x + LABEL_POS_X - (ENGINE->isRoeData() ? 36 : 0), labelName->pos.y));
+		labelName->moveTo(Point(pos.x + LABEL_POS_X - (useNarrowLayout ? 36 : 0), labelName->pos.y));
 	}
 	else
 	{
@@ -1258,9 +1407,18 @@ void SelectionTab::ListItem::updateItem(std::shared_ptr<ElementInfo> info, bool 
 		iconVictoryCondition->setFrame(info->entry->getVictoryIcon(), 0);
 		iconLossCondition->enable();
 		iconLossCondition->setFrame(info->entry->getDefeatIcon(), 0);
+		if(!info->entry->hasDescription())
+		{
+			labelAmountOfPlayers->disable();
+			labelMapSizeLetter->disable();
+			if(iconFormat)
+				iconFormat->disable();
+			iconVictoryCondition->disable();
+			iconLossCondition->disable();
+		}
 		labelName->setMaxWidth(185);
 		labelName->alignment = ETextAlignment::CENTER;
-		labelName->moveTo(Point(pos.x + LABEL_POS_X - (ENGINE->isRoeData() ? 36 : 0), labelName->pos.y));
+		labelName->moveTo(Point(pos.x + LABEL_POS_X - (useNarrowLayout ? 36 : 0), labelName->pos.y));
 	}
 	labelName->setText(info->name);
 	labelName->setColor(color);

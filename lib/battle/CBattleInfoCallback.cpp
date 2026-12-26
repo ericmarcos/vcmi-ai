@@ -21,7 +21,7 @@
 #include "../callback/CallbackDefines.h"
 #include "../entities/building/TownFortifications.h"
 #include "../GameLibrary.h"
-#include "../combatScripts/IDamageCalculatorScript.h"
+#include "../battleScripts/IDamageCalculatorScript.h"
 #include "../scripting/ScriptService.h"
 #include "../spells/ObstacleCasterProxy.h"
 #include "../spells/ISpellMechanics.h"
@@ -735,8 +735,8 @@ bool CBattleInfoCallback::battleCanAttackFromHex(const BattleHexArray & availabl
 	{
 		if (!attacker->hasBonusOfType(BonusType::FLYING))
 		{
-			// a unit whose side is hidden from us, such as one lost to Hypnotize, is judged by our own knowledge
-			const BattleSide perspective = battleDoWeKnowAbout(attacker->unitSide()) ? attacker->unitSide() : battleGetMySide();
+			// a unit controlled by another player, including a hypnotized one, is judged by our own knowledge
+			const BattleSide perspective = battleDoWeKnowAbout(attacker->controllingSide()) ? attacker->controllingSide() : battleGetMySide();
 			const auto stoppers = getStoppers(perspective);
 			const bool oneHexMove = LIBRARY->engineSettings()->getBoolean(EGameSettings::COMBAT_ONE_HEX_TRIGGERS_OBSTACLES)
 				&& (fromHex == attacker->occupiedHex() || attacker->getPosition() == attacker->occupiedHex(fromHex));
@@ -1553,8 +1553,7 @@ ReachabilityInfo CBattleInfoCallback::getReachability(const ReachabilityInfo::Pa
 {
 	if(params.perspective != BattleSide::ALL_KNOWING && !battleDoWeKnowAbout(params.perspective))
 	{
-		// we can't see what the unit's side knows, e.g. hidden obstacles, when it is an enemy unit
-		// or a unit that its side lost to Hypnotize, so our own knowledge is used instead
+		// we can't see what the controller of an enemy unit knows, e.g. hidden obstacles, so our own knowledge is used instead
 		ReachabilityInfo::Parameters ownParams = params;
 		ownParams.perspective = battleGetMySide();
 		return getReachability(ownParams);
@@ -2038,141 +2037,6 @@ battle::Units CBattleInfoCallback::battleAdjacentUnits(const battle::Unit * unit
 	});
 
 	return units;
-}
-
-std::vector<SpellID> CBattleInfoCallback::getBeneficialSpells(const battle::Unit * caster, const battle::Unit * subject) const
-{
-	THROW_IF_NOT_BATTLE();
-	//This is complete list. No spells from mods.
-	//todo: this should be Spellbook of caster Stack
-	static const std::set<SpellID> allPossibleSpells =
-	{
-		SpellID::AIR_SHIELD,
-		SpellID::ANTI_MAGIC,
-		SpellID::BLESS,
-		SpellID::BLOODLUST,
-		SpellID::COUNTERSTRIKE,
-		SpellID::CURE,
-		SpellID::FIRE_SHIELD,
-		SpellID::FORTUNE,
-		SpellID::HASTE,
-		SpellID::MAGIC_MIRROR,
-		SpellID::MIRTH,
-		SpellID::PRAYER,
-		SpellID::PRECISION,
-		SpellID::PROTECTION_FROM_AIR,
-		SpellID::PROTECTION_FROM_EARTH,
-		SpellID::PROTECTION_FROM_FIRE,
-		SpellID::PROTECTION_FROM_WATER,
-		SpellID::SHIELD,
-		SpellID::SLAYER,
-		SpellID::STONE_SKIN
-	};
-	std::vector<SpellID> beneficialSpells;
-
-	auto getAliveEnemy = [&](const std::function<bool(const CStack *)> & pred) -> const CStack *
-	{
-		auto stacks = battleGetStacksIf([&](const CStack * stack)
-		{
-			return pred(stack) && battleMatchOwner(subject, stack) && stack->isValidTarget(false);
-		});
-
-		if(stacks.empty())
-			return nullptr;
-		else
-			return stacks.front();
-	};
-
-	for(const SpellID& spellID : allPossibleSpells)
-	{
-		std::stringstream cachingStr;
-		cachingStr << "source_" << vstd::to_underlying(BonusSource::SPELL_EFFECT) << "id_" << spellID.num;
-
-		if(subject->hasBonus(Selector::source(BonusSource::SPELL_EFFECT, BonusSourceID(spellID)), cachingStr.str()))
-			continue;
-
-		auto spellPtr = spellID.toSpell();
-		spells::Target target;
-		target.emplace_back(subject);
-
-		spells::BattleCast cast(this, caster, spells::Mode::CREATURE_ACTIVE, spellPtr);
-
-		auto m = spellPtr->battleMechanics(&cast);
-		if (!m->canBeCastAt(target))
-			continue;
-
-		switch (spellID.toEnum())
-		{
-		case SpellID::SHIELD:
-		case SpellID::FIRE_SHIELD: // not if all enemy units are shooters
-		{
-			const auto * walker = getAliveEnemy([&](const CStack * stack) //look for enemy, non-shooting stack
-			{
-				return !stack->canShoot();
-			});
-
-			if(!walker)
-				continue;
-		}
-			break;
-		case SpellID::AIR_SHIELD: //only against active shooters
-		{
-			const auto * shooter = getAliveEnemy([&](const CStack * stack) //look for enemy, non-shooting stack
-			{
-				return stack->canShoot();
-			});
-			if(!shooter)
-				continue;
-		}
-			break;
-		case SpellID::ANTI_MAGIC:
-		case SpellID::MAGIC_MIRROR:
-		case SpellID::PROTECTION_FROM_AIR:
-		case SpellID::PROTECTION_FROM_EARTH:
-		case SpellID::PROTECTION_FROM_FIRE:
-		case SpellID::PROTECTION_FROM_WATER:
-		{
-			const BattleSide enemySide = otherSide(subject->unitSide());
-			//todo: only if enemy has spellbook
-			if (!battleHasHero(enemySide)) //only if there is enemy hero
-				continue;
-		}
-			break;
-		case SpellID::CURE: //only damaged units
-		{
-			//do not cast on affected by debuffs
-			if(subject->getFirstHPleft() == subject->getMaxHealth())
-				continue;
-		}
-			break;
-		case SpellID::BLOODLUST:
-		{
-			if(subject->canShoot()) //TODO: if can shoot - only if enemy units are adjacent
-				continue;
-		}
-			break;
-		case SpellID::PRECISION:
-		{
-			if(!subject->canShoot())
-				continue;
-		}
-			break;
-		case SpellID::SLAYER://only if monsters are present
-		{
-			const auto * kingMonster = getAliveEnemy([&](const CStack * stack) -> bool //look for enemy, non-shooting stack
-			{
-				return stack->hasBonusOfType(BonusType::KING);
-			});
-
-			if (!kingMonster)
-				continue;
-		}
-			break;
-		}
-		beneficialSpells.push_back(spellID);
-	}
-
-	return beneficialSpells;
 }
 
 SpellID CBattleInfoCallback::getRandomCastedSpell(vstd::RNG & rand, const CStack * caster) const

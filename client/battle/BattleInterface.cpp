@@ -40,7 +40,6 @@
 #include "../../lib/BattleFieldHandler.h"
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CStack.h"
-#include "../../lib/CThreadHelper.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/TerrainHandler.h"
 #include "../../lib/UnlockGuard.h"
@@ -348,41 +347,36 @@ void BattleInterface::battleFinished(const BattleResult& br, QuestionID question
 	{
 		if(ownsQuestion)
 			curInt->cb->selectionMade(0, questionID);
-		windowObject->close();
-		CPlayerInterface::battleInt.reset(); // must stay last, it destroys this object
-		return;
 	}
-
-	// a replay has nothing to ask, so the result window is skipped like every other dialog
-	if(GAME->server().isReplayActive())
-	{
-		windowObject->close();
-		CPlayerInterface::battleInt.reset();
-		return;
-	}
-
-	// Battle-only mode skips the standard BattleResultWindow; BattleLabResultWindow opens once the battle finishes.
-	if(curInt->cb->getMapHeader()->battleOnly)
+	else if(curInt->cb->getMapHeader()->battleOnly && !GAME->server().isReplayActive()) // BattleLabResultWindow opens instead, once the battle finishes
 	{
 		if(ownsQuestion && questionID != QuestionID::NONE)
 			curInt->cb->selectionMade(0, questionID);
-		windowObject->close();
-		CPlayerInterface::battleInt.reset();
-		return;
 	}
-
-	auto wnd = std::make_shared<BattleResultWindow>(br, *(this->curInt));
-	if(ownsQuestion)
+	else if(!GAME->server().isReplayActive()) // replay has no player to answer the result window, same as for other dialogs
 	{
-		wnd->resultCallback = [this, questionID](ui32 selection)
+		auto wnd = std::make_shared<BattleResultWindow>(br, *(this->curInt));
+		if(ownsQuestion)
 		{
-			curInt->cb->selectionMade(selection, questionID);
-		};
-	}
-	ENGINE->windows().pushWindow(wnd);
+			wnd->resultCallback = [this, questionID](ui32 selection)
+			{
+				curInt->cb->selectionMade(selection, questionID);
+			};
+		}
+		ENGINE->windows().pushWindow(wnd);
 
-	curInt->waitWhileDialog(); // Avoid freeze when AI end turn after battle. Check bug #1897
-	CPlayerInterface::battleInt.reset();
+		curInt->waitWhileDialog(); // Avoid freeze when AI end turn after battle. Check bug #1897
+	}
+
+	if(!vstd::contains(ENGINE->windows().findWindows<BattleWindow>(), windowObject))
+		throw std::runtime_error("Battle window is not on the window stack after the end of the battle!");
+
+	// windows opened over the battle window, e.g. popups, must not outlive the battle interface
+	while(!ENGINE->windows().isTopWindow(windowObject))
+		ENGINE->windows().popWindows(1);
+	windowObject->close();
+
+	CPlayerInterface::battleInt.reset(); // must stay last, it destroys this object
 }
 
 void BattleInterface::spellCast(const BattleSpellCast * sc)
@@ -800,47 +794,42 @@ InfoAboutHero BattleInterface::enemyHero() const
 	return ret;
 }
 
-void BattleInterface::requestAutofightingAIToTakeAction()
+void BattleInterface::startAutofighting()
 {
-	assert(curInt->isAutoFightOn);
+	stacksController->setActiveStack(nullptr);
+	curInt->isAutoFightOn = true;
 
-	if(getBattle()->battleIsFinished())
+	// Runs on network thread so that the AI never runs concurrently with packs of this battle
+	auto task = [curInt = curInt, battleID = battleID, army1 = army1, army2 = army2, hero1 = attackingHeroInstance, hero2 = defendingHeroInstance, side = getBattle()->battleGetMySide()]()
 	{
-		return; // battle finished with spellcast
-	}
+		std::unique_lock interfaceLock(ENGINE->interfaceMutex);
 
-	auto tacticsDist = curInt->cb->getBattle(battleID)->battleGetTacticDist();
+		// battle may have ended before this task ran
+		if(curInt->autofightingAI || !curInt->cb->getActiveBattles().count(battleID))
+			return;
 
-	if (tacticsDist > 0)
-	{
-		stacksController->setActiveStack(nullptr);
-		std::thread aiThread([localBattleID = battleID, localCurInt = curInt, tacticsDist]()
-		{
-			setThreadName("autofightingAI");
-			localCurInt->autofightingAI->yourTacticPhase(localBattleID, tacticsDist);
-		});
-		aiThread.detach();
-	}
-	else
-	{
-		const CStack* activeStack = stacksController->getActiveStack();
+		auto battle = curInt->cb->getBattle(battleID);
+		if(battle->battleIsFinished())
+			return; // battle finished with spellcast
 
-		// If enemy is moving, activeStack can be null
-		if (activeStack)
-		{
-			stacksController->setActiveStack(nullptr);
+		// autocombat turned off before this task ran: UI already gave up the stack,
+		// so AI still makes this one action and is removed once it finishes
+		bool keepAutoFight = curInt->isAutoFightOn;
+		curInt->prepareAutoFightingAI(battleID, army1, army2, int3(0,0,0), hero1, hero2, side);
+		curInt->isAutoFightOn = keepAutoFight;
+		auto ai = curInt->autofightingAI;
 
-			// FIXME: unsafe
-			// Run task in separate thread to avoid UI lock while AI is making turn (which might take some time)
-			// HOWEVER this thread won't atttempt to lock game state, potentially leading to races
-			std::thread aiThread([localBattleID = battleID, localCurInt = curInt, activeStack]()
-			{
-				setThreadName("autofightingAI");
-				localCurInt->autofightingAI->activeStack(localBattleID, activeStack);
-			});
-			aiThread.detach();
-		}
-	}
+		// keep UI responsive while AI is thinking, same as in CPlayerInterface::activeStack
+		interfaceLock.unlock();
+
+		if(auto tacticsDist = battle->battleGetTacticDist())
+			ai->yourTacticPhase(battleID, tacticsDist);
+		else if(const auto * unit = battle->battleActiveUnit(); unit && battle->battleGetOwner(unit) == curInt->playerID)
+			ai->activeStack(battleID, battle->battleGetStackByID(unit->unitId()));
+		// otherwise enemy is acting, AI will be activated via CPlayerInterface::activeStack
+	};
+
+	GAME->server().getNetworkHandler().post(task);
 }
 
 void BattleInterface::castThisSpell(SpellID spellID)

@@ -15,14 +15,18 @@
 #include "../CGameHandler.h"
 #include "../TurnTimerHandler.h"
 
+#include "../../lib/CPlayerState.h"
 #include "../../lib/CStack.h"
+#include "../../lib/IGameSettings.h"
 #include "../../lib/battle/CBattleInfoCallback.h"
 #include "../../lib/battle/IBattleState.h"
 #include "../../lib/battle/actions/AutomaticActions.h"
 #include "../../lib/bonuses/BonusParameters.h"
 #include "../../lib/callback/GameRandomizer.h"
+#include "../../lib/callback/IGameInfoCallback.h"
 #include "../../lib/entities/building/TownFortifications.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/networkPacks/PacksForClient.h"
 #include "../../lib/networkPacks/PacksForClientBattle.h"
 #include "../../lib/spells/BonusCaster.h"
 #include "../../lib/spells/ISpellMechanics.h"
@@ -70,7 +74,7 @@ void BattleFlowProcessor::onBattleStarted(const CBattleInfoCallback & battle)
 	// before anything acts and before tactics, so that a unit whose stats depend on the battle it
 	// finds itself in - an arrow tower reading its town - is right from the first frame the player sees
 	for(const CStack * stack : battle.battleGetAllStacks(true))
-		owner->processBattleEventTriggers(battle, CombatEventType::BATTLE_SETUP, stack, nullptr);
+		owner->processBattleEventTriggers(battle, BattleEventType::BATTLE_SETUP, stack, nullptr);
 
 	tryPlaceMoats(battle);
 
@@ -117,7 +121,7 @@ void BattleFlowProcessor::onTacticsEnded(const CBattleInfoCallback & battle)
 
 	for (const CStack * stack : initialStacks)
 	{
-		owner->processBattleEventTriggers(battle, CombatEventType::BATTLE_START, stack, nullptr);
+		owner->processBattleEventTriggers(battle, BattleEventType::BATTLE_START, stack, nullptr);
 	}
 
 	castOpeningSpells(battle);
@@ -152,8 +156,36 @@ void BattleFlowProcessor::startNextRound(const CBattleInfoCallback & battle, boo
 	{
 		for(const auto * stack : battle.battleGetAllStacks(true))
 			if(stack->alive())
-				owner->processBattleEventTriggers(battle, CombatEventType::ROUND_START, stack, nullptr);
+				owner->processBattleEventTriggers(battle, BattleEventType::ROUND_START, stack, nullptr);
 	}
+}
+
+bool BattleFlowProcessor::endBattleIfRoundLimitReached(const CBattleInfoCallback & battle)
+{
+	const auto & gameInfo = gameHandler->gameInfo();
+	const auto maxRounds = gameInfo.getSettings().getInteger(EGameSettings::COMBAT_MAX_ROUNDS);
+	if(maxRounds <= 0 || battle.battleGetRound() < maxRounds)
+		return false;
+
+	logGlobal->warn("Battle reached its round limit of %d rounds", maxRounds);
+
+	const bool canRetreat = battle.battleCanFlee(battle.sideToPlayer(BattleSide::ATTACKER));
+	for(const auto side : {BattleSide::ATTACKER, BattleSide::DEFENDER})
+	{
+		const auto player = battle.sideToPlayer(side);
+		const auto * playerState = gameInfo.tryGetPlayerState(player);
+		if(!playerState || !playerState->isHuman())
+			continue;
+
+		InfoWindow notification;
+		notification.player = player;
+		notification.text.appendTextID(canRetreat ? "vcmi.battle.roundLimit.retreat" : "vcmi.battle.roundLimit.defeat");
+		notification.text.replaceNumber(maxRounds);
+		gameHandler->showInfoDialog(&notification);
+	}
+
+	owner->setBattleResult(battle, canRetreat ? EBattleResult::ESCAPE : EBattleResult::NORMAL, BattleSide::DEFENDER);
+	return true;
 }
 
 const CStack * BattleFlowProcessor::getNextStack(const CBattleInfoCallback & battle)
@@ -212,9 +244,12 @@ void BattleFlowProcessor::activateNextStack(const CBattleInfoCallback & battle)
 		// or frozen - keep starting new rounds, as H3 does, until an effect expires and some unit can act
 		while (!next)
 		{
+			if(endBattleIfRoundLimitReached(battle))
+				return;
+
 			startNextRound(battle, false);
 
-			// round start triggers (e.g. damage-over-time combat scripts) may have killed the last
+			// round start triggers (e.g. damage-over-time battle event scripts) may have killed the last
 			// units of a side - end the battle now instead of giving a turn to a surviving stack
 			if (owner->checkBattleStateChanges(battle))
 				return;

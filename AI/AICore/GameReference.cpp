@@ -172,7 +172,7 @@ std::vector<std::string> creatureAbilities(const CCreature & creature, std::set<
 			continue;
 		if(keys)
 		{
-			if(bonus->type == BonusType::COMBAT_EVENT_TRIGGER)
+			if(bonus->type == BonusType::BATTLE_EVENT_TRIGGER)
 				keys->insert(ScriptID::encode(bonus->subtype.getNum()));
 			else
 				keys->insert(LIBRARY->bth->bonusToString(bonus->type));

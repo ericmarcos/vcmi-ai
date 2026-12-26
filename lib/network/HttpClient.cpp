@@ -23,7 +23,7 @@ constexpr size_t MAX_RESPONSE_SIZE = 64 * 1024 * 1024;
 
 struct Transfer
 {
-	HttpResponse response;
+	HttpClientResponse response;
 	const HttpCancellation * cancellation = nullptr;
 	bool tooLarge = false;
 
@@ -73,16 +73,16 @@ void setOption(CURL * handle, CURLoption option, T value)
 }
 }
 
-HttpRequest HttpRequest::get(const std::string & url)
+HttpClientRequest HttpClientRequest::get(const std::string & url)
 {
-	HttpRequest request;
+	HttpClientRequest request;
 	request.url = url;
 	return request;
 }
 
-HttpRequest HttpRequest::postJson(const std::string & url, const std::string & json)
+HttpClientRequest HttpClientRequest::postJson(const std::string & url, const std::string & json)
 {
-	HttpRequest request;
+	HttpClientRequest request;
 	request.method = "POST";
 	request.url = url;
 	request.body = json;
@@ -90,13 +90,13 @@ HttpRequest HttpRequest::postJson(const std::string & url, const std::string & j
 	return request;
 }
 
-std::string HttpResponse::header(const std::string & name) const
+std::string HttpClientResponse::header(const std::string & name) const
 {
 	auto it = headers.find(name);
 	return it == headers.end() ? std::string() : it->second;
 }
 
-std::string HttpResponse::describeError() const
+std::string HttpClientResponse::describeError() const
 {
 	if(!error.empty())
 		return error;
@@ -112,7 +112,7 @@ HttpClient::HttpClient(const std::string & proxy, bool ignoreSslErrors)
 
 HttpClient::~HttpClient() = default;
 
-HttpResponse HttpClient::perform(const HttpRequest & request) const
+HttpClientResponse HttpClient::perform(const HttpClientRequest & request) const
 {
 	Transfer transfer;
 	transfer.cancellation = request.cancellation.get();
@@ -192,7 +192,7 @@ HttpResponse HttpClient::perform(const HttpRequest & request) const
 
 	if(result != CURLE_OK)
 	{
-		HttpResponse & response = transfer.response;
+		HttpClientResponse & response = transfer.response;
 		response.status = 0;
 		response.certificateError = result == CURLE_PEER_FAILED_VERIFICATION;
 		response.timedOut = result == CURLE_OPERATION_TIMEDOUT;

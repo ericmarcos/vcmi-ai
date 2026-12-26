@@ -57,6 +57,22 @@
 					"core:dimensionDoor": {
 						"count": 2
 					}
+				},
+				"goldBox": {
+					"count": 2,
+					"config": {
+						"resources": {
+							"gold": 3333
+						}
+					}
+				},
+				"core:seerHut": {
+					"expHut": {
+						"count": 1,
+						"config": {
+							"experience": 5000
+						}
+					}
 				}
 			},
 			"spellScrolls": [
@@ -162,6 +178,19 @@
 							"core:townPortal": {
 								"count": 1,
 								"guard": 20000
+							}
+						},
+						"townPortalBox": {
+							"count": 1,
+							"guard": 20000,
+							"config": {
+								"spells": [
+									"townPortal"
+								],
+								"rmg": {
+									"value": 10000,
+									"rarity": 1
+								}
 							}
 						}
 					},

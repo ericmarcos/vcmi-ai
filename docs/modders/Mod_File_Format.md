@@ -198,10 +198,22 @@ These are fields that are present only in local mod.json file
 		"config/rumors.json"
 	],
 
+	// List of configuration files for battle actions of units
+	"battleActions" :
+	[
+		"config/battleActions.json"
+	],
+
 	// List of RMG templates defined in this mod
 	"templates" :
 	[
 		"config/templates.json"
+	],
+
+	// List of RMG template packs defined in this mod
+	"templatePacks" :
+	[
+		"config/templatePacks.json"
 	],
 	
 	// Optional, primaly used by translation mods

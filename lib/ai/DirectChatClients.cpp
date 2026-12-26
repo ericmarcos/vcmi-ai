@@ -49,7 +49,7 @@ double perToken(const JsonNode & entry, const std::string & field)
 }
 
 /// "Anthropic: 429 rate_limit_error ..." style errors; rate limits and used-up credits mark the response
-void fail(ChatResponse & result, const std::string & what, const HttpResponse & response)
+void fail(ChatResponse & result, const std::string & what, const HttpClientResponse & response)
 {
 	result.error = what + ": " + describeFailure(response);
 	result.outOfCredits = isOutOfCredits(response);
@@ -296,14 +296,14 @@ bool AnthropicChatClient::prefixRepeats(const JsonNode & body) const
 ChatResponse AnthropicChatClient::chat(const ChatRequest & chatRequest) const
 {
 	const bool cache = prefixRepeats(buildBody(chatRequest, false));
-	HttpRequest request = HttpRequest::postJson(baseUrl + "/v1/messages", buildBody(chatRequest, cache).toCompactString());
+	HttpClientRequest request = HttpClientRequest::postJson(baseUrl + "/v1/messages", buildBody(chatRequest, cache).toCompactString());
 	request.headers.emplace_back("x-api-key", key);
 	request.headers.emplace_back("anthropic-version", API_VERSION);
 	request.timeout = chatRequest.timeout;
 	request.cancellation = chatRequest.cancellation;
 
 	const auto started = std::chrono::steady_clock::now();
-	HttpResponse response = http.perform(request);
+	HttpClientResponse response = http.perform(request);
 	const auto latency = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
 
 	ChatResponse result;
@@ -332,12 +332,12 @@ bool AnthropicChatClient::listModelInfo(std::vector<ModelInfo> & models, std::st
 	std::string after;
 	for(int page = 0; page < 10; ++page)
 	{
-		HttpRequest request;
+		HttpClientRequest request;
 		request.url = baseUrl + "/v1/models?limit=100" + (after.empty() ? "" : "&after_id=" + after);
 		request.headers.emplace_back("x-api-key", key);
 		request.headers.emplace_back("anthropic-version", API_VERSION);
 		request.timeout = timeout;
-		HttpResponse response = http.perform(request);
+		HttpClientResponse response = http.perform(request);
 		if(!response.ok())
 		{
 			error = "GET /v1/models: " + describeFailure(response);
@@ -423,14 +423,14 @@ ChatResponse OpenAiChatClient::chatCompletions(const ChatRequest & chatRequest) 
 		body["reasoning"]["effort"].String() = chatRequest.effort;
 	body["usage"]["include"].Bool() = true; // OpenRouter then reports the call's cost
 
-	HttpRequest request = HttpRequest::postJson(baseUrl + "/v1/chat/completions", body.toCompactString());
+	HttpClientRequest request = HttpClientRequest::postJson(baseUrl + "/v1/chat/completions", body.toCompactString());
 	addBearer(request, key);
 	request.timeout = chatRequest.timeout;
 	request.cancellation = chatRequest.cancellation;
 
 	ChatResponse result;
 	const auto started = std::chrono::steady_clock::now();
-	HttpResponse response = http.perform(request);
+	HttpClientResponse response = http.perform(request);
 	result.latency = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
 	result.httpStatus = response.status;
 	if(!response.ok())
@@ -618,10 +618,10 @@ ChatResponse OpenAiChatClient::responses(const ChatRequest & chatRequest) const
 
 	ChatResponse result;
 	const auto started = std::chrono::steady_clock::now();
-	HttpResponse response;
+	HttpClientResponse response;
 	for(int attempt = 0; attempt < 2; ++attempt)
 	{
-		HttpRequest request = HttpRequest::postJson(baseUrl + "/v1/responses", buildResponsesBody(sent).toCompactString());
+		HttpClientRequest request = HttpClientRequest::postJson(baseUrl + "/v1/responses", buildResponsesBody(sent).toCompactString());
 		addBearer(request, key);
 		request.timeout = chatRequest.timeout;
 		request.cancellation = chatRequest.cancellation;
@@ -655,11 +655,11 @@ ChatResponse OpenAiChatClient::responses(const ChatRequest & chatRequest) const
 
 bool OpenAiChatClient::listModelInfo(std::vector<ModelInfo> & models, std::string & error, std::chrono::milliseconds timeout) const
 {
-	HttpRequest request;
+	HttpClientRequest request;
 	request.url = baseUrl + "/v1/models";
 	addBearer(request, key);
 	request.timeout = timeout;
-	HttpResponse response = http.perform(request);
+	HttpClientResponse response = http.perform(request);
 	if(!response.ok())
 	{
 		error = "GET /v1/models: " + describeFailure(response);

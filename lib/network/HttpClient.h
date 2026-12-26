@@ -24,7 +24,7 @@ public:
 	bool isCancelled() const { return cancelled; }
 };
 
-struct DLL_LINKAGE HttpRequest
+struct DLL_LINKAGE HttpClientRequest
 {
 	std::string method = "GET"; ///< "GET" or "POST"
 	std::string url;
@@ -33,12 +33,12 @@ struct DLL_LINKAGE HttpRequest
 	std::chrono::milliseconds timeout{60000}; ///< whole request, connection included
 	std::shared_ptr<HttpCancellation> cancellation; ///< optional
 
-	static HttpRequest get(const std::string & url);
+	static HttpClientRequest get(const std::string & url);
 	/// POST with "Content-Type: application/json"
-	static HttpRequest postJson(const std::string & url, const std::string & json);
+	static HttpClientRequest postJson(const std::string & url, const std::string & json);
 };
 
-struct DLL_LINKAGE HttpResponse
+struct DLL_LINKAGE HttpClientResponse
 {
 	long status = 0; ///< HTTP status, 0 if no response was received
 	std::string body;
@@ -69,8 +69,8 @@ public:
 	explicit HttpClient(const std::string & proxy = {}, bool ignoreSslErrors = false);
 	~HttpClient();
 
-	/// Performs the request and waits for it. Never throws for network or HTTP errors; see HttpResponse
-	HttpResponse perform(const HttpRequest & request) const;
+	/// Performs the request and waits for it. Never throws for network or HTTP errors; see HttpClientResponse
+	HttpClientResponse perform(const HttpClientRequest & request) const;
 };
 
 #endif

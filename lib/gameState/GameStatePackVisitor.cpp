@@ -923,23 +923,23 @@ void GameStatePackVisitor::visitRebalanceStacks(RebalanceStacks & pack)
 				{
 					bool artifactIsLost = true;
 
-					if(srcHero)
+					for(auto * hero : {srcHero, dstHero})
 					{
-						auto dstSlot = ArtifactUtils::getArtBackpackPosition(srcHero, dstArt->getTypeId());
-						if (dstSlot != ArtifactPosition::PRE_FIRST)
+						if(!hero)
+							continue;
+
+						auto backpackSlot = ArtifactUtils::getArtBackpackPosition(hero, dstArt->getTypeId());
+						if (backpackSlot != ArtifactPosition::PRE_FIRST)
 						{
-							gs.getMap().moveArtifactInstance(*dstStack, ArtifactPosition::CREATURE_SLOT, *srcHero, dstSlot);
+							gs.getMap().moveArtifactInstance(*dstStack, ArtifactPosition::CREATURE_SLOT, *hero, backpackSlot);
 							artifactIsLost = false;
+							break;
 						}
 					}
 
 					if (artifactIsLost)
 					{
-						BulkEraseArtifacts ea;
-						ea.artHolder = dstHero->id;
-						ea.posPack.emplace_back(ArtifactPosition::CREATURE_SLOT);
-						ea.creature = dst.slot;
-						ea.visit(*this);
+						gs.getMap().removeArtifactInstance(*dstStack, ArtifactPosition::CREATURE_SLOT);
 						logNetwork->warn("Cannot move artifact! No free slots");
 					}
 					gs.getMap().moveArtifactInstance(*srcStack, ArtifactPosition::CREATURE_SLOT, *dstStack, ArtifactPosition::CREATURE_SLOT);
@@ -1006,7 +1006,7 @@ void GameStatePackVisitor::visitPutArtifact(PutArtifact & pack)
 
 void GameStatePackVisitor::visitBulkEraseArtifacts(BulkEraseArtifacts & pack)
 {
-	const auto artSet = gs.getArtSet(pack.artHolder);
+	const auto artSet = gs.getArtSet(ArtifactLocation(pack.artHolder, pack.creature));
 	assert(artSet);
 
 	std::sort(pack.posPack.begin(), pack.posPack.end(), [](const ArtifactPosition & slot0, const ArtifactPosition & slot1) -> bool
@@ -1024,6 +1024,7 @@ void GameStatePackVisitor::visitBulkEraseArtifacts(BulkEraseArtifacts & pack)
 			logGlobal->debug("Erasing locked artifact: %s", artifact->getType()->getNameTranslated());
 			DisassembledArtifact dis;
 			dis.al.artHolder = pack.artHolder;
+			dis.al.creature = pack.creature;
 
 			for(auto & slotInfoWorn : artSet->artifactsWorn)
 			{
@@ -1208,9 +1209,7 @@ void GameStatePackVisitor::visitSetAvailableArtifacts(SetAvailableArtifacts & pa
 	if(pack.id != ObjectInstanceID::NONE)
 	{
 		if(auto * bm = dynamic_cast<CGBlackMarket *>(gs.getObjInstance(pack.id)))
-		{
 			bm->artifacts = pack.arts;
-		}
 		else
 		{
 			logNetwork->error("Wrong black market id!");
@@ -1239,6 +1238,10 @@ void GameStatePackVisitor::visitNewTurn(NewTurn & pack)
 
 	// Update bonuses before doing anything else so hero don't get more MP than needed
 	gs.globalEffects.removeBonusesRecursive(Bonus::OneDay); //works for children -> all game objs
+	// bearers without an owner never get a turn of their own
+	for(auto * army : gs.getMap().getObjects<CArmedInstance>())
+		if(!army->getOwner().isValidPlayer())
+			army->removeBonusesRecursive(Bonus::UntilOwnerTurn);
 	gs.globalEffects.reduceBonusDurations(Bonus::NDays);
 	gs.globalEffects.reduceBonusDurations(Bonus::OneWeek);
 	//TODO not really a single root hierarchy, what about bonuses placed elsewhere? [not an issue with H3 mechanics but in the future...]
@@ -1746,6 +1749,13 @@ void GameStatePackVisitor::visitPlayerEndsTurn(PlayerEndsTurn & pack)
 {
 	assert(gs.actingPlayers.count(pack.player) == 1);
 	gs.actingPlayers.erase(pack.player);
+}
+
+void GameStatePackVisitor::visitExpireOwnerTurnBonuses(ExpireOwnerTurnBonuses & pack)
+{
+	// owned armies are attached to player node, so this covers heroes, towns and their units
+	gs.getPlayerState(pack.player)->removeBonusesRecursive(Bonus::UntilOwnerTurn);
+	updateMoraleForPlayer(pack.player);
 }
 
 void GameStatePackVisitor::visitDaysWithoutTown(DaysWithoutTown & pack)

@@ -41,6 +41,7 @@ set(lib_SRCS
 	network/HttpClient.cpp
 	network/HttpCommon.cpp
 	network/HttpDownloader.cpp
+	network/HttpServer.cpp
 	network/NetworkConnection.cpp
 	network/NetworkDiscovery.cpp
 	network/NetworkHandler.cpp
@@ -87,12 +88,8 @@ set(lib_MAIN_SRCS
 	battle/actions/AutomaticActions.cpp
 	battle/actions/BattleActionType.cpp
 	battle/actions/BattleActionTypeHandler.cpp
-	battle/actions/CatapultAction.cpp
-	battle/actions/HealAction.cpp
-	battle/actions/MeleeAttackActions.cpp
-	battle/actions/MoveAction.cpp
 	battle/actions/NoTargetActions.cpp
-	battle/actions/RangedAttackAction.cpp
+	battle/actions/ScriptedBattleActionType.cpp
 	battle/actions/SpellCastActions.cpp
 
 	bonuses/Bonus.cpp
@@ -237,6 +234,7 @@ set(lib_MAIN_SRCS
 	modding/ModDescription.cpp
 	modding/ModIncompatibility.cpp
 	modding/ModManager.cpp
+	modding/ModSnapshot.cpp
 	modding/ModUtility.cpp
 	modding/ModVerificationInfo.cpp
 
@@ -265,6 +263,7 @@ set(lib_MAIN_SRCS
 	rmg/CMapGenOptions.cpp
 	rmg/CRmgTemplate.cpp
 	rmg/CRmgTemplateStorage.cpp
+	rmg/CRmgTemplatePackStorage.cpp
 	rmg/CZonePlacer.cpp
 	rmg/CZoneGridPlacer.cpp
 	rmg/PlayerZoneArrangement.cpp
@@ -443,6 +442,7 @@ set(lib_HEADERS
 	network/HttpClient.h
 	network/HttpCommon.h
 	network/HttpDownloader.h
+	network/HttpServer.h
 	network/NetworkConnection.h
 	network/NetworkDefines.h
 	network/NetworkDiscovery.h
@@ -539,13 +539,9 @@ set(lib_MAIN_HEADERS
 	battle/actions/AutomaticActions.h
 	battle/actions/BattleActionType.h
 	battle/actions/BattleActionTypeHandler.h
-	battle/actions/CatapultAction.h
-	battle/actions/HealAction.h
 	battle/actions/IBattleActionEnvironment.h
-	battle/actions/MeleeAttackActions.h
-	battle/actions/MoveAction.h
 	battle/actions/NoTargetActions.h
-	battle/actions/RangedAttackAction.h
+	battle/actions/ScriptedBattleActionType.h
 	battle/actions/SpellCastActions.h
 
 	bonuses/Bonus.h
@@ -577,7 +573,7 @@ set(lib_MAIN_HEADERS
 	callback/CPlayerSpecificInfoCallback.h
 	callback/GameCallbackHolder.h
 	callback/IBattleCallback.h
-	callback/IBattleEventsReceiver.h
+	callback/IBattlePacksReceiver.h
 	callback/IClient.h
 	callback/IGameActionCallback.h
 	callback/CGameInfoCallback.h
@@ -733,6 +729,7 @@ set(lib_MAIN_HEADERS
 	modding/ModDescription.h
 	modding/ModIncompatibility.h
 	modding/ModManager.h
+	modding/ModSnapshot.h
 	modding/ModScope.h
 	modding/ModUtility.h
 	modding/ModVerificationInfo.h
@@ -782,6 +779,7 @@ set(lib_MAIN_HEADERS
 	rmg/CMapGenOptions.h
 	rmg/CRmgTemplate.h
 	rmg/CRmgTemplateStorage.h
+	rmg/CRmgTemplatePackStorage.h
 	rmg/CZonePlacer.h
 	rmg/CZoneGridPlacer.h
 	rmg/PlayerZoneArrangement.h
@@ -869,9 +867,9 @@ set(lib_MAIN_HEADERS
 	spells/adventure/TownPortalEffect.h
 	spells/adventure/ViewWorldEffect.h
 
-	combatScripts/CombatEventPayload.h
-	combatScripts/ICombatEventScript.h
-	combatScripts/IDamageCalculatorScript.h
+	battleScripts/BattleEventPayload.h
+	battleScripts/IBattleEventScript.h
+	battleScripts/IDamageCalculatorScript.h
 
 	scripting/ScriptHandler.h
 	scripting/ScriptService.h

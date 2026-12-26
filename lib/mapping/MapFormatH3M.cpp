@@ -248,7 +248,10 @@ void CMapLoaderH3M::readPlayerInfo()
 
 		reader->readBitmaskFactions(allowedFactions, false);
 
-		playerInfo.isFactionRandom = reader->readBool();
+		uint8_t isFactionRandom = reader->readUInt8();
+		if (playerInfo.canAnyonePlay() && isFactionRandom > 1)
+			logGlobal->warn("Map '%s': Player %d has invalid 'is faction random' flag set to %d, treating as random.", mapName, i, static_cast<int>(isFactionRandom));
+		playerInfo.isFactionRandom = isFactionRandom > 0;
 
 		if (allowedFactions.size() * 2 >= features.factionsCount)
 		{
@@ -768,10 +771,8 @@ void CMapLoaderH3M::readMapOptions()
 
 	if(features.levelHOTA3)
 	{
-		//TODO: HotA
-		int32_t roundLimit = reader->readInt32();
-		if(roundLimit != -1)
-			logGlobal->warn("Map '%s': roundLimit of %d is not implemented!", mapName, roundLimit);
+		const int32_t roundLimit = reader->readInt32();
+		map->overrideGameSetting(EGameSettings::COMBAT_MAX_ROUNDS, JsonNode(roundLimit));
 	}
 
 	if(features.levelHOTA5)

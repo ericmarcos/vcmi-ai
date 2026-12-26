@@ -176,6 +176,8 @@ public:
 	bool hasSpellbook() const;
 	/// Hero has spellbook or any spell that can be cast without spellbook
 	bool canCastSpells() const;
+	/// Like canCastSpells, but also accounts for adventure spells from artifacts that may not need spellbook
+	bool canCastAdventureSpells() const;
 	int maxSpellLevel() const;
 	void addSpellToSpellbook(const SpellID & spell);
 	void removeSpellFromSpellbook(const SpellID & spell);
@@ -242,7 +244,7 @@ public:
 	//cached version is much faster, TurnInfo construction is costly
 	int movementPointsLimitCached(const EPathfindingLayer & layer, const TurnInfo * ti) const;
 
-	int movementPointsAfterEmbark(int MPsBefore, int basicCost, bool disembark, const TurnInfo * ti) const;
+	int movementPointsAfterEmbark(int MPsBefore, int basicCost, EPathfindingLayer sourceLayer, EPathfindingLayer destinationLayer, const TurnInfo * ti) const;
 
 	std::unique_ptr<TurnInfo> getTurnInfo(int days) const;
 

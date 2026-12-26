@@ -121,7 +121,7 @@ double numberOf(const JsonNode & node, double fallback)
 	return fallback;
 }
 
-std::string describeFailure(const HttpResponse & response)
+std::string describeFailure(const HttpClientResponse & response)
 {
 	if(!response.error.empty())
 		return response.error;
@@ -142,7 +142,7 @@ std::string describeFailure(const HttpResponse & response)
 	return response.describeError();
 }
 
-bool isOutOfCredits(const HttpResponse & response)
+bool isOutOfCredits(const HttpClientResponse & response)
 {
 	if(response.status == 402)
 		return true;
@@ -155,7 +155,7 @@ bool isOutOfCredits(const HttpResponse & response)
 	return false;
 }
 
-void addBearer(HttpRequest & request, const std::string & key)
+void addBearer(HttpClientRequest & request, const std::string & key)
 {
 	if(!key.empty())
 		request.headers.emplace_back("Authorization", "Bearer " + key);

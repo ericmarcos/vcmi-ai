@@ -57,6 +57,8 @@ namespace scripting
 class MapEventDispatcher;
 }
 
+struct SerializedSave;
+
 class CGameHandler : public Environment, public IGameEventCallback
 {
 	IGameServer & server;
@@ -330,6 +332,8 @@ public:
 	/// Ends the game for everyone still playing, with no winner, once the day limit set in
 	/// the VCMI_MAX_DAYS environment variable has been played. Returns true if it did.
 	bool endGameIfDayCapReached();
+	/// Returns true if no player is still in game, and shuts the server down unless a human won
+	bool checkNoPlayersLeftInGame();
 
 	vstd::RNG & getRandomGenerator() override;
 
@@ -340,6 +344,18 @@ private:
 	const CArmedInstance * getArmyOrThrow(ObjectInstanceID id, const std::string & context);
 	/// Gives the war machine to the hero, replacing the artifact in CGHeroInstance::getWarMachineSlot if needed
 	bool giveHeroWarMachine(const CGHeroInstance * hero, const ArtifactID & warMachine);
+
+	/// Serializes the game right away, compresses and writes it on another thread
+	void startBackgroundSave(const std::string & fname);
+	/// Waits until the save in progress is written, if any
+	void waitForBackgroundSave();
+	/// Serializes the game into chunks of a saved game that are not compressed yet
+	std::unique_ptr<SerializedSave> serializeSave(const std::string & filename);
+	/// Bookkeeping that follows writing of a save, must be done on the thread that runs the game
+	void finishSave(const SerializedSave & data, int autosaveCountLimit) const;
+
+	/// Save that is being compressed and written by another thread
+	std::future<std::unique_ptr<SerializedSave>> backgroundSave;
 
 	const std::string complainNoCreatures;
 	const std::string complainNotEnoughCreatures;

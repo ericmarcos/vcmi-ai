@@ -29,7 +29,8 @@
 #include "../lib/mapping/CMap.h"
 #include "../lib/mapping/MapFormatJson.h"
 #include "../lib/mapping/MapFormat.h"
-#include "../lib/modding/ModIncompatibility.h"
+#include "../lib/mapping/ScenarioMetadata.h"
+#include "../lib/modding/CModHandler.h"
 #include "../lib/rmg/CRmgTemplate.h"
 #include "../lib/serializer/JsonSerializer.h"
 #include "../lib/serializer/JsonDeserializer.h"
@@ -107,6 +108,27 @@ void Helper::decorateDialog(QDialog * dialog)
 #endif
 }
 
+void Helper::showEditorWindow(QWidget * window)
+{
+#ifdef VCMI_ANDROID
+	// Qt 6 keeps the layout out of the display cutout unless the window is fullscreen and ignores the safe area
+	window->setAttribute(Qt::WA_ContentsMarginsRespectsSafeArea, false);
+	window->showFullScreen();
+#else
+	window->show();
+#endif
+}
+
+bool Helper::getAnswerAboutUnsavedChanges(QWidget * widget, bool unsaved)
+{
+	if(!unsaved)
+		return true;
+
+	const auto sure = QMessageBox::question(widget,
+		QObject::tr("Confirmation"), QObject::tr("Unsaved changes will be lost, are you sure?"));
+	return sure != QMessageBox::No;
+}
+
 ResourcePath addFilesystemAndGetResource(const QString & filenameSelect, EResType type, const std::string & typeName)
 {
 	QFileInfo fi(filenameSelect);
@@ -133,14 +155,8 @@ std::unique_ptr<CMap> Helper::openMapInternal(const QString & filenameSelect, IG
 	CMapService mapService;
 	if(auto header = mapService.loadMapHeader(resId, true))
 	{
-		auto missingMods = CMapService::verifyMapHeaderMods(*header);
-		ModIncompatibility::ModList modList;
-		for(const auto & m : missingMods)
-			modList.push_back(m.second.name);
-		
-		if(!modList.empty())
-			throw ModIncompatibility(modList);
-		
+		ScenarioMetadata::throwIfModsIncompatible(ScenarioMetadata::modsToJson(header->mods), false, LIBRARY->modh->getModList());
+
 		return mapService.loadMap(resId, cb);
 	}
 	else

@@ -48,7 +48,8 @@ std::vector<const CGTownInstance *> TownRelatedAdventureSpellEffect::destination
 	auto towns = getPlayerTeamTowns(cb, parameters);
 	if(!allowTownSelection)
 	{
-		const auto * nearest = findNearestTown(parameters, towns);
+		const auto * hero = caster->getHeroCaster();
+		const auto * nearest = hero ? findNearestTown(hero->visitablePos(), towns) : nullptr;
 		if(!nearest || !shouldOfferTownInDialog(nearest))
 			return {};
 		return {nearest};
@@ -57,26 +58,23 @@ std::vector<const CGTownInstance *> TownRelatedAdventureSpellEffect::destination
 	return towns;
 }
 
-const CGTownInstance * TownRelatedAdventureSpellEffect::findNearestTown(const AdventureSpellCastParameters & parameters, const std::vector<const CGTownInstance *> & pool) const
+const CGTownInstance * TownRelatedAdventureSpellEffect::findNearestTown(const int3 & position, const std::vector<const CGTownInstance *> & pool)
 {
-	if(pool.empty() || !parameters.caster->getHeroCaster())
-		return nullptr;
+	const CGTownInstance * nearest = nullptr;
+	ui32 nearestDistance = 0;
 
-	auto nearest = pool.cbegin();
-	si32 distance = (*nearest)->visitablePos().dist2dSQ(parameters.caster->getHeroCaster()->visitablePos());
-
-	for(auto iter = nearest + 1; iter != pool.cend(); ++iter)
+	for(const auto * town : pool)
 	{
-		si32 currentDistance = (*iter)->visitablePos().dist2dSQ(parameters.caster->getHeroCaster()->visitablePos());
+		const ui32 distance = town->visitablePos().dist2dSQ(position);
 
-		if(currentDistance < distance)
+		if(!nearest || distance < nearestDistance || (distance == nearestDistance && town->id < nearest->id))
 		{
-			nearest = iter;
-			distance = currentDistance;
+			nearest = town;
+			nearestDistance = distance;
 		}
 	}
 
-	return *nearest;
+	return nearest;
 }
 
 TownRelatedAdventureSpellEffect::TownRelatedAdventureSpellEffect(const CSpell * owner_, bool allowTownSelection_, bool skipOccupiedTowns_)
