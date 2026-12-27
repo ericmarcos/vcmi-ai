@@ -652,6 +652,7 @@
 						"routerUrl" : { "type" : "string", "default" : "" },
 						"battles" : { "type" : "string", "enum" : [ "", "auto", "model" ], "default" : "" },
 						"dialogs" : { "type" : "string", "enum" : [ "model", "default" ], "default" : "model" },
+						"messages" : { "type" : "string", "enum" : [ "off", "on" ], "default" : "off", "description" : "Whether chat models can send each other messages in a new game" },
 						"maxCostUsd" : { "type" : "number", "default" : 20 },
 						"maxTurnCostUsd" : { "type" : "number", "default" : 0 },
 						"maxSubscriptionCalls" : { "type" : "number", "default" : 200, "description" : "Calls per game for players on a subscription CLI (Claude Code, Codex), all together; 0 = no cap" },

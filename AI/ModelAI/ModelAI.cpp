@@ -77,6 +77,16 @@ std::string plainLine(const std::string & text, size_t maxChars)
 	return AICore::GameReference::truncateText(result, maxChars);
 }
 
+/// The other players still in the game
+std::vector<std::string> otherPlayers(const JsonNode & state)
+{
+	std::vector<std::string> result;
+	for(const std::string list : {"enemies", "allies"})
+		for(const auto & player : state["game"][list].Vector())
+			result.push_back(player.String());
+	return result;
+}
+
 std::string fileSafe(const std::string & text)
 {
 	std::string result;
@@ -194,6 +204,11 @@ void ModelAI::onGameStart()
 	for(const auto & problem : promptProblems)
 		logAi->error("ModelAI: %s", problem);
 
+	const JsonNode saved = savedMemory();
+	messagesOn = saved.isNull() ? config.messages() : saved["message_board"].Integer() != 0;
+	if(messagesOn != config.messages())
+		logAi->info("ModelAI: messages between players stay %s, as in the save", messagesOn ? "on" : "off");
+
 	{
 		std::map<std::string, std::string> values = PromptLibrary::gameValues(describeGame(), playerID.toString());
 		values["battle_mode"] = battlesMode() == "model" ? "you choose each unit's action in battle" : "VCMI's battle AI fights your battles";
@@ -211,6 +226,8 @@ void ModelAI::onGameStart()
 		values["decision_map_max_tiles"] = std::to_string(static_cast<int64_t>(prompts.limit("decisionMapMaxTiles", 10368)));
 		values["auto_maps_rule"] = prompts.autoMaps() ? "\n" + boost::algorithm::trim_copy(PromptLibrary::render(prompts.prompt("autoMapsRule"), values)) : "";
 		values["decision_map_rule"] = prompts.autoMaps() ? "\n\n" + boost::algorithm::trim_copy(PromptLibrary::render(prompts.prompt("decisionMapRule"), values)) : "";
+		values["message_max_chars"] = std::to_string(static_cast<int64_t>(prompts.limit("messageMaxChars", 400)));
+		values["messages_rule"] = messagesOn ? "\n\n" + boost::algorithm::trim_copy(PromptLibrary::render(prompts.prompt("messagesRule"), values)) : "";
 		values["rules"] = PromptLibrary::render(prompts.prompt("rules"), values);
 		values["battle_rules"] = prompts.prompt("battleRules");
 		systemText = PromptLibrary::render(prompts.prompt("system"), values);
@@ -228,6 +245,8 @@ void ModelAI::onGameStart()
 
 	const StartInfo * startInfo = cc->getStartInfo();
 	budget = AiRouter::GameBudget::forGame(AiRouter::GameBudget::keyOf(startInfo), config.maxCostUsd(), config.maxSubscriptionCalls());
+	if(messagesOn && id && id->kind() == AiRouter::ModelKind::CHAT)
+		board = MessageBoard::forGame(AiRouter::GameBudget::keyOf(startInfo));
 	loadMemory();
 
 	const std::string player = playerID.toString();
@@ -318,6 +337,9 @@ void ModelAI::onGameStart()
 			logAi->warn("ModelAI: battle model %s unavailable (%s); VCMI's battle AI plays the battles", battleId->toString(), battleError);
 	}
 
+	if(board)
+		board->join(playerID.toString());
+
 	std::lock_guard lock(statsMutex);
 	modelReady = true;
 #else
@@ -326,17 +348,23 @@ void ModelAI::onGameStart()
 #endif
 }
 
-void ModelAI::loadMemory()
+JsonNode ModelAI::savedMemory() const
 {
 	const PlayerState * state = cc->getPlayerState(playerID);
-	if(!state || !state->playerLocalSettings)
-		return;
-	const JsonNode & saved = (*state->playerLocalSettings)["modelAI"];
+	return state && state->playerLocalSettings ? std::as_const(*state->playerLocalSettings)["modelAI"] : JsonNode();
+}
+
+void ModelAI::loadMemory()
+{
+	const JsonNode saved = savedMemory();
 	if(saved.isNull())
 		return;
+	if(board)
+		board->merge(saved["messages"]);
 	std::lock_guard lock(memoryMutex);
 	notes = saved["notes"].String();
 	intent = saved["intent"].String();
+	messagesRead = saved["messages_read"].Integer();
 	for(const auto & event : saved["last_turn"].Vector())
 		turnEvents.push_back(event.String());
 	// onTurnStarted makes these the last turn's
@@ -359,9 +387,14 @@ void ModelAI::saveMemory()
 	{
 		std::lock_guard lock(memoryMutex);
 		memory["opponent"].String() = opponentId;
-		prompts.stampSettings(memory);
+		stampSettings(memory);
 		memory["notes"].String() = notes;
 		memory["intent"].String() = intent;
+		if(board)
+		{
+			memory["messages"] = messagesToJson(board->visibleTo(playerID.toString()));
+			memory["messages_read"].Integer() = messagesRead;
+		}
 		memory["last_turn"].Vector();
 		for(const auto & event : turnEvents)
 			memory["last_turn"].Vector().emplace_back(event);
@@ -400,9 +433,13 @@ void ModelAI::addEvent(const std::string & text)
 
 void ModelAI::say(const std::string & text)
 {
+	showInChat("[" + plainLine(displayName, 40) + "] " + plainLine(text, static_cast<size_t>(prompts.limit("intentMaxChars", 240)) + 40));
+}
+
+void ModelAI::showInChat(const std::string & line)
+{
 	if(!prompts.chatMessages() || status.gameEnded())
 		return;
-	const std::string line = "[" + plainLine(displayName, 40) + "] " + plainLine(text, static_cast<size_t>(prompts.limit("intentMaxChars", 240)) + 40);
 	try
 	{
 		// Called with the game-state lock released (model calls); sending a request needs it
@@ -477,6 +514,10 @@ void ModelAI::onTurnStarted()
 
 void ModelAI::onTurnEnding()
 {
+	{
+		std::lock_guard lock(memoryMutex);
+		messagesRead = std::max(messagesRead, turn.messagesSeen);
+	}
 	// before the turn ends, so that the line count in the memory includes the turn's line
 	writeTurnEntry();
 	saveMemory();
@@ -488,9 +529,15 @@ void ModelAI::onTurnFinished()
 		writeTurnEntry();
 }
 
-void ModelAI::writeTranscript(JsonNode & entry)
+void ModelAI::stampSettings(JsonNode & entry) const
 {
 	prompts.stampSettings(entry);
+	entry["message_board"].Integer() = messagesOn ? 1 : 0;
+}
+
+void ModelAI::writeTranscript(JsonNode & entry)
+{
+	stampSettings(entry);
 	transcript.write(entry);
 }
 
@@ -716,6 +763,30 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state, const std::string & i
 			continue;
 		}
 
+		if(step.tool == "message" || step.tool == "read_messages")
+		{
+			JsonNode entry;
+			if(step.tool == "message")
+			{
+				const std::string result = sendMessage(state, step);
+				turn.callResults[step.callId] = result;
+				entry["message"].String() = step.label;
+				entry["result"].String() = result;
+			}
+			else
+			{
+				const std::string player = playerID.toString();
+				const std::string answer = readMessagesText(board->visibleTo(player), player, step.query, static_cast<size_t>(prompts.limit("messagesReadMaxChars", 6000)));
+				turn.callResults[step.callId] = answer;
+				entry["query"].String() = step.label;
+				entry["result_chars"].Integer() = static_cast<int64_t>(answer.size());
+				std::lock_guard lock(statsMutex);
+				++messageReads;
+			}
+			turn.log.push_back(entry);
+			continue;
+		}
+
 		// One building per town per day: a second one would only be refused
 		if(step.tool == "build" && turn.builtTowns.count(step.action["town"].Integer()))
 		{
@@ -777,9 +848,77 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state, const std::string & i
 	return endTurn;
 }
 
+ChatObservation ModelAI::observe(const JsonNode & state)
+{
+	ChatObservation observation = ChatObservation::build(state, prompts);
+	if(!board)
+		return observation;
+	const std::string player = playerID.toString();
+	observation.messageRecipients = board->openRecipients(player, state["day"].Integer(), otherPlayers(state));
+	const auto visible = board->visibleTo(player);
+	std::lock_guard lock(memoryMutex);
+	observation.values["messages"] = messageSection(visible, player, messagesRead, *observation.messageRecipients, prompts) + "\n\n";
+	turn.messagesInSummary = visible.empty() ? 0 : visible.back().id;
+	return observation;
+}
+
+std::string ModelAI::sendMessage(const JsonNode & state, const PlanStep & step)
+{
+	const std::string player = playerID.toString();
+	const auto maxChars = static_cast<size_t>(prompts.limit("messageMaxChars", 400));
+	const auto result = board->send(player, step.query["to"].String(), step.query["text"].String(), state["day"].Integer(), otherPlayers(state), maxChars);
+	if(!result.message)
+		return "refused: " + result.error;
+	const PlayerMessage & message = *result.message;
+
+	JsonNode entry;
+	entry["type"].String() = "message";
+	entry["event"].String() = "sent";
+	entry["player"].String() = player;
+	entry["day"].Integer() = message.day;
+	entry["id"].Integer() = message.id;
+	entry["to"].String() = message.to;
+	entry["text"].String() = message.text;
+	entry["after_actions"].Integer() = turn.stepsTaken;
+	writeTranscript(entry);
+
+	// A save made later in this turn holds the message too
+	runRequestAsync([this](){ saveMemory(); });
+
+	// The prompt promises that nobody else sees a private message
+	if(message.to == MessageBoard::ALL || !humanPlays())
+		showInChat("[" + message.from + " to " + message.to + "] " + plainLine(message.text, maxChars));
+	return "sent";
+}
+
+void ModelAI::recordDelivery(const JsonNode & state)
+{
+	const std::string player = playerID.toString();
+	int64_t seenBefore = turn.messagesSeen;
+	{
+		std::lock_guard lock(memoryMutex);
+		seenBefore = std::max(seenBefore, messagesRead);
+	}
+	for(const auto & message : board->visibleTo(player))
+	{
+		if(!isNewMessage(message, player, seenBefore) || message.id > turn.messagesInSummary)
+			continue;
+		JsonNode entry;
+		entry["type"].String() = "message";
+		entry["event"].String() = "delivered";
+		entry["player"].String() = player;
+		entry["day"].Integer() = state["day"].Integer();
+		entry["id"].Integer() = message.id;
+		entry["from"].String() = message.from;
+		entry["to"].String() = message.to;
+		writeTranscript(entry);
+	}
+	turn.messagesSeen = std::max(turn.messagesSeen, turn.messagesInSummary);
+}
+
 bool ModelAI::startDay(const JsonNode & state)
 {
-	const ChatObservation observation = ChatObservation::build(state, prompts);
+	const ChatObservation observation = observe(state);
 	std::map<std::string, std::string> values = observation.values;
 	{
 		std::lock_guard lock(memoryMutex);
@@ -813,9 +952,13 @@ bool ModelAI::continueDay(const JsonNode & state, const std::string & interrupti
 	turn.callResults.clear();
 	turn.lookups -= dropSteps(turn.steps);
 
-	const ChatObservation observation = ChatObservation::build(state, prompts);
+	const int64_t messagesShown = turn.messagesInSummary;
+	const ChatObservation observation = observe(state);
 	if(unchanged)
+	{
+		turn.messagesInSummary = messagesShown;
 		return askForActions(state, observation, turn.lookupsOnly ? "lookup" : "note");
+	}
 	std::map<std::string, std::string> values = observation.values;
 	{
 		std::lock_guard lock(memoryMutex);
@@ -832,7 +975,7 @@ bool ModelAI::continueDay(const JsonNode & state, const std::string & interrupti
 
 bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & observation, const std::string & purpose)
 {
-	const JsonNode tools = buildPlanTools(state, prompts, lookupsLeft());
+	const JsonNode tools = buildPlanTools(state, prompts, lookupsLeft(), observation.messageRecipients);
 	const int maxTokens = static_cast<int>(prompts.limit(purpose == "plan" ? "planMaxTokens" : "replanMaxTokens", 1500));
 
 	CallResult result = callChat(purpose, compactConversation(turn.conversation), tools, maxTokens, [](const AiRouter::ChatResponse & response) -> std::string
@@ -843,6 +986,8 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 	turn.planned = true;
 	if(!result.ok)
 		return false;
+	if(board)
+		recordDelivery(state);
 
 	// The reply as the model sent it, with an id on every call so each result can answer it
 	JsonNode assistant = result.response.message;
@@ -2120,7 +2265,7 @@ JsonNode ModelAI::aiResults() const
 		result["opponent"].String() = opponentId;
 		result["kind"].String() = id ? AiRouter::toString(id->kind()) : "unknown";
 		result["model_ready"].Bool() = modelReady;
-		prompts.stampSettings(result);
+		stampSettings(result);
 		if(!setupError.empty())
 			result["setup_error"].String() = setupError;
 		if(!lastError.empty())
@@ -2142,6 +2287,14 @@ JsonNode ModelAI::aiResults() const
 		result["map_queries"].Integer() = mapQueries;
 		result["path_queries"].Integer() = pathQueries;
 		result["tile_queries"].Integer() = tileQueries;
+		if(board)
+		{
+			result["messages_sent"].Struct();
+			for(const auto & message : board->visibleTo(playerID.toString()))
+				if(message.from == playerID.toString())
+					++result["messages_sent"][message.to].Integer();
+			result["message_reads"].Integer() = messageReads;
+		}
 		result["fallback_actions"].Integer() = fallbackActions;
 		result["fallback_turns"].Integer() = fallbackTurns;
 		for(const auto & [reason, count] : fallbackReasons)

@@ -734,6 +734,7 @@ Precedence: flag, then process env var, then env file, then settings, then defau
 | `OPENROUTER_API_KEY` | `--openrouter-key-env NAME` | none | OpenRouter chat models and Jev without a proxy |
 | `VCMI_AI_BATTLES` | `--ai-battles` | per kind (chat `auto`, decision `model`) | `auto` = VCMI BattleAI, `model` = the opponent's model |
 | `VCMI_AI_DIALOGS` | `--ai-dialogs` | `model` | `model`, or `default` for rule-based answers |
+| `VCMI_AI_MESSAGES` | `--ai-messages` | `off` | `on` lets chat models send each other messages ([`PLAN-ai-messages.md`](PLAN-ai-messages.md)); a loaded game keeps its value |
 | `VCMI_AI_MAX_COST_USD` | `--ai-max-cost-usd` | `20` | Spend cap per game, all model players together |
 | `VCMI_AI_MAX_TURN_COST_USD` | `--ai-max-turn-cost-usd` | none | Optional cap per model turn |
 | `VCMI_AI_MAX_SUBSCRIPTION_CALLS` | `--ai-max-subscription-calls` | `200` | Calls per game for players on a subscription CLI (W12), all together; 0 = none |

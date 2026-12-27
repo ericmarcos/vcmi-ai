@@ -2,6 +2,7 @@ set(modelAI_SRCS
 		BattleOptions.cpp
 		ChatObservation.cpp
 		DecisionOptions.cpp
+		MessageBoard.cpp
 		ModelAI.cpp
 		PromptLibrary.cpp
 		ScriptedPolicy.cpp
@@ -14,6 +15,7 @@ set(modelAI_HEADERS
 		BattleOptions.h
 		ChatObservation.h
 		DecisionOptions.h
+		MessageBoard.h
 		ModelAI.h
 		PromptLibrary.h
 		ScriptedPolicy.h

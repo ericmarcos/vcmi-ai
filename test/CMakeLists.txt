@@ -65,6 +65,7 @@ set(test_SRCS
 		ai/GameReferenceTests.cpp
 		ai/HttpClientTests.cpp
 		ai/MapFixtureTests.cpp
+		ai/MessageBoardTests.cpp
 		ai/ModelAiGameTests.cpp
 		ai/ModelAiTests.cpp
 

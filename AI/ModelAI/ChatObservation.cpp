@@ -17,6 +17,7 @@
 #include "../AICore/MapGrid.h"
 #include "../AICore/OptionEnumerator.h"
 #include "../../lib/ai/AiTypes.h"
+#include "../../lib/constants/StringConstants.h"
 #include "../../lib/texts/TextOperations.h"
 
 namespace
@@ -899,7 +900,7 @@ int64_t parseInt(const JsonNode & value, bool & ok)
 }
 }
 
-JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, bool offerQueries)
+JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, bool offerQueries, const std::optional<std::vector<std::string>> & messageRecipients)
 {
 	// The values each parameter kind may take now
 	std::map<std::string, std::set<int64_t>> allowed;
@@ -1147,6 +1148,26 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 		tools.Vector().push_back(functionTool("inspect_tile", prompts.toolDescription("inspect_tile"), properties, {}));
 	}
 
+	if(messageRecipients && !messageRecipients->empty())
+	{
+		JsonNode properties;
+		properties["to"]["type"].String() = "string";
+		for(const auto & recipient : *messageRecipients)
+			properties["to"]["enum"].Vector().emplace_back(recipient);
+		properties["text"]["type"].String() = "string";
+		properties["text"]["description"].String() = "at most " + std::to_string(static_cast<int64_t>(prompts.limit("messageMaxChars", 400))) + " characters";
+		tools.Vector().push_back(functionTool("message", prompts.toolDescription("message"), properties, {"to", "text"}));
+	}
+	if(messageRecipients && offerQueries)
+	{
+		JsonNode properties;
+		properties["player"]["type"].String() = "string";
+		properties["player"]["description"].String() = "a player colour";
+		for(const std::string name : {"from_day", "to_day"})
+			properties[name]["type"].String() = "integer";
+		tools.Vector().push_back(functionTool("read_messages", prompts.toolDescription("read_messages"), properties, {}));
+	}
+
 	for(const auto & definition : AICore::ActionExecutor::definitions())
 	{
 		if(definition.type != "end_turn" && !offered.count(definition.type))
@@ -1285,6 +1306,47 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 		step.label = call.name + queryArguments(args);
 		return step;
 	}
+	if(call.name == "message" && observation.messageRecipients)
+	{
+		for(const std::string name : {"to", "text"})
+		{
+			if(!args[name].isString() || args[name].String().empty())
+			{
+				step.error = "'message' without '" + name + "'";
+				return step;
+			}
+			step.query[name] = args[name];
+		}
+		// Recipient and length are checked when the message is sent
+		step.label = "message to " + args["to"].String();
+		return step;
+	}
+	if(call.name == "read_messages" && observation.messageRecipients)
+	{
+		if(const JsonNode & player = args["player"]; !player.isNull())
+		{
+			if(!player.isString() || !vstd::contains(GameConstants::PLAYER_COLOR_NAMES, player.String()))
+			{
+				step.error = "'player' must be a player colour";
+				return step;
+			}
+			step.query["player"] = player;
+		}
+		for(const std::string name : {"from_day", "to_day"})
+		{
+			if(args[name].isNull())
+				continue;
+			bool ok = true;
+			step.query[name].Integer() = parseInt(args[name], ok);
+			if(!ok)
+			{
+				step.error = "'" + name + "' is not an integer";
+				return step;
+			}
+		}
+		step.label = call.name + queryArguments(step.query);
+		return step;
+	}
 	const auto * definition = AICore::ActionExecutor::definition(call.name);
 	if(!definition)
 	{
@@ -1399,6 +1461,11 @@ bool isMapQuery(const std::string & tool)
 	return tool == "get_map" || tool == "find_path" || tool == "inspect_tile";
 }
 
+bool isQueuedQuery(const std::string & tool)
+{
+	return isMapQuery(tool) || tool == "read_messages";
+}
+
 AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const ChatObservation & observation, int & queriesUsed, int maxQueries)
 {
 	AcceptedReply reply;
@@ -1419,9 +1486,9 @@ AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const C
 			reply.results[call.id] = "noted";
 			continue;
 		}
-		if(step.tool == "lookup" || isMapQuery(step.tool))
+		if(step.tool == "lookup" || isQueuedQuery(step.tool))
 		{
-			// A map query takes its share now and gives it back if it does not run
+			// A queued query takes its share now and gives it back if it does not run
 			if(queriesUsed >= maxQueries)
 			{
 				reply.results[call.id] = "refused: no lookups left today";
@@ -1439,7 +1506,7 @@ AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const C
 		if(step.tool == "end_turn")
 			break;
 	}
-	const bool onlyQueries = std::ranges::all_of(reply.steps, [](const PlanStep & step){ return isMapQuery(step.tool); });
+	const bool onlyQueries = std::ranges::all_of(reply.steps, [](const PlanStep & step){ return isQueuedQuery(step.tool); });
 	reply.queriesOnly = onlyQueries && accepted > 0;
 	return reply;
 }
@@ -1459,7 +1526,7 @@ bool nextReplyCounts(bool queriesOnly, bool noteOnly, const std::string & interr
 
 int dropSteps(std::deque<PlanStep> & steps)
 {
-	const auto reserved = std::ranges::count_if(steps, [](const PlanStep & step){ return isMapQuery(step.tool); });
+	const auto reserved = std::ranges::count_if(steps, [](const PlanStep & step){ return isQueuedQuery(step.tool); });
 	steps.clear();
 	return static_cast<int>(reserved);
 }

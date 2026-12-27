@@ -93,6 +93,8 @@ public:
 	std::string battles() const { return get("VCMI_AI_BATTLES"); }
 	/// "model" or "default"
 	std::string dialogs() const { return get("VCMI_AI_DIALOGS"); }
+	/// Whether new games have a message board for chat models
+	bool messages() const { return get("VCMI_AI_MESSAGES") == "on"; }
 	double maxCostUsd() const { return getNumber("VCMI_AI_MAX_COST_USD"); }
 	/// 0 = no cap per turn
 	double maxTurnCostUsd() const { return getNumber("VCMI_AI_MAX_TURN_COST_USD"); }
