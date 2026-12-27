@@ -16,6 +16,7 @@ class CSpell;
 class CSkill;
 class CArtifact;
 class CGTownInstance;
+class JsonNode;
 
 /// Plain-text facts about game entities from the loaded game data (mods included), for model opponents:
 /// the data a player reads in the game's help screens. Names are short JSON keys, as in the turn summary.
@@ -27,6 +28,10 @@ std::string plainText(std::string text);
 
 /// Truncate at a UTF-8 character boundary, including the optional suffix in the limit.
 std::string truncateText(const std::string & text, size_t maxChars, std::string_view suffix = "...");
+
+/// The adventure event text of the game data that a dialog shows, with the dialog's numbers and "..." for its names;
+/// empty if the dialog shows another text, such as one written in the map
+std::string gameEventText(const std::string & dialogText);
 
 /// Entity kinds lookup() takes
 const std::vector<std::string> & lookupKinds();
@@ -42,6 +47,9 @@ std::string describeSkill(const CSkill & skill);
 std::string describeArtifact(const CArtifact & artifact);
 /// Cost, effects and requirements of a building of the town, with which requirements are not built yet
 std::string describeBuilding(const CGTownInstance & town, const BuildingID & building);
+/// The town hall window: per box, the first unbuilt building of its chain, as {id, name, title, description, cost, needs};
+/// title and description are game texts, needs = its unbuilt direct requirements
+JsonNode unbuiltBuildings(const CGTownInstance & town);
 /// The town hall window as text: per box, the first unbuilt building of its chain, with id, key, cost and its unbuilt direct requirements
 std::string describeUnbuiltBuildings(const CGTownInstance & town);
 

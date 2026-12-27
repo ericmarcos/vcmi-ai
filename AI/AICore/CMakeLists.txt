@@ -1,6 +1,7 @@
 set(aiCore_SRCS
 		AICoreJson.cpp
 		ActionExecutor.cpp
+		BattleForecast.cpp
 		CoreAdventureAI.cpp
 		GameReference.cpp
 		MapGrid.cpp
@@ -15,6 +16,7 @@ set(aiCore_HEADERS
 
 		AICoreJson.h
 		ActionExecutor.h
+		BattleForecast.h
 		CoreAdventureAI.h
 		GameReference.h
 		MapGrid.h

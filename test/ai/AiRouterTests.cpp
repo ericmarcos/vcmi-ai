@@ -264,6 +264,22 @@ TEST(AiRouterTest, openAiDecisionPicksAnOption)
 	EXPECT_NEAR(response.usage.costUsd, response.usage.inputTokens * OpenAiDecisionsClient::DEFAULT_INPUT_COST_PER_TOKEN, 1e-12);
 }
 
+TEST(AiRouterTest, openAiDecisionCostCountsCacheReadsAndWrites)
+{
+	REQUIRE_MOCK_ROUTER();
+	HttpClient http;
+	OpenAiDecisionsClient client(http, MockRouter::url(), MockRouter::key());
+	DecisionResponse response = client.decide(sampleDecision("cached/luna"));
+	ASSERT_TRUE(response.ok) << response.error;
+	const int64_t input = response.usage.inputTokens;
+	const int64_t reads = input / 2;
+	const int64_t writes = input / 4;
+	ASSERT_GT(writes, 0);
+	EXPECT_EQ(response.usage.cachedInputTokens, reads);
+	// USD per million tokens: $0.10 uncached, $0.01 cache reads, $0.125 cache writes
+	EXPECT_NEAR(response.usage.costUsd, ((input - reads - writes) * 0.10 + reads * 0.01 + writes * 0.125) / 1e6, 1e-12);
+}
+
 TEST(AiRouterTest, openAiDecisionRefusalIsNotAChoice)
 {
 	REQUIRE_MOCK_ROUTER();

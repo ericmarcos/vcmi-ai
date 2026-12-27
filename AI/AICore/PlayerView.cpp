@@ -12,6 +12,7 @@
 
 #include "AICoreJson.h"
 #include "ActionExecutor.h"
+#include "BattleForecast.h"
 #include "GameReference.h"
 #include "MapGrid.h"
 
@@ -45,6 +46,7 @@
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapObjects/CRewardableObject.h"
+#include "../../lib/mapObjects/FlaggableMapObject.h"
 #include "../../lib/mapObjects/IOwnableObject.h"
 #include "../../lib/mapObjects/MiscObjects.h"
 #include "../../lib/mapping/CMapHeader.h"
@@ -52,6 +54,7 @@
 #include "../../lib/networkPacks/Component.h"
 #include "../../lib/pathfinder/CGPathNode.h"
 #include "../../lib/pathfinder/PathfinderCache.h"
+#include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/texts/CompositeTranslator.h"
 #include "../../lib/texts/MetaString.h"
 
@@ -69,6 +72,90 @@ JsonNode visitedBy(const CGObjectInstance * obj, const std::vector<const CGHeroI
 	for(const auto * hero : heroes)
 		if(obj->wasVisited(hero))
 			result.Vector().emplace_back(static_cast<int64_t>(hero->id.getNum()));
+	return result;
+}
+
+/// What a visit to the object does, from the game data: its right-click description, how often it works and what it reveals.
+/// Texts written in a map are left out
+void describeVisit(const CCallback & cc, const CGObjectInstance * obj, JsonNode & entry)
+{
+	const PlayerColor player = *cc.getPlayerID();
+	const auto * mine = dynamic_cast<const CGMine *>(obj);
+	if(obj->getOwner() == player && (mine || dynamic_cast<const FlaggableMapObject *>(obj)))
+		entry["visit_changes_nothing"].Bool() = true;
+	else if(mine && !mine->isAbandoned())
+		entry["produces"][mine->producedResource.toResource()->getJsonKey()].Integer() = mine->producedQuantity; // without the bonuses of its owner
+	if(const auto * artifact = dynamic_cast<const CGArtifact *>(obj); artifact && artifact->getArtifactType() != ArtifactID::SPELL_SCROLL)
+		entry["about"].String() = GameReference::plainText(artifact->getArtifactType().toArtifact()->getDescriptionTranslated());
+
+	// Pandora's boxes, events and quests derive from this class and carry texts of the map
+	if(typeid(*obj) != typeid(CRewardableObject))
+		return;
+	const auto & rewardable = dynamic_cast<const CRewardableObject &>(*obj);
+	const auto & configuration = rewardable.configuration;
+	if(const std::string about = GameReference::plainText(configuration.description.toString(LIBRARY->generaltexth.get())); !about.empty())
+		entry["about"].String() = about;
+	if(rewardable.stacksCount() == 0) // else the window shows the guards
+		for(const auto & component : obj->getPopupComponents(player))
+			entry["shows"].Vector().emplace_back(componentLabel(component));
+
+	const bool shrine = obj->ID == Obj::SHRINE_OF_MAGIC_INCANTATION || obj->ID == Obj::SHRINE_OF_MAGIC_GESTURE || obj->ID == Obj::SHRINE_OF_MAGIC_THOUGHT;
+	for(const auto & info : configuration.info)
+		if((shrine || rewardable.wasScouted(player)) && !info.reward.spells.empty()) // the type of a shrine tells the level
+			entry["teaches_spell_level"].Integer() = info.reward.spells.front().toSpell()->getLevel();
+
+	// Only an object with a single reward has no outcome left to discover; other entries hold the texts of visits without one
+	auto isReward = [](const Rewardable::VisitInfo & info){ return info.visitType == Rewardable::EEventType::EVENT_FIRST_VISIT; };
+	if(std::ranges::count_if(configuration.info, isReward) == 1)
+	{
+		const auto & reward = std::ranges::find_if(configuration.info, isReward)->reward;
+		if(reward.manaPercentage >= 0 || reward.manaDiff > 0)
+			entry["restores_mana"].Bool() = true;
+		if(reward.revealTiles && !reward.revealTiles->hide && reward.revealTiles->radius > 0)
+		{
+			FowTilesType hidden;
+			cc.getTilesInRange(hidden, obj->visitablePos(), reward.revealTiles->radius, ETileVisibility::HIDDEN, player);
+			entry["reveals"]["radius"].Integer() = reward.revealTiles->radius;
+			entry["reveals"]["unexplored"].Integer() = hidden.size();
+		}
+	}
+
+	static const std::map<Rewardable::EVisitMode, std::string> LIMITS = {
+		{Rewardable::VISIT_ONCE, "once"}, {Rewardable::VISIT_HERO, "once per hero"}, {Rewardable::VISIT_BONUS, "until its bonus ends"},
+		{Rewardable::VISIT_PLAYER, "once per player"}, {Rewardable::VISIT_PLAYER_GLOBAL, "once per player and type"}};
+	if(const auto limit = LIMITS.find(configuration.visitMode); limit != LIMITS.end())
+		entry["visit_limit"].String() = limit->second;
+	const Calendar calendar = cc.getCalendar();
+	if(const int period = configuration.getResetDuration(calendar); period > 0 && configuration.resetParameters.visitors)
+		entry["next_reset_day"].Integer() = calendar.getCurrentDay() + period - (calendar.getCurrentDay() - 1) % period;
+}
+
+/// The stacks of an army as describeOtherArmy() shows it, with the fewest or the most creatures of its counts; empty if they are not known
+std::vector<ForecastStack> seenStacks(const JsonNode & seen, TerrainId terrain, bool most)
+{
+	std::vector<ForecastStack> result;
+	for(const auto & stack : seen["army"].Vector())
+	{
+		int count = static_cast<int>(stack["count"].Integer());
+		if(stack["count"].isNull())
+		{
+			// "10-19"
+			std::vector<std::string> bounds;
+			boost::algorithm::split(bounds, stack["count_range"].String(), boost::algorithm::is_any_of("-"));
+			if(bounds.size() != 2)
+				return {};
+			count = std::stoi(bounds[most ? 1 : 0]);
+		}
+		const CreatureID creature(static_cast<int32_t>(stack["creature_id"].Integer()));
+		ForecastStack & entry = result.emplace_back(*creature.toCreature(), creature, count, terrain);
+		for(const bool shooting : {false, true})
+		{
+			entry.attack[shooting] += seen["primary"]["attack"].Integer();
+			entry.defence[shooting] += seen["primary"]["defence"].Integer();
+		}
+		entry.morale += static_cast<int32_t>(seen["morale"].Integer());
+		entry.luck += static_cast<int32_t>(seen["luck"].Integer());
+	}
 	return result;
 }
 
@@ -307,6 +394,9 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 	result["luck"].Integer() = hero->luckVal();
 	result["level"].Integer() = hero->level;
 	result["experience"].Integer() = hero->exp;
+	result["effects"]["specialty"].String() = GameReference::plainText(hero->getHeroType()->getSpecialtyDescriptionTranslated());
+	for(const auto & [skill, level] : hero->secSkills)
+		result["effects"][skill.toSkill()->getJsonKey()].String() = GameReference::plainText(skill.toSkill()->getDescriptionTranslated(level));
 	if(hero->level < cc.getHeroLevelLimit())
 		result["experience_to_next_level"].Integer() = LIBRARY->heroh->reqExp(hero->level + 1) - hero->exp;
 	result["specialty"].String() = hero->getHeroType()->getSpecialtyNameTranslated();
@@ -322,6 +412,8 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 	result["skills"] = skillsToJson(hero);
 	result["buffs"] = heroBuffs(cc, hero);
 	result["adventure_spells"] = ActionExecutor::adventureSpells(cc, hero);
+	result["has_spellbook"].Bool() = hero->hasSpellbook();
+	result["max_spell_level"].Integer() = hero->maxSpellLevel();
 	result["spells"].Vector();
 	for(const auto & spell : hero->getSpellsInSpellbook())
 		result["spells"].Vector().emplace_back(spell.toSpell()->getJsonKey());
@@ -331,6 +423,7 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 		{
 			result["artifacts"].Vector().emplace_back(slot.getArt()->getType()->getJsonKey());
 			result["worn_slots"].Vector().emplace_back(position.getNum());
+			result["effects"][slot.getArt()->getType()->getJsonKey()].String() = GameReference::plainText(slot.getArt()->getType()->getDescriptionTranslated());
 		}
 	result["backpack"].Vector();
 	result["equippable"].Vector();
@@ -339,6 +432,7 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 		{
 			const std::string key = slot.getArt()->getType()->getJsonKey();
 			result["backpack"].Vector().emplace_back(key);
+			result["effects"][key].String() = GameReference::plainText(slot.getArt()->getType()->getDescriptionTranslated());
 			if(!result["equip_slots"][key].isNull())
 				continue;
 			const auto slots = ActionExecutor::equipSlots(hero, slot.getArt()->getTypeId());
@@ -386,6 +480,7 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 
 	const std::string hireProblem = ActionExecutor::hireHeroProblem(cc, town);
 	result["hire_hero"].String() = hireProblem.empty() ? "possible" : hireProblem;
+	result["hire_hero_cost"]["gold"].Integer() = GameConstants::HERO_GOLD_COST;
 	if(town->hasBuilt(BuildingID::TAVERN))
 	{
 		result["tavern_heroes"].Vector();
@@ -416,6 +511,8 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 		if(it != town->getTown()->buildings.end())
 			result["built"].Vector().emplace_back(it->second->getJsonKey());
 	}
+
+	result["unbuilt"] = GameReference::unbuiltBuildings(*town);
 
 	result["can_build"].Vector();
 	for(const auto & [buildingID, building] : town->getTown()->buildings)
@@ -526,6 +623,9 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 				JsonNode & rate = entry["rates"][GameResID::encode(sell.getNum())][GameResID::encode(buy.getNum())];
 				rate.Vector() = {JsonNode(static_cast<int64_t>(give)), JsonNode(static_cast<int64_t>(get))};
 			}
+		entry["send_to"].Vector();
+		for(const auto & color : ActionExecutor::giftRecipients(cc, *market))
+			entry["send_to"].Vector().emplace_back(color.toString());
 		state["markets"].Vector().push_back(entry);
 	}
 
@@ -600,6 +700,8 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 				for(const auto & battle : battles.Vector())
 					for(const auto & foe : battle["against"].Vector())
 						entry["guarded_by"].Vector().push_back(foe);
+				if(!entry["guarded_by"].isNull())
+					forecastBattles(hero, entry["guarded_by"]);
 			}
 			frontier.Vector().push_back(entry);
 		}
@@ -638,6 +740,7 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 			}
 			if(JsonNode creatures = dwellingCreatures(obj, playerID); !creatures.Vector().empty())
 				entry["dwelling"] = creatures;
+			describeVisit(cc, obj, entry);
 			// Army strength (sum of the creatures' AI values): exact for our own objects, else as far as the game shows the army
 			if(obj->getOwner() == playerID)
 			{
@@ -666,10 +769,17 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 				heroReach["cost"].Float() = node->cost;
 				heroReach["movement_left"].Integer() = node->moveRemains; // on arrival, in the day the hero arrives
 				const JsonNode battles = routeBattles(*route);
+				JsonNode foes;
 				for(const auto & battle : battles.Vector())
-					for(const auto & foe : battle["against"].Vector())
-						if(foe["id"].Integer() != obj->id.getNum())
-							heroReach["guarded_by"].Vector().push_back(foe);
+					vstd::concatenate(foes.Vector(), battle["against"].Vector());
+				forecastBattles(hero, foes);
+				for(const auto & foe : foes.Vector())
+				{
+					if(foe["id"].Integer() != obj->id.getNum())
+						heroReach["guarded_by"].Vector().push_back(foe);
+					else if(!foe["forecast"].isNull())
+						heroReach["forecast"] = foe["forecast"];
+				}
 				reach[std::to_string(hero->id.getNum())] = heroReach;
 			}
 			entry["reach"] = reach;
@@ -810,6 +920,116 @@ JsonNode PlayerView::routeBattles(const std::vector<RouteStep> & route) const
 			result.Vector().push_back(battle);
 	}
 	return result;
+}
+
+void PlayerView::forecastBattles(const CGHeroInstance * hero, JsonNode & foes) const
+{
+	const auto heroes = cc.getHeroesInfo();
+	std::array<std::map<SlotID, int32_t>, 2> left; // of the hero's stacks, after the battles against the fewest and the most creatures
+	for(auto & counts : left)
+		for(const auto & [slot, stack] : hero->Slots())
+			counts[slot] = stack->getCount();
+	const ForecastSpells allSpells(*hero);
+	std::array<ForecastSpells, 2> spells = {allSpells, allSpells};
+
+	for(auto & foe : foes.Vector())
+	{
+		const CGObjectInstance * object = cc.getObj(ObjectInstanceID(static_cast<int32_t>(foe["id"].Integer())));
+		TerrainId terrain = cc.getTile(object->visitablePos())->getTerrainID();
+		JsonNode seen;
+		describeOtherArmy(object, seen, heroes);
+
+		ForecastWalls walls;
+		int32_t extraExperience = object->ID == Obj::HERO ? 500 : 0; // as BattleResultProcessor adds
+		if(object->ID == Obj::HERO || object->ID == Obj::TOWN)
+		{
+			const CGTownInstance * town = nullptr;
+			const CGObjectInstance * visitor = nullptr;
+			for(const auto * other : cc.getVisitableObjs(object->visitablePos()))
+			{
+				if(other && other->ID == Obj::TOWN)
+					town = dynamic_cast<const CGTownInstance *>(other);
+				else if(other && other->ID == Obj::HERO)
+					visitor = other;
+			}
+			JsonNode garrison;
+			if(town)
+				describeOtherArmy(town, garrison, heroes);
+			// A hero in a town defends it together with the garrison, unless another hero leads the garrison
+			const bool together = town && visitor && !garrison["garrisoned_hero"].Bool();
+			if(together)
+			{
+				foe["same_battle_as"].Integer() = (object == visitor ? town->id : visitor->id).getNum();
+				const auto fought = std::ranges::find_if(foes.Vector(), [&](const JsonNode & other){ return other["id"] == foe["same_battle_as"] && !other["forecast"].isNull(); });
+				if(fought != foes.Vector().end())
+				{
+					foe["forecast"] = (*fought)["forecast"];
+					continue;
+				}
+				seen = JsonNode();
+				describeOtherArmy(visitor, seen, heroes);
+				vstd::concatenate(seen["army"].Vector(), garrison["army"].Vector());
+				extraExperience = 500;
+			}
+			if(town && (together || object == town))
+			{
+				if(garrison["fort_level"].isNull())
+					return;
+				walls = ForecastWalls(*town->getTown(), static_cast<int32_t>(garrison["fort_level"].Integer()), *hero);
+				if(town->getBattleTerrain() != TerrainId::NONE)
+					terrain = town->getBattleTerrain();
+				extraExperience += 500;
+			}
+		}
+
+		const bool exact = left[0] == left[1] && spells[0].mana == spells[1].mana
+			&& std::ranges::all_of(seen["army"].Vector(), [](const JsonNode & stack){ return !stack["count"].isNull(); });
+		bool alwaysWon = true;
+		JsonNode forecast;
+		for(size_t most = 0; most < (exact ? 1 : 2); ++most)
+		{
+			std::vector<ForecastStack> theirs = seenStacks(seen, terrain, most);
+			std::vector<ForecastStack> ours;
+			double strength = 0;
+			for(const auto & [slot, count] : left[most])
+			{
+				ours.emplace_back(hero->getStack(slot), hero->getStack(slot).getId(), count, terrain);
+				strength += count * ours.back().value;
+			}
+			if(theirs.empty() || ours.empty())
+				return;
+			if(object->ID == Obj::MONSTER)
+				theirs = splitMonsters(theirs.front(), strength);
+
+			const ForecastOutcome outcome = forecastBattle(ours, spells[most], theirs, walls, cc.getSettings());
+			JsonNode entry;
+			entry["result"].String() = outcome.close ? "close" : outcome.won ? "win" : "loss";
+			entry["losses"].Struct();
+			for(size_t i = 0; i < ours.size(); ++i)
+				if(const int32_t lost = ours[i].count - outcome.attackersLeft[i]; lost > 0)
+					entry["losses"][ours[i].creature.toCreature()->getJsonKey()].Integer() += lost;
+			if(outcome.won && !outcome.close)
+				entry["experience"].Integer() = hero->calculateXp(outcome.healthKilled + extraExperience);
+			else
+				entry["enemy_left_percent"].Integer() = std::lround(outcome.defendersLeft * 100);
+			forecast.Vector().push_back(entry);
+
+			alwaysWon &= outcome.won && !outcome.close;
+			spells[most].mana = outcome.manaLeft;
+			size_t i = 0;
+			for(auto & [slot, count] : left[most])
+				count = outcome.attackersLeft[i++];
+			std::erase_if(left[most], [](const auto & stack){ return stack.second <= 0; });
+		}
+		foe["forecast"] = forecast;
+		if(exact)
+		{
+			left[1] = left[0];
+			spells[1] = spells[0];
+		}
+		if(!alwaysWon)
+			return;
+	}
 }
 
 JsonNode PlayerView::describeThievesGuild() const

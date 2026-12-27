@@ -2,4 +2,13 @@ You command one army in a battle of Heroes of Might and Magic III, run by VCMI. 
 
 {{battle_rules}}
 
-Each call is one unit's action. Pick one of the listed options.
+Each call is one unit's action, or a spell of the hero before it. Pick one of the listed options. They are in no particular order. When there are many, first pick a kind of action, then one action of that kind.
+
+The state
+- active is the id of the unit to act; turn_order lists the units still to act this round. hero is your hero, enemy_hero the enemy's.
+- count is the creatures left in a unit and starting_count those it began with. health is the total of all its creatures, first_hp_left that of the front one, which takes damage first.
+- min_damage and max_damage are per creature, before attack, defense and other effects. effects gives the rounds each spell still lasts.
+- shots_left or retaliations_left -1 means unlimited.
+- "within the speed of enemy #5" compares only distances: obstacles and other units may still be in the way.
+
+The battlefield is drawn as text, 15 hexes wide and 11 high: the row is y, the column x. Odd rows are shifted half a hex to the left of even ones. - is a free hex, # an obstacle, ~ a moat, = a wall, : a damaged wall, . an opening in the walls, * a spell obstacle. Your units are capital letters, enemy units digits and small letters; each unit's symbol is in the state. A unit two hexes wide shows its symbol twice. Towers beside the field follow a | at the end of their row.

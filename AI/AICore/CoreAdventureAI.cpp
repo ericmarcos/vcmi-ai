@@ -12,10 +12,12 @@
 
 #include "AICoreJson.h"
 #include "ActionExecutor.h"
+#include "GameReference.h"
 #include "OptionEnumerator.h"
 #include "PlayerView.h"
 #include "SeenEvents.h"
 
+#include "../../lib/CSkillHandler.h"
 #include "../../lib/AsyncRunner.h"
 #include "../../lib/spells/ViewSpellInt.h"
 #include "../../lib/CConfigHandler.h"
@@ -100,7 +102,9 @@ void CoreAdventureAI::playerBlocked(int reason, bool start)
 void CoreAdventureAI::heroVisit(const CGHeroInstance * visitor, const CGObjectInstance * visitedObj, bool start)
 {
 	status.heroVisit(start);
-	visitingHero = start && visitor && visitor->getOwner() == playerID ? visitor->id : ObjectInstanceID();
+	const bool ours = start && visitor && visitor->getOwner() == playerID;
+	visitingHero = ours ? visitor->id : ObjectInstanceID();
+	visitedObject = ours && visitedObj ? visitedObj->id : ObjectInstanceID();
 }
 
 void CoreAdventureAI::heroMoved(const TryMoveHero & details, bool verbose)
@@ -310,6 +314,7 @@ void CoreAdventureAI::playTurn()
 		catch(const std::exception & e)
 		{
 			lastResult = errorResult(e.what());
+			lastResult["exception"].Bool() = true;
 		}
 		lastResult["action"] = action;
 		++actionCount;
@@ -523,6 +528,7 @@ void CoreAdventureAI::heroGotLevel(const CGHeroInstance * hero, PrimarySkill psk
 	{
 		JsonNode entry = choice(static_cast<int>(i), SecondarySkill::encode(skills[i].getNum()));
 		entry["current_level"].String() = NSecondarySkill::levels.at(hero->getSecSkillLevel(skills[i]));
+		entry["effect"].String() = GameReference::plainText(skills[i].toSkill()->getDescriptionTranslated(hero->getSecSkillLevel(skills[i]) + 1));
 		question["choices"].Vector().push_back(entry);
 	}
 	if(skills.empty())
@@ -544,9 +550,20 @@ void CoreAdventureAI::showBlockingDialog(const std::string & text, const std::ve
 {
 	JsonNode question;
 	question["text"].String() = text;
+	question["game_text"].String() = GameReference::gameEventText(text);
 	question["resources"] = resourcesToJson(cc->getResourceAmount());
 	if(const auto * hero = visitingHero.hasValue() ? cc->getHero(visitingHero) : nullptr)
 		question["hero_state"] = view->describeHero(hero);
+	if(const auto * object = visitedObject.hasValue() ? cc->tryGetObj(visitedObject) : nullptr)
+	{
+		JsonNode & visited = question["object"];
+		visited["id"].Integer() = object->id.getNum();
+		visited["type"].String() = object->getTypeName();
+		visited["subtype"].String() = object->getSubtypeName();
+		visited["pos"] = tileToJson(object->visitablePos());
+		if(object->getOwner() != playerID)
+			view->describeOtherArmy(object, visited, cc->getHeroesInfo());
+	}
 	question["components"].Vector();
 	for(const auto & component : components)
 		question["components"].Vector().emplace_back(componentLabel(component));
@@ -767,6 +784,7 @@ void CoreAdventureAI::showUniversityWindow(const IMarket * market, const CGHeroI
 	{
 		JsonNode entry = choice(static_cast<int>(i + 1), SecondarySkill::encode(skills[i].getNum()));
 		entry["current_level"].String() = NSecondarySkill::levels.at(0);
+		entry["effect"].String() = GameReference::plainText(skills[i].toSkill()->getDescriptionTranslated(1));
 		question["choices"].Vector().push_back(entry);
 	}
 

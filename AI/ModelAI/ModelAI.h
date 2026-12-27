@@ -42,8 +42,8 @@ class HttpCancellation;
 /// timeout and one retry, each turn a wall-clock limit. When the budget can't pay for another
 /// call, every model player switches to the scripted fallback for the rest of the game and says
 /// so in the in-game chat and the results file. Calls run on AI worker threads with the game-state
-/// lock released, never on the network thread (D11). Each turn's intent goes to the in-game chat,
-/// and every call and turn to a JSON lines transcript.
+/// lock released, never on the network thread (D11). Each turn's intent goes to the in-game chat
+/// when no human plays, and every call and turn to a JSON lines transcript.
 class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiResultsReporter, public AiRouter::IBattleReasoningProvider
 {
 	std::string opponentId;
@@ -55,6 +55,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	std::string systemText;
 	std::string decisionContextText;
 	std::string decisionBattleContextText;
+	std::string decisionDialogContextText;
 	std::shared_ptr<AiRouter::GameBudget> budget;
 	std::shared_ptr<HttpCancellation> cancellation;
 	/// The decision model that plays battles: the opponent itself for decision models, the second
@@ -99,7 +100,9 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		int decisionsTaken = 0; ///< decision models: picks made this turn
 		std::string pendingOption; ///< decision models: the option sent to the executor
 		std::string pendingDescription; ///< decision models: its description
-		std::vector<std::string> doneToday; ///< decision models: this turn's picks with their outcome, for the state
+		JsonNode pendingAction; ///< decision models: the action itself
+		JsonNode pendingSnapshot; ///< decision models: decisionSnapshot before it
+		JsonNode rankings; ///< decision models: the Thieves' Guild rankings, read once a turn
 		std::set<std::string> failedOptions; ///< decision models: options that failed this turn, and moves already made
 		std::chrono::steady_clock::time_point started;
 		JsonNode conversation; ///< chat models: this day's messages (system, summaries, replies, tool results)
@@ -131,6 +134,10 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	std::string notes;
 	std::vector<std::string> lastTurnEvents; ///< what happened in the previous turn, for its prompt
 	std::vector<std::string> turnEvents; ///< what happened in this turn so far
+	std::vector<JsonNode> decisionsToday; ///< decision models: this turn's picks and dialog answers with their outcome
+	std::vector<JsonNode> decisionsLastTurn; ///< decision models: those of the previous turn
+	std::vector<JsonNode> eventsToday; ///< decision models: decisionEvent() of what the player saw this turn
+	std::vector<JsonNode> eventsSinceLastTurn; ///< decision models: the same for the time between the turns
 	int lostBattles = 0;
 	std::optional<Transcript::Position> savedTranscript; ///< end of the transcript in the loaded save, from its memory
 	bool modelsStopped = false; ///< the game's budget is used up: fallback for the rest of the game
@@ -238,14 +245,20 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		AiRouter::DecisionResponse response;
 	};
 	/// One decision call with one retry, budget checks, statistics and a transcript line
-	DecisionResult callDecision(const std::string & purpose, const AiRouter::IDecisionClient & client, const AiRouter::DecisionRequest & request);
+	DecisionResult callDecision(const std::string & purpose, const AiRouter::IDecisionClient & client, AiRouter::DecisionRequest request);
 	JsonNode chooseDecisionAction(const JsonNode & state);
-	JsonNode decisionBattleAction(const JsonNode & battle, const std::vector<BattleChoice> & choices);
+	/// Puts the request's options in an order set by the player, the day and the given step, if decisionShuffle is on
+	void shuffleDecision(AiRouter::DecisionRequest & request, const std::string & step) const;
+	/// Dialogs of a decision model: one decision, or one per creature offered at a dwelling
+	JsonNode answerDecisionQuestion(const JsonNode & question);
+	JsonNode decisionBattleAction(const JsonNode & battle);
 	JsonNode chatBattleAction(const JsonNode & battle, const std::vector<BattleChoice> & choices);
 
 	JsonNode systemMessage(const std::string & text) const;
 	JsonNode userMessage(const std::string & text) const;
 	void say(const std::string & text);
+	/// Whether a human plays in this game; the prompts promise that other players do not see the intent
+	bool humanPlays() const;
 	void addEvent(const std::string & text);
 	void saveMemory();
 	void loadMemory();

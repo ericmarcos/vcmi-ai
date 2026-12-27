@@ -234,41 +234,264 @@ std::vector<BattleChoice> spellChoices(const JsonNode & battle, const UnitMap & 
 
 }
 
-std::vector<BattleChoice> pruneBattleOptions(const JsonNode & battle, size_t maxChoices)
+namespace
 {
-	std::map<int64_t, const JsonNode *> units;
+/// The units of a battle message, and the choices the lists of that message stand for
+struct BattleView
+{
+	const JsonNode & battle;
+	UnitMap units; ///< corpses included
 	const JsonNode * active = nullptr;
-	std::vector<const JsonNode *> enemies;
-	for(const auto & unit : battle["units"].Vector())
+	std::vector<const JsonNode *> enemies; ///< without turrets
+	int myPos = -1;
+	int backOffset = 0;
+
+	explicit BattleView(const JsonNode & message)
+		: battle(message)
 	{
-		units[unit["id"].Integer()] = &unit;
-		if(unit["id"].Integer() == battle["active"].Integer())
-			active = &unit;
-		if(!unit["mine"].Bool() && !unit["turret"].Bool())
-			enemies.push_back(&unit);
+		for(const auto & unit : battle["units"].Vector())
+		{
+			units[unit["id"].Integer()] = &unit;
+			if(unit["id"].Integer() == battle["active"].Integer())
+				active = &unit;
+			if(!unit["mine"].Bool() && !unit["turret"].Bool())
+				enemies.push_back(&unit);
+		}
+		for(const auto & corpse : battle["corpses"].Vector())
+			units[corpse["id"].Integer()] = &corpse;
+		if(active)
+		{
+			myPos = static_cast<int>((*active)["pos"].Integer());
+			if(!(*active)["back_hex"].isNull())
+				backOffset = static_cast<int>((*active)["back_hex"].Integer()) - myPos;
+		}
 	}
-	const int myPos = active ? static_cast<int>((*active)["pos"].Integer()) : -1;
-	for(const auto & corpse : battle["corpses"].Vector())
-		units[corpse["id"].Integer()] = &corpse;
-	const int backOffset = active && !(*active)["back_hex"].isNull() ? static_cast<int>((*active)["back_hex"].Integer()) - myPos : 0;
-	auto nearestEnemy = [&](int hex)
+
+	int nearestEnemy(int hex) const
 	{
 		int best = 1000;
 		for(const auto * enemy : enemies)
 			best = std::min(best, separation(hex, backOffset, *enemy));
 		return best;
+	}
+
+	BattleChoice shot(int64_t target) const
+	{
+		BattleChoice choice;
+		choice.id = "shoot:" + std::to_string(target);
+		choice.description = "shoot " + label(units, target) + previewText(battle["shot_previews"][std::to_string(target)]);
+		choice.reply["type"].String() = "shoot";
+		choice.reply["target"].Integer() = target;
+		return choice;
+	}
+
+	BattleChoice melee(int64_t target, int from, const JsonNode & preview) const
+	{
+		BattleChoice choice;
+		choice.id = "melee:" + std::to_string(target) + ":" + std::to_string(from);
+		choice.description = "attack " + label(units, target) + (from == myPos ? " without moving" : " from " + location(from)) + previewText(preview);
+		choice.reply["type"].String() = "melee";
+		choice.reply["target"].Integer() = target;
+		choice.reply["from"].Integer() = from;
+		return choice;
+	}
+
+	BattleChoice move(int hex) const
+	{
+		BattleChoice choice;
+		choice.id = "move:" + std::to_string(hex);
+		choice.description = "move to " + location(hex) + ", nearest enemy " + std::to_string(nearestEnemy(hex)) + " hexes";
+		choice.reply["type"].String() = "move";
+		choice.reply["hex"].Integer() = hex;
+		return choice;
+	}
+
+	/// Wait, defend, retreat and surrender, as far as the battle allows them
+	std::vector<BattleChoice> others() const
+	{
+		std::vector<BattleChoice> result;
+		auto add = [&](const std::string & type, const std::string & description)
+		{
+			BattleChoice choice;
+			choice.id = type;
+			choice.description = description;
+			choice.reply["type"].String() = type;
+			result.push_back(choice);
+		};
+		if(battle["can_wait"].Bool())
+			add("wait", "wait (act later this round)");
+		add("defend", "defend (stay, +defense this round)");
+		if(battle["can_retreat"].Bool())
+			add("retreat", "retreat (the hero flees and loses this army)");
+		if(battle["can_surrender"].Bool())
+			add("surrender", "surrender for " + std::to_string(battle["surrender_cost"].Integer()) + " gold (keep the army)");
+		return result;
+	}
+
+	/// Enemies, without the one just killed, whose speed covers the distance to an attack on the active unit at this hex; obstacles not counted
+	std::string enemiesInRange(int hex, int64_t killed = -1) const
+	{
+		std::string ids;
+		for(const auto * enemy : enemies)
+			if((*enemy)["id"].Integer() != killed && separation(hex, backOffset, *enemy) - 1 <= (*enemy)["speed"].Integer())
+				ids += " #" + std::to_string((*enemy)["id"].Integer());
+		return ids.empty() ? "; beyond every enemy's speed" : "; within the speed of enemy" + ids;
+	}
+
+	bool surelyKills(int64_t target, const JsonNode & preview) const
+	{
+		const auto unit = units.find(target);
+		return !preview.isNull() && unit != units.end() && (*unit->second)["count"].isNumber() && preview["kills_min"].Integer() >= (*unit->second)["count"].Integer();
+	}
+
+	/// Whether an attack with this preview kills every creature of the target
+	std::string killsAll(int64_t target, const JsonNode & preview) const
+	{
+		const auto unit = units.find(target);
+		if(preview.isNull() || unit == units.end() || !(*unit->second)["count"].isNumber())
+			return {};
+		return surelyKills(target, preview) ? "; kills the whole stack" : preview["kills_max"].Integer() >= (*unit->second)["count"].Integer() ? "; can kill the whole stack" : "";
+	}
+};
+}
+
+BattleMenu buildBattleMenu(const JsonNode & battle, size_t maxOptions)
+{
+	const BattleView view(battle);
+	const size_t pageSize = std::max<size_t>(maxOptions, 2);
+	BattleMenu menu;
+	struct Group
+	{
+		std::string id;
+		std::string description;
+		std::vector<BattleChoice> choices;
 	};
+	std::vector<Group> groups;
+
+	for(const auto & target : battle["ranged"].Vector())
+	{
+		BattleChoice choice = view.shot(target.Integer());
+		choice.description += view.killsAll(target.Integer(), battle["shot_previews"][std::to_string(target.Integer())]);
+		groups.push_back({choice.id, choice.description, {choice}});
+	}
+
+	std::map<int64_t, std::vector<const JsonNode *>> attacks;
+	for(const auto & entry : battle["melee"].Vector())
+		attacks[entry["target"].Integer()].push_back(&entry);
+	for(auto & [target, entries] : attacks)
+	{
+		std::ranges::sort(entries, {}, [](const JsonNode * entry){ return (*entry)["from"].Integer(); });
+		Group group;
+		group.id = "attack:" + std::to_string(target);
+		JsonNode range = (*entries.front())["preview"];
+		for(const auto * entry : entries)
+		{
+			const int from = static_cast<int>((*entry)["from"].Integer());
+			const JsonNode & preview = (*entry)["preview"];
+			for(const std::string field : {"damage", "kills", "retaliation"})
+			{
+				range[field + "_min"].Integer() = std::min(range[field + "_min"].Integer(), preview[field + "_min"].Integer());
+				range[field + "_max"].Integer() = std::max(range[field + "_max"].Integer(), preview[field + "_max"].Integer());
+			}
+			BattleChoice choice = view.melee(target, from, preview);
+			choice.description += view.killsAll(target, preview) + view.enemiesInRange(from, view.surelyKills(target, preview) ? target : -1);
+			group.choices.push_back(std::move(choice));
+		}
+		group.description = "attack " + label(view.units, target) + " from one of " + std::to_string(entries.size()) + " hexes" + previewText(range);
+		groups.push_back(std::move(group));
+	}
+
+	for(const bool creature : {false, true})
+	{
+		for(const auto & spell : battle[creature ? "unit_spells" : "spells"].Vector())
+		{
+			JsonNode single = battle;
+			single["spells"].Vector().clear();
+			single["unit_spells"].Vector().clear();
+			single[creature ? "unit_spells" : "spells"].Vector().push_back(spell);
+			Group group;
+			group.id = (creature ? "unit_cast:" : "cast:") + std::to_string(spell["id"].Integer());
+			group.choices = spellChoices(single, view.units, pageSize);
+			if(group.choices.empty())
+				continue;
+			const auto name = creature && spell["id"].Integer() == -1 ? "random beneficial spell" : decisionKey(spell["name"].String());
+			group.description = (creature ? "unit casts " + name : "hero casts " + name + " (" + std::to_string(spell["cost"].Integer()) + " mana)")
+				+ ", " + std::to_string(group.choices.size()) + " targets";
+			int64_t damage = 0;
+			int64_t kills = 0;
+			for(const auto & target : spell["targets"].Vector())
+			{
+				damage = std::max(damage, target["damage"].Integer());
+				kills = std::max(kills, target["kills"].Integer());
+			}
+			if(damage > 0)
+				group.description += ", est. up to " + std::to_string(damage) + " dmg, " + std::to_string(kills) + " kills";
+			groups.push_back(std::move(group));
+		}
+	}
+
+	std::vector<int> hexes;
+	for(const auto & hex : battle["moves"].Vector())
+		hexes.push_back(static_cast<int>(hex.Integer()));
+	std::ranges::sort(hexes);
+	for(size_t start = 0; start < hexes.size(); start += pageSize)
+	{
+		const size_t end = std::min(start + pageSize, hexes.size());
+		Group group;
+		group.id = "moves:p" + std::to_string(start / pageSize + 1);
+		group.description = "move without attacking to one of " + std::to_string(end - start) + " hexes, " + location(hexes[start]) + " through " + location(hexes[end - 1]);
+		for(size_t i = start; i < end; ++i)
+		{
+			BattleChoice choice = view.move(hexes[i]);
+			choice.description += view.enemiesInRange(hexes[i]);
+			group.choices.push_back(std::move(choice));
+		}
+		groups.push_back(std::move(group));
+	}
+
+	for(const auto & choice : view.others())
+		groups.push_back({choice.id, choice.description, {choice}});
+
+	for(const auto & group : groups)
+	{
+		std::vector<AiRouter::DecisionOption> options;
+		for(const auto & choice : group.choices)
+		{
+			options.push_back({choice.id, choice.description});
+			menu.choices.emplace(choice.id, choice);
+		}
+		menu.options.insert(menu.options.end(), options.begin(), options.end());
+		if(options.size() == 1)
+			menu.groups.push_back(options.front()); // the second question is skipped
+		else
+		{
+			menu.groups.push_back({group.id, group.description});
+			menu.groupOptions[group.id] = std::move(options);
+		}
+	}
+	if(menu.options.size() <= pageSize)
+	{
+		menu.groups.clear();
+		menu.groupOptions.clear();
+	}
+	else
+		menu.options.clear();
+	return menu;
+}
+
+std::vector<BattleChoice> pruneBattleOptions(const JsonNode & battle, size_t maxChoices)
+{
+	const BattleView view(battle);
+	const auto & units = view.units;
+	const auto & enemies = view.enemies;
+	const auto * active = view.active;
+	const int myPos = view.myPos;
+	const int backOffset = view.backOffset;
+	auto nearestEnemy = [&](int hex){ return view.nearestEnemy(hex); };
 
 	std::vector<BattleChoice> shots;
 	for(const auto & target : battle["ranged"].Vector())
-	{
-		BattleChoice choice;
-		choice.id = "shoot:" + std::to_string(target.Integer());
-		choice.description = "shoot " + label(units, target.Integer()) + previewText(battle["shot_previews"][std::to_string(target.Integer())]);
-		choice.reply["type"].String() = "shoot";
-		choice.reply["target"].Integer() = target.Integer();
-		shots.push_back(choice);
-	}
+		shots.push_back(view.shot(target.Integer()));
 
 	// Melee: per target, the unit's own hex if it can attack from there, and the two nearest other hexes
 	std::vector<BattleChoice> melee;
@@ -291,53 +514,12 @@ std::vector<BattleChoice> pruneBattleOptions(const JsonNode & battle, size_t max
 		});
 		const size_t keep = hexes.front() == myPos ? 3 : 2;
 		for(size_t i = 0; i < hexes.size() && i < keep; ++i)
-		{
-			BattleChoice choice;
-			choice.id = "melee:" + std::to_string(target) + ":" + std::to_string(hexes[i]);
-			choice.description = "attack " + label(units, target) + (hexes[i] == myPos ? " without moving" : " from " + location(hexes[i]))
-				+ previewText(*previews.at({target, hexes[i]}));
-			choice.reply["type"].String() = "melee";
-			choice.reply["target"].Integer() = target;
-			choice.reply["from"].Integer() = hexes[i];
-			melee.push_back(choice);
-		}
+			melee.push_back(view.melee(target, hexes[i], *previews.at({target, hexes[i]})));
 	}
 
 	auto spells = spellChoices(battle, units, maxChoices);
 
-	std::vector<BattleChoice> others;
-	if(battle["can_wait"].Bool())
-	{
-		BattleChoice choice;
-		choice.id = "wait";
-		choice.description = "wait (act later this round)";
-		choice.reply["type"].String() = "wait";
-		others.push_back(choice);
-	}
-	{
-		BattleChoice choice;
-		choice.id = "defend";
-		choice.description = "defend (stay, +defense this round)";
-		choice.reply["type"].String() = "defend";
-		others.push_back(choice);
-	}
-	if(battle["can_retreat"].Bool())
-	{
-		BattleChoice choice;
-		choice.id = "retreat";
-		choice.description = "retreat (the hero flees and loses this army)";
-		choice.reply["type"].String() = "retreat";
-		others.push_back(choice);
-	}
-
-	if(battle["can_surrender"].Bool())
-	{
-		BattleChoice choice;
-		choice.id = "surrender";
-		choice.description = "surrender for " + std::to_string(battle["surrender_cost"].Integer()) + " gold (keep the army)";
-		choice.reply["type"].String() = "surrender";
-		others.push_back(choice);
-	}
+	std::vector<BattleChoice> others = view.others();
 
 	std::vector<int> moves;
 	for(const auto & hex : battle["moves"].Vector())
@@ -404,14 +586,7 @@ std::vector<BattleChoice> pruneBattleOptions(const JsonNode & battle, size_t max
 	}
 	std::vector<BattleChoice> moveChoices;
 	for(int hex : movesKept)
-	{
-		BattleChoice choice;
-		choice.id = "move:" + std::to_string(hex);
-		choice.description = "move to " + location(hex) + ", nearest enemy " + std::to_string(nearestEnemy(hex)) + " hexes";
-		choice.reply["type"].String() = "move";
-		choice.reply["hex"].Integer() = hex;
-		moveChoices.push_back(choice);
-	}
+		moveChoices.push_back(view.move(hex));
 
 	// When they do not fit, the kinds take turns; the result is listed kind by kind
 	const std::array<std::vector<BattleChoice> *, 5> kinds = {&shots, &melee, &spells, &others, &moveChoices};
@@ -438,7 +613,7 @@ std::vector<BattleChoice> pruneBattleOptions(const JsonNode & battle, size_t max
 	return result;
 }
 
-std::string describeBattleUnits(const JsonNode & battle)
+std::string describeBattleField(const JsonNode & battle, std::map<int64_t, char> * symbols)
 {
 	std::array<char, GameConstants::BFIELD_SIZE> grid;
 	grid.fill('-');
@@ -455,15 +630,15 @@ std::string describeBattleUnits(const JsonNode & battle)
 	const std::string friendly = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 	const std::string hostile = "1234567890abcdefghijklmnopqrstuvwxyz";
 	size_t own = 0, enemy = 0;
-	std::string units;
 	std::map<int, char> sideTowers;
-	auto ammo = [](int64_t left) { return left < 0 ? std::string("unlimited") : std::to_string(left); };
 	for(const auto & unit : battle["units"].Vector())
 	{
 		const bool mine = unit["mine"].Bool();
-		const auto & symbols = mine ? friendly : hostile;
+		const auto & letters = mine ? friendly : hostile;
 		const size_t index = mine ? own++ : enemy++;
-		const char symbol = index < symbols.size() ? symbols[index] : '?';
+		const char symbol = index < letters.size() ? letters[index] : '?';
+		if(symbols)
+			(*symbols)[unit["id"].Integer()] = symbol;
 		if(unit["turret"].Bool())
 		{
 			const BattleHex hex(static_cast<si16>(unit["tower_hex"].Integer()));
@@ -476,6 +651,34 @@ std::string describeBattleUnits(const JsonNode & battle)
 			mark(unit["pos"].Integer(), symbol);
 		if(unit["double_wide"].Bool())
 			mark(unit["back_hex"].Integer(), symbol);
+	}
+
+	std::string text = " y   1       5         10        15 x\n";
+	for(int y = 0; y < GameConstants::BFIELD_HEIGHT; ++y)
+	{
+		text += (y < 10 ? " " : "") + std::to_string(y) + (y % 2 ? " " : "  ");
+		for(int x = 1; x < GameConstants::BFIELD_WIDTH - 1; ++x)
+		{
+			text += ' ';
+			text += grid[BattleHex(x, y).toInt()];
+		}
+		if(auto tower = sideTowers.find(y); tower != sideTowers.end())
+			text += std::string(" | ") + tower->second;
+		text += "\n";
+	}
+	return text;
+}
+
+std::string describeBattleUnits(const JsonNode & battle)
+{
+	std::map<int64_t, char> symbols;
+	const std::string field = describeBattleField(battle, &symbols);
+	std::string units;
+	auto ammo = [](int64_t left) { return left < 0 ? std::string("unlimited") : std::to_string(left); };
+	for(const auto & unit : battle["units"].Vector())
+	{
+		const bool mine = unit["mine"].Bool();
+		const char symbol = symbols.at(unit["id"].Integer());
 		units += std::string(1, symbol) + (mine ? " mine #" : " enemy #") + std::to_string(unit["id"].Integer()) + " " + unitName(unit)
 			+ ", " + unitPosition(unit);
 		if(unit["double_wide"].Bool())
@@ -502,19 +705,7 @@ std::string describeBattleUnits(const JsonNode & battle)
 	for(const auto & id : battle["turn_order"].Vector())
 		text += " #" + std::to_string(id.Integer());
 	text += "\n" + heroLine(battle["hero"], true) + heroLine(battle["enemy_hero"], false);
-	text += " y   1       5         10        15 x\n";
-	for(int y = 0; y < GameConstants::BFIELD_HEIGHT; ++y)
-	{
-		text += (y < 10 ? " " : "") + std::to_string(y) + (y % 2 ? " " : "  ");
-		for(int x = 1; x < GameConstants::BFIELD_WIDTH - 1; ++x)
-		{
-			text += ' ';
-			text += grid[BattleHex(x, y).toInt()];
-		}
-		if(auto tower = sideTowers.find(y); tower != sideTowers.end())
-			text += std::string(" | ") + tower->second;
-		text += "\n";
-	}
+	text += field;
 	std::string corpses;
 	for(const auto & corpse : battle["corpses"].Vector())
 		corpses += (corpse["mine"].Bool() ? "mine #" : "enemy #") + std::to_string(corpse["id"].Integer()) + " "

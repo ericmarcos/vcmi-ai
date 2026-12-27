@@ -955,7 +955,7 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 		offered.insert("move");
 
 	// Actions the state's own fields allow
-	std::map<std::string, std::set<std::string>> allowedText; // string values of "resource" and "artifact" parameters
+	std::map<std::string, std::set<std::string>> allowedText; // string values of "resource", "artifact" and "player" parameters
 	auto allow = [&](const std::string & type, const std::string & parameter, int64_t value)
 	{
 		offered.insert(type);
@@ -1057,6 +1057,14 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 			for(const auto & [bought, rate] : rates.Struct())
 				allowedText["trade_resources.buy"].insert(bought);
 		}
+		for(const auto & player : market["send_to"].Vector())
+			for(const auto & [resource, amount] : state["resources"].Struct())
+				if(amount.Integer() > 0)
+				{
+					allow("send_resources", "market", market["id"].Integer());
+					allowedText["send_resources.player"].insert(player.String());
+					allowedText["send_resources.resource"].insert(resource);
+				}
 	}
 
 	JsonNode tools;
@@ -1169,7 +1177,7 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 				for(const std::string value : {"give", "take", "none"})
 					property["enum"].Vector().emplace_back(value);
 			}
-			else if(parameter.kind == "resource" || parameter.kind == "artifact")
+			else if(parameter.kind == "resource" || parameter.kind == "artifact" || parameter.kind == "player")
 			{
 				property["type"].String() = "string";
 				auto values = allowedText.find(key);
@@ -1337,11 +1345,11 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 			}
 			action[parameter.name].String() = value.String();
 		}
-		else if(parameter.kind == "resource" || parameter.kind == "artifact")
+		else if(parameter.kind == "resource" || parameter.kind == "artifact" || parameter.kind == "player")
 		{
 			if(!value.isString() || value.String().empty())
 			{
-				step.error = "'" + parameter.name + "' must be " + (parameter.kind == "resource" ? "a resource" : "an artifact") + " name";
+				step.error = "'" + parameter.name + "' must be " + (parameter.kind == "resource" ? "a resource name" : parameter.kind == "artifact" ? "an artifact name" : "a player colour");
 				return step;
 			}
 			action[parameter.name].String() = value.String();
@@ -1579,7 +1587,8 @@ std::string heroMovedText(const JsonNode & event)
 	return text;
 }
 
-/// A tool parameter name made of a creature key
+}
+
 std::string parameterName(const std::string & key)
 {
 	std::string name = shortKey(key);
@@ -1587,7 +1596,6 @@ std::string parameterName(const std::string & key)
 		if(!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-')
 			c = '_';
 	return name;
-}
 }
 
 std::string eventText(const JsonNode & event)

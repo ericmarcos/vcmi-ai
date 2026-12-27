@@ -26,6 +26,8 @@ Model names steer the behaviour, so one server covers success and failure paths:
   error/...    HTTP 500 with an OpenAI-style error body
   slow/...     waits --slow-seconds before answering (timeout and cancellation tests)
   refuse/...   decision APIs answer with a refusal
+  refuseorder/...   /v1/decisions refuses a question until it is asked with its options in another order
+  cached/...   /v1/decisions reports half of the input tokens as cache reads and a quarter as cache writes
   nocost/...   no x-litellm-response-cost header (cost must be estimated)
   badjson/...  a 200 response that is not JSON
 Decisions pick the first option, or the option whose value contains "end_turn" if --prefer-end-turn;
@@ -541,15 +543,23 @@ class Handler(BaseHTTPRequestHandler):
             values = [c["value"] for c in choices]
             if len(set(map(json.dumps, values))) != len(values):
                 return self._error(400, "choice values must be unique")
+            if model.startswith("refuseorder/"):
+                asked = json.dumps([body.get("input"), sorted(map(json.dumps, values))])
+                with self.server.lock:
+                    if self.server.first_orders.setdefault(asked, values) == values:
+                        answers.append({"type": "refusal", "name": q.get("name")})
+                        continue
             pick = self._pick(values)
             confidence = self._confidence()
             answers.append({"type": "choice", "name": q.get("name"), "choice": pick, "confidence": confidence,
                             "probabilities": [{"value": v, "probability": confidence if v == pick else (1 - confidence) / (len(values) - 1)}
                                               for v in values]})
         input_tokens = tokens_of(body.get("input")) + tokens_of(questions)
+        cached = model.startswith("cached/")
         reply = {"model": model, "answers": answers,
                  "usage": {"input_tokens": input_tokens,
-                           "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                           "input_tokens_details": {"cached_tokens": input_tokens // 2 if cached else 0,
+                                                    "cache_write_tokens": input_tokens // 4 if cached else 0},
                            "output_tokens": 0, "output_tokens_details": {"reasoning_tokens": 0},
                            "total_tokens": input_tokens}}
         headers = self._cost_headers(model, input_tokens * 1e-07) if self.server.args.decision_cost_header else {}
@@ -626,6 +636,7 @@ def main() -> int:
     server.requests = []
     server.last_anthropic_prefix = None
     server.counter = 0
+    server.first_orders = {}
     server.replay = load_replay(args.replay) if args.replay else {}
     server.request_log = open(args.request_log, "a", encoding="utf-8") if args.request_log else None
     url = f"http://{args.host}:{server.server_address[1]}"

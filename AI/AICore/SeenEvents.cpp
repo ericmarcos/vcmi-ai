@@ -161,6 +161,8 @@ void SeenEvents::ownerChanging(const SetObjectProperty & property)
 	event["type"].String() = "owner_changed";
 	event["id"].Integer() = object->id.getNum();
 	event["object"].String() = object->getObjectName().toString(&view.texts());
+	event["object_type"].String() = object->getTypeName();
+	event["object_subtype"].String() = object->getSubtypeName();
 	event["pos"] = tileToJson(object->visitablePos());
 	// The new flag shows only where the player sees the object
 	if(cc.isVisible(object->visitablePos()))
@@ -178,9 +180,15 @@ void SeenEvents::battleEnded(const CPlayerBattleCallback & battle, const BattleR
 	event["type"].String() = "battle";
 	event["pos"] = tileToJson(battle.getBattle()->getLocation());
 	if(const auto * hero = battle.battleGetMyHero())
+	{
 		event["hero"].String() = view.texts().translate(hero->getNameTextID());
+		event["hero_id"].Integer() = hero->id.getNum();
+	}
 	if(const auto * town = battle.battleGetDefendedTown())
+	{
 		event["town"].String() = town->getObjectName().toString(&view.texts());
+		event["town_id"].Integer() = town->id.getNum();
+	}
 	event["enemy_player"].String() = colourName(battle.sideToPlayer(other));
 	if(battle.battleHasHero(other))
 		event["enemy_hero"].String() = battle.battleGetEnemyHero().name.toString(&view.texts());
@@ -209,6 +217,7 @@ void SeenEvents::message(const std::string & text, const std::vector<Component> 
 	JsonNode event;
 	event["type"].String() = "message";
 	event["text"].String() = plain;
+	event["game_text"].String() = GameReference::gameEventText(text);
 	event["components"].Vector();
 	for(const auto & component : components)
 		event["components"].Vector().emplace_back(componentLabel(component));

@@ -38,6 +38,7 @@ class DLL_EXPORT CoreAdventureAI : public CAdventureAI
 	std::unique_ptr<ActionExecutor> executor;
 	std::unique_ptr<SeenEvents> seen;
 	ObjectInstanceID visitingHero; ///< our hero visiting an object now, for the dialogs of the visit; network thread only
+	ObjectInstanceID visitedObject; ///< the object visitingHero visits; network thread only
 	JsonNode lastBattleResult;
 	JsonNode spellView;
 

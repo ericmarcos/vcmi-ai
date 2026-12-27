@@ -2,7 +2,7 @@
 // Edit and restart the game to tune them; no rebuild needed. See docs/ai/PLAN-ai-opponents.md (W6, D10).
 // "version" goes into every transcript line, so change it whenever a prompt or template changes.
 {
-	"version" : "chat-v20",
+	"version" : "chat-v25",
 
 	"prompts" : {
 		"rules" : "config/ai/prompts/rules.txt",
@@ -14,6 +14,7 @@
 		"battle" : "config/ai/prompts/chat-battle.txt",
 		"decisionContext" : "config/ai/prompts/decision-context.txt",
 		"decisionBattleContext" : "config/ai/prompts/decision-battle-context.txt",
+		"decisionDialogContext" : "config/ai/prompts/decision-dialog-context.txt",
 		// With limits.autoMaps 1 only: the automatic maps in "system", and the adventure map of decision models in "decisionContext"
 		"autoMapsRule" : "config/ai/prompts/auto-maps.txt",
 		"decisionMapRule" : "config/ai/prompts/decision-map.txt"
@@ -48,17 +49,18 @@
 		"battleRatioToEngage" : 1.0, // chat models: a move onto an army stronger than this times the hero's needs accept_battle
 
 		// Decision models (W7)
-		"decisionsPerTurn" : 30,       // single decisions per turn on the adventure map, then the turn ends
-		"decisionOptions" : 40,        // adventure options offered per decision
+		"decisionsPerTurn" : 60,       // single decisions per turn on the adventure map, then the turn ends
+		"decisionOptions" : 64,        // adventure options offered per decision; longer groups are split into pages
 		"decisionTwoStep" : 1,         // 1 = pick the kind of action first (a hero, a town's building, recruiting...), then one action of it
-		"decisionBattleOptions" : 32,  // battle options offered per unit turn, after pruning
+		"decisionBattleOptions" : 64,  // battle options offered in one question; when there are more, the kind of action is asked first
+		"decisionShuffle" : 1,         // 1 = list the options in an order set by the player, day and step; 0 = grouped by kind
 		// Times a uniform pick (1 / options): below it VCMI plays the step (the scripted policy, BattleAI, or the chat model
 		// in composites). 0 = the model's pick always plays, so results measure the model alone
 		"decisionMinConfidence" : 0,
 		"battleCallTimeoutS" : 10      // timeout of one battle call (decision, or chat model in battle mode)
 	},
 
-	// Show each turn's intent in the in-game chat (also written to the transcript)
+	// Show each turn's intent in the in-game chat when no human plays (always written to the transcript)
 	"chatMessages" : true,
 
 	// One line per item of a turn summary; {field} is replaced by the item's value
@@ -85,7 +87,7 @@
 
 	// Descriptions of the tools chat models call; the parameters come from the game's action definitions
 	"tools" : {
-		"note" : "The intent of this day in one plain sentence (shown to the other players) and your notes for later days. Notes replace the previous ones; only they carry over to the next day. Takes no action.",
+		"note" : "The intent of this day in one plain sentence and your notes for later days. Both are private: the other players do not see them. Notes replace the previous ones; only they carry over to the next day. Takes no action.",
 		"move_accept_battle" : "true to let this move start a battle against an army stronger than the hero's: a monster, an enemy hero or a town on the destination, or a visible monster that attacks the hero from a neighbouring tile on the way. Without it such a move is skipped. A guard against mistakes, not a rule of the game",
 		"lookup" : "The game's data on a creature, spell, skill, artifact or building: a creature's stats, abilities, cost and upgrades; a spell's mana cost and effect at each school level; a skill's or artifact's effects; a building's cost, effects, whether it is built, its unbuilt requirements and their costs, and what requires it; with name \"all\", the next unbuilt building in each town hall box with its cost and direct requirements. Use it when you need more information about something the summary names, such as the creatures of an army you might fight, a spell you might cast or a building you might build. With a tavern, kind thieves_guild shows the rankings of the players in the Thieves' Guild window; each tavern you own shows more of them. Takes no action.",
 		"get_map" : "A window of your map as text, one character per tile (the symbols are in the system message). With x0, y0, x1, y1 (inclusive, clamped to the map) and z, that rectangle; without bounds, the area around your first hero, or the whole level on maps of at most 60x60. z is required with bounds on maps with more than one level. Shows what you have explored, as it is now. Takes no action.",
