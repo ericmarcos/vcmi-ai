@@ -59,6 +59,10 @@ public:
 	/// The battles a route starts that the player can foresee: per battle step on an explored tile, its tile, day and the
 	/// visible monsters, heroes and towns it is fought against, each fought once, with id, type, pos and strength as seen
 	JsonNode routeBattles(const std::vector<RouteStep> & route) const;
+	/// Adds "forecast" to the battles of a route, in the order they are fought and with the army left after each: one entry when
+	/// the counts are known, else one against the fewest and one against the most creatures shown. Stops at an army that is
+	/// not visible, at a town with walls and after a battle that may be lost
+	void forecastBattles(const CGHeroInstance * hero, JsonNode & foes) const;
 	/// The rankings of the Thieves' Guild window of our towns' taverns, as far as the number of taverns we own opens it
 	JsonNode describeThievesGuild() const;
 };

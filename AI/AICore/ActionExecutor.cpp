@@ -169,6 +169,10 @@ const std::vector<ActionDefinition> & ActionExecutor::definitions()
 			"Sells whole lots of sell at the market's rate until at least amount of buy is bought, or as many lots as we have.",
 			{{"market", "object", true, "id of the town or market"}, {"sell", "resource", true, "resource to sell"},
 			 {"buy", "resource", true, "resource to buy"}, {"amount", "count", true, "how much of buy to get"}}},
+		{"send_resources", "Send resources to another player from a marketplace of our towns, or from a market one of our heroes stands on. "
+			"The player gets all of them and is told who sent them.",
+			{{"market", "object", true, "id of the town or market"}, {"player", "player", true, "colour of the player who gets them"},
+			 {"resource", "resource", true, "resource to send"}, {"amount", "count", true, "how much to send; at most what we have"}}},
 		{"upgrade_creature", "Upgrade a whole stack of one of our heroes or towns where the game allows it "
 			"(a town with the upgraded dwelling built, or a Hill Fort the hero stands on).",
 			{{"army", "army", true, "id of our hero or town"}, {"slot", "slot", true, "army slot of the stack"},
@@ -236,6 +240,11 @@ std::string ActionExecutor::checkShape(const JsonNode & action)
 		{
 			if(!value.isString() || value.String().empty())
 				return "'" + parameter.name + "' must be " + (parameter.kind == "resource" ? "a resource" : "an artifact") + " key";
+		}
+		else if(parameter.kind == "player")
+		{
+			if(!value.isString() || value.String().empty())
+				return "'" + parameter.name + "' must be a player colour";
 		}
 		else if(!value.isNumber() || !(value.Float() >= std::numeric_limits<int32_t>::min() && value.Float() <= std::numeric_limits<int32_t>::max())
 			|| std::trunc(value.Float()) != value.Float())
@@ -389,6 +398,17 @@ std::vector<std::pair<const IMarket *, const CGHeroInstance *>> ActionExecutor::
 				continue;
 			result.emplace_back(market, hero);
 		}
+	return result;
+}
+
+std::vector<PlayerColor> ActionExecutor::giftRecipients(const CCallback & cc, const IMarket & market)
+{
+	std::vector<PlayerColor> result;
+	if(!market.allowsTrade(EMarketMode::RESOURCE_PLAYER))
+		return result;
+	for(const auto & color : PlayerColor::ALL_PLAYERS())
+		if(color != *cc.getPlayerID() && cc.getPlayerStatus(color) == EPlayerStatus::INGAME)
+			result.push_back(color);
 	return result;
 }
 
@@ -920,7 +940,7 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 		return okResult();
 	}
 
-	if(type == "trade_resources")
+	if(type == "trade_resources" || type == "send_resources")
 	{
 		const auto objectID = ObjectInstanceID(static_cast<int32_t>(action["market"].Integer()));
 		const IMarket * market = nullptr;
@@ -934,6 +954,23 @@ JsonNode ActionExecutor::execute(const JsonNode & action, bool & endTurn)
 			}
 		if(!market)
 			return errorResult("no market there: use one of our towns with a marketplace, or a market one of our heroes stands on");
+		if(type == "send_resources")
+		{
+			const auto recipients = giftRecipients(cc, *market);
+			const auto recipient = std::ranges::find_if(recipients, [&](const PlayerColor & color){ return color.toString() == action["player"].String(); });
+			if(recipient == recipients.end())
+				return errorResult("this market can't send resources to that player");
+			const auto resource = resourceByKey(action["resource"].String());
+			if(!resource)
+				return errorResult("unknown resource; use wood, mercury, ore, sulfur, crystal, gems or gold");
+			const int64_t amount = action["amount"].Integer();
+			if(const int64_t have = cc.getResourceAmount()[*resource]; amount > have)
+				return errorResult("we have " + std::to_string(have) + " " + action["resource"].String());
+			cc.trade(objectID, EMarketMode::RESOURCE_PLAYER, TradeItemSell(*resource), TradeItemBuy(*recipient), static_cast<ui32>(amount), trader);
+			auto result = okResult();
+			result["sent"].Integer() = amount;
+			return result;
+		}
 		const auto sell = resourceByKey(action["sell"].String());
 		const auto buy = resourceByKey(action["buy"].String());
 		if(!sell || !buy)

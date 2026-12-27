@@ -14,6 +14,7 @@ Time
 Resources
 - Gold, wood, ore, mercury, sulfur, crystal and gems pay for buildings, creatures and heroes.
 - Towns produce gold every day; how much depends on the town's hall. A mine produces its resource every day for the player whose flag is on it. Resource piles and treasure are picked up once.
+- At a marketplace a player can trade resources at the market's rates, or send resources to another player.
 
 Heroes and armies
 - A hero carries an army of up to 7 creature stacks. A hero cannot travel without at least one creature.

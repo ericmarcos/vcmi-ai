@@ -13,6 +13,7 @@
 #ifdef ENABLE_LIBCURL
 
 #include "AiHttp.h"
+#include "DirectChatClients.h"
 #include "../network/HttpClient.h"
 
 namespace AiRouter
@@ -188,7 +189,10 @@ DecisionResponse OpenAiDecisionsClient::decide(const DecisionRequest & request) 
 	if(routerCost(response, result.usage.costUsd))
 		result.usage.costReported = true;
 	else
-		result.usage.costUsd = std::max<int64_t>(0, result.usage.inputTokens - result.usage.cachedInputTokens) * inputCostPerToken;
+	{
+		const TokenPrices prices{inputCostPerToken, 0, inputCostPerToken * CACHE_WRITE_PRICE, inputCostPerToken * CACHE_READ_PRICE};
+		result.usage.costUsd = prices.cost(result.usage, static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cache_write_tokens"])));
+	}
 
 	result.ok = false;
 	if(!reply["answers"].isVector() || reply["answers"].Vector().empty())

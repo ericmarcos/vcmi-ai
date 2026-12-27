@@ -151,6 +151,31 @@ void addTradeOptions(JsonNode & options, const JsonNode & state)
 }
 
 /// Resources (all, half or one) sent to each player a market can send them to
+void addGiftOptions(JsonNode & options, const JsonNode & state)
+{
+	for(const auto & market : state["markets"].Vector())
+	{
+		for(const auto & player : market["send_to"].Vector())
+		{
+			for(const auto & [resource, have] : state["resources"].Struct())
+			{
+				for(const int64_t amount : amountChoices(have.Integer()))
+				{
+					JsonNode option;
+					option["type"].String() = "send_resources";
+					option["market"] = market["id"];
+					option["player"] = player;
+					option["resource"].String() = resource;
+					option["amount"].Integer() = amount;
+					option["id"].String() = "send:m" + std::to_string(market["id"].Integer()) + ":" + player.String() + ":" + resource + ":n" + std::to_string(amount);
+					option["desc"].String() = "Send " + std::to_string(amount) + " " + resource + " to " + player.String();
+					options.Vector().push_back(std::move(option));
+				}
+			}
+		}
+	}
+}
+
 /// Splits half of a stack or one creature into a free slot, and dismisses a stack. A hero keeps its last stack
 void addStackOptions(JsonNode & options, const JsonNode & armyID, const JsonNode & army, bool isHero)
 {
@@ -631,6 +656,7 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 	}
 
 	addTradeOptions(options, state);
+	addGiftOptions(options, state);
 	JsonNode endTurn;
 	endTurn["id"].String() = "end_turn";
 	endTurn["type"].String() = "end_turn";

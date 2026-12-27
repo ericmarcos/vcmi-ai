@@ -23,6 +23,7 @@ class BuildingID;
 class CreatureID;
 class ArtifactID;
 class ArtifactPosition;
+class PlayerColor;
 class IMarket;
 class int3;
 
@@ -33,7 +34,8 @@ class ServerStatus;
 /// One parameter of an adventure-map action. `kind` says what the value refers to, so front ends
 /// can offer the right values: "hero", "town", "object", "army" (map object ids; an army is one of our heroes or towns),
 /// "building", "creature" (ids), "count", "index" and "slot" (plain integers), "tile" ([x, y, z]), "direction" ("give",
-/// "take" or "none"), "resource" (a resource key such as "wood") and "artifact" (an artifact key such as "spellBook").
+/// "take" or "none"), "resource" (a resource key such as "wood"), "artifact" (an artifact key such as "spellBook")
+/// and "player" (a colour such as "blue").
 struct ActionParameter
 {
 	std::string name;
@@ -58,6 +60,7 @@ struct ActionDefinition
 /// boats), build {town, building}, recruit {town, creature, amount}, transfer_army {town, hero},
 /// build_boat {object}, recruit_hero {town, hero_index?}, exchange {hero, other, army?, artifacts?}
 /// (army and artifacts: give, take or none), swap_garrison {town}, leave_army {town, hero}, trade_resources {market, sell, buy, amount},
+/// send_resources {market, player, resource, amount},
 /// upgrade_creature {army, slot, creature?}, split_stack {army, slot, count, to_slot?}, transfer_stack {from, to, slot, count?, to_slot?},
 /// dismiss_stack {army, slot}, equip_artifact {hero, artifact, target_slot?}, unequip_artifact {hero, artifact}, buy_artifact {hero, artifact}, dig {hero}.
 ///
@@ -106,6 +109,8 @@ public:
 	/// Markets where the player can trade resources now: our towns with a marketplace, and market objects
 	/// one of our heroes stands on; each with the hero that trades there (null for our towns)
 	static std::vector<std::pair<const IMarket *, const CGHeroInstance *>> resourceMarkets(const CCallback & cc);
+	/// The players still in the game that the market can send our resources to
+	static std::vector<PlayerColor> giftRecipients(const CCallback & cc, const IMarket & market);
 	/// Resolve an artifact against the items for one action. Empty if absent, nullopt if the short key is ambiguous.
 	static std::optional<std::string> resolveArtifactKey(const std::string & key, const std::vector<std::string> & items);
 	/// Legal destinations for a backpack artifact, free slots before swaps.

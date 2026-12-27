@@ -158,12 +158,38 @@ JsonNode costMap(const JsonNode & cost)
 	return result;
 }
 
+/// "forecast: win, losing 2 pikeman (+640 experience)", "too close to call" or "loss, with 80% of the enemy left"; one part each for the fewest and the most enemies; empty without a forecast
+std::string forecastText(const JsonNode & forecast)
+{
+	std::vector<std::string> parts;
+	for(const auto & entry : forecast.Vector())
+	{
+		std::vector<std::string> losses;
+		for(const auto & [creature, count] : entry["losses"].Struct())
+			losses.push_back(std::to_string(count.Integer()) + " " + decisionKey(creature));
+		const std::string & result = entry["result"].String();
+		std::string text = result == "close" ? "too close to call" : result == "win"
+			? "win, losing " + (losses.empty() ? "nothing" : boost::algorithm::join(losses, " and ")) + " (+" + std::to_string(entry["experience"].Integer()) + " experience)"
+			: "loss, with " + std::to_string(entry["enemy_left_percent"].Integer()) + "% of the enemy left";
+		if(forecast.Vector().size() == 2)
+			text = (parts.empty() ? "against the fewest " : "against the most ") + text;
+		parts.push_back(text);
+	}
+	if(parts.size() == 2 && parts[0].substr(parts[0].find("fewest ") + 7) == parts[1].substr(parts[1].find("most ") + 5))
+		parts = {parts[0].substr(parts[0].find("fewest ") + 7)};
+	return parts.empty() ? "" : "forecast: " + boost::algorithm::join(parts, ", ");
+}
+
 /// "; the route also fights monster #41 at 7,7,0 (1-4 blackDragon, strength 5000)" for the visible armies on a route
-std::string routeBattlesText(const JsonNode & foes, const std::map<int64_t, const JsonNode *> & objects)
+std::string routeBattlesText(const JsonNode & foes, const JsonNode & target, const std::map<int64_t, const JsonNode *> & objects)
 {
 	std::vector<std::string> battles;
+	std::set<int64_t> told;
+	if(target.isNumber())
+		told.insert(target.Integer());
 	for(const auto & foe : foes.Vector())
 	{
+		told.insert(foe["id"].Integer());
 		std::string text = decisionKey(foe["type"].String()) + " #" + std::to_string(foe["id"].Integer()) + " at " + tileText(foe["pos"]);
 		std::vector<std::string> facts;
 		if(const auto object = objects.find(foe["id"].Integer()); object != objects.end())
@@ -173,6 +199,10 @@ std::string routeBattlesText(const JsonNode & foes, const std::map<int64_t, cons
 			facts.push_back("strength " + std::to_string(foe["strength"].Integer()));
 		if(foe["optional"].Bool())
 			facts.emplace_back("optional");
+		if(foe["same_battle_as"].isNumber() && told.contains(foe["same_battle_as"].Integer()))
+			facts.emplace_back("in the same battle");
+		else if(const auto forecast = forecastText(foe["forecast"]); !forecast.empty())
+			facts.push_back(forecast);
 		battles.push_back(text + (facts.empty() ? "" : " (" + boost::algorithm::join(facts, ", ") + ")"));
 	}
 	return battles.empty() ? "" : "; battle on the way with " + boost::algorithm::join(battles, " and ");
@@ -235,6 +265,15 @@ std::string visitText(const JsonNode & object, const JsonNode & hero, const Json
 			+ std::to_string(object["reveals"]["unexplored"].Integer()) + " of them unexplored now");
 	if(object["restores_mana"].Bool())
 		facts.push_back("this hero has " + std::to_string(hero["mana"].Integer()) + " of " + std::to_string(hero["max_mana"].Integer()) + " mana");
+	const bool noSpellbook = hero["has_spellbook"].isBool() && !hero["has_spellbook"].Bool();
+	const auto tooHigh = [&](int64_t level){ return hero["max_spell_level"].isNumber() && level > hero["max_spell_level"].Integer(); };
+	if(!object["teaches_spell_level"].isNull())
+	{
+		if(noSpellbook)
+			facts.emplace_back("this hero has no spellbook, so it can't learn the spell");
+		else if(tooHigh(object["teaches_spell_level"].Integer()))
+			facts.push_back("this hero can learn spells up to level " + std::to_string(hero["max_spell_level"].Integer()) + " only, so it can't learn this one");
+	}
 	const std::string & limit = object["visit_limit"].String();
 	const JsonNode & reset = object["next_reset_day"];
 	if(object["visit_changes_nothing"].Bool())
@@ -261,10 +300,17 @@ std::string visitText(const JsonNode & object, const JsonNode & hero, const Json
 			if(!town["garrison_hero"].isNumber() || town["garrison_hero"].Integer() < 0)
 				facts.push_back("its garrison has strength " + std::to_string(town["garrison_strength"].Integer()));
 			size_t unknown = 0;
-			for(const auto & level : town["mage_guild_spells"].Vector())
-				unknown += std::ranges::count_if(level.Vector(), [&](const JsonNode & spell){ return !vstd::contains(hero["spells"].Vector(), spell); });
+			size_t learnable = 0;
+			int64_t level = 0;
+			for(const auto & spells : town["mage_guild_spells"].Vector())
+			{
+				const size_t count = std::ranges::count_if(spells.Vector(), [&](const JsonNode & spell){ return !vstd::contains(hero["spells"].Vector(), spell); });
+				unknown += count;
+				learnable += noSpellbook || tooHigh(++level) ? 0 : count;
+			}
 			if(!town["mage_guild_spells"].Vector().empty())
-				facts.push_back("its mage guild has " + std::to_string(unknown) + " spells this hero does not know");
+				facts.push_back("its mage guild has " + std::to_string(unknown) + " spells this hero does not know" + (unknown == learnable ? ""
+					: noSpellbook ? ", but it has no spellbook to learn them" : ", " + std::to_string(learnable) + " of them low enough in level for it to learn"));
 		}
 	}
 	return facts.empty() ? "" : "; " + boost::algorithm::join(facts, "; ");
@@ -462,6 +508,21 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 			trades.emplace_back(entry, action);
 			addToGroup(group, entry);
 		}
+		else if(type == "send_resources")
+		{
+			const auto player = decisionKey(option["player"].String());
+			const auto resource = decisionKey(option["resource"].String());
+			if(player.empty() || resource.empty())
+				continue;
+			const auto marketID = std::to_string(option["market"].Integer());
+			const std::string recipient = player + (vstd::contains(state["game"]["allies"].Vector(), option["player"]) ? " (ally)" : " (enemy)");
+			const std::string group = "send:m" + marketID + ":" + player;
+			titles[group] = "send resources to " + recipient + " from market #" + marketID;
+			entry.description = "send " + std::to_string(option["amount"].Integer()) + " " + resource + " to " + recipient + " from market #" + marketID;
+			shortNames[id] = resource;
+			trades.emplace_back(entry, action);
+			addToGroup(group, entry);
+		}
 		else if(type == "upgrade_creature")
 		{
 			const auto armyID = option["army"].Integer();
@@ -617,7 +678,7 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 			std::string travel = turns == 0 ? ", reached today" : ", reached in " + std::to_string(turns) + (turns == 1 ? " more day" : " more days");
 			if(turns == 0 && movementLeft.isNumber())
 				travel += " using " + std::to_string(heroMovement - movementLeft.Integer()) + " of " + std::to_string(heroMovement) + " movement";
-			travel += routeBattlesText(route["guarded_by"], objects);
+			travel += routeBattlesText(route["guarded_by"], option["target"], objects);
 			if(option["target_type"].String() == "explore")
 			{
 				std::string direction;
@@ -672,6 +733,8 @@ DecisionMenu buildAdventureMenu(const JsonNode & state, size_t maxOptions, const
 				if(strength > 0)
 					guard = army.empty() ? ", defended by strength " + std::to_string(strength) + " (a battle)"
 						: ", defended by " + army + " (strength " + std::to_string(strength) + ", a battle)";
+				if(const auto forecast = forecastText(route["forecast"]); !forecast.empty())
+					guard += ", " + forecast;
 			}
 			entry.description = heroText + " goes to " + what + " #" + std::to_string(option["target"].Integer()) + " at " + tileText(option["to"]) + guard + travel + facts;
 			moves.emplace_back(entry, action);
@@ -859,6 +922,11 @@ JsonNode townDecisionState(const JsonNode & town, const JsonNode & state, bool d
 			}
 	entry["built_today"].Bool() = town["built_today"].Bool();
 	entry["hire_hero"].Bool() = town["hire_hero"].String() == "possible";
+	if(!entry["hire_hero"].Bool())
+		entry["hire_hero_problem"] = town["hire_hero"];
+	entry["hire_hero_cost"] = costMap(town["hire_hero_cost"]);
+	if(JsonNode missing = shortfall(town["hire_hero_cost"], state["resources"]); !missing.isNull())
+		entry["hire_hero_short"] = std::move(missing);
 	if(!details)
 		return entry;
 

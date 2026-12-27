@@ -545,7 +545,7 @@ TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 	town["garrison"] = parse(R"([{"slot": 2, "creature": "core:archer", "creature_id": 2, "count": 5}])");
 	town["for_sale"] = parse(R"([{"hero": 12, "artifact": "core:spellBook", "cost": 500}])");
 	state["markets"] = parse(R"([{"id": 3, "type": "town", "marketplaces": 1,
-		"rates": {"wood": {"gold": [1, 25], "ore": [2, 1]}, "gold": {"wood": [2500, 1], "ore": [2500, 1]}, "ore": {"gold": [1, 25]}}}])");
+		"rates": {"wood": {"gold": [1, 25], "ore": [2, 1]}, "gold": {"wood": [2500, 1], "ore": [2500, 1]}, "ore": {"gold": [1, 25]}}, "send_to": ["blue", "tan"]}])");
 	state["game"]["puzzle"] = parse(R"({"revealed_percent": 100, "grail": [9, 9, 0]})");
 
 	const ChatObservation observation = ChatObservation::build(state, prompts);
@@ -579,6 +579,12 @@ TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 	EXPECT_TRUE(AICore::ActionExecutor::checkShape(step.action).empty());
 	EXPECT_FALSE(toPlanStep(call("trade_resources", R"({"market": 3, "sell": 1, "buy": "gold", "amount": 100})"), observation).error.empty());
 	EXPECT_FALSE(toPlanStep(call("trade_resources", R"({"market": 3, "sell": "wood", "buy": "gold", "amount": 0})"), observation).error.empty());
+	ASSERT_TRUE(tool(tools, "send_resources"));
+	EXPECT_EQ((*tool(tools, "send_resources"))["function"]["parameters"]["properties"]["player"]["enum"], parse(R"(["blue", "tan"])"));
+	step = toPlanStep(call("send_resources", R"({"market": 3, "player": "blue", "resource": "gold", "amount": 100})"), observation);
+	ASSERT_TRUE(step.error.empty()) << step.error;
+	EXPECT_TRUE(AICore::ActionExecutor::checkShape(step.action).empty());
+	EXPECT_FALSE(toPlanStep(call("send_resources", R"({"market": 3, "player": 1, "resource": "gold", "amount": 100})"), observation).error.empty());
 	step = toPlanStep(call("transfer_stack", R"({"from": 12, "to": 3, "slot": 0, "count": 5})"), observation);
 	ASSERT_TRUE(step.error.empty()) << step.error;
 	EXPECT_TRUE(AICore::ActionExecutor::checkShape(step.action).empty());
@@ -1169,7 +1175,6 @@ TEST(ModelAiTest, adventureDecisionsKeepArmyAndSpellFactsWithoutMapText)
 	hero["adventure_spells"] = parse(R"([{"name":"core:dimensionDoor","id":8,"cost":20,"remaining":2,"movement":200,
 		"targets":[[9,9,0],[8,9,0]],"guarded":[[3,3,0]],"description":"private text"}])");
 	auto & town = state["towns"].Vector().front();
-	town["hire_hero"].String() = "private text";
 	town["visiting_hero"].Integer() = 12;
 	town["garrison_hero"].Integer() = 13;
 	town["garrison"] = parse(R"([{"slot":1,"creature":"core:archer","count":7,"text":"private text"}])");
@@ -1198,6 +1203,27 @@ TEST(ModelAiTest, adventureDecisionsKeepArmyAndSpellFactsWithoutMapText)
 		EXPECT_EQ(compact.toCompactString().find(text), std::string::npos) << text;
 }
 
+TEST(ModelAiTest, townDecisionStateSaysWhyNoHeroCanBeHired)
+{
+	auto state = sampleState();
+	auto & town = state["towns"].Vector().front();
+	state["resources"]["gold"].Integer() = 1200;
+	town["hire_hero"].String() = "needs 2500 gold";
+	town["hire_hero_cost"]["gold"].Integer() = 2500;
+	auto entry = adventureDecisionState(state)["towns"][0];
+	EXPECT_FALSE(entry["hire_hero"].Bool());
+	EXPECT_EQ(entry["hire_hero_problem"].String(), "needs 2500 gold");
+	EXPECT_EQ(entry["hire_hero_cost"]["gold"].Integer(), 2500);
+	EXPECT_EQ(entry["hire_hero_short"]["gold"].Integer(), 1300);
+
+	state["resources"]["gold"].Integer() = 2500;
+	town["hire_hero"].String() = "possible";
+	entry = adventureDecisionState(state)["towns"][0];
+	EXPECT_TRUE(entry["hire_hero"].Bool());
+	EXPECT_TRUE(entry["hire_hero_problem"].isNull());
+	EXPECT_TRUE(entry["hire_hero_short"].isNull());
+}
+
 TEST(ModelAiTest, decisionGroupsOfferSpellsTradesUpgradesAndOwnedPlaces)
 {
 	auto state = sampleState();
@@ -1210,6 +1236,7 @@ TEST(ModelAiTest, decisionGroupsOfferSpellsTradesUpgradesAndOwnedPlaces)
 		{"id":"cast:h12:s8:t4_3_0","type":"cast_adventure_spell","hero":12,"spell":8,"to":[4,3,0]},
 		{"id":"cast:h12:s8:t7_3_0","type":"cast_adventure_spell","hero":12,"spell":8,"to":[7,3,0],"target_type":"blind"},
 		{"id":"trade:m3:wood:gold","type":"trade_resources","market":3,"sell":"wood","buy":"gold","amount":25},
+		{"id":"send:m3:blue:wood:n5","type":"send_resources","market":3,"player":"blue","resource":"wood","amount":5},
 		{"id":"upgrade:a3:s1:c3","type":"upgrade_creature","army":3,"slot":1,"creature":3},
 		{"id":"move:h12:o44","type":"move","hero":12,"target":44,"target_type":"mine","to":[4,4,0]},
 		{"id":"end_turn","type":"end_turn"}
@@ -1236,12 +1263,13 @@ TEST(ModelAiTest, decisionGroupsOfferSpellsTradesUpgradesAndOwnedPlaces)
 			EXPECT_TRUE(AICore::ActionExecutor::checkShape(action).empty()) << option.value;
 		}
 	}
-	EXPECT_EQ(values.size(), 6);
+	EXPECT_EQ(values.size(), 7);
 	EXPECT_TRUE(values.count("move:h12:o44"));
 	EXPECT_EQ(menu.actions.at("cast:h12:s8:t7_3_0")["to"], parse("[7,3,0]"));
 	EXPECT_NE(menu.groupOptions.at("cast:h12:s8:p1").front().description.find("guarded"), std::string::npos);
 	EXPECT_NE(menu.groupOptions.at("cast:h12:s8:p2").front().description.find("may fail"), std::string::npos);
 	EXPECT_NE(menu.groupOptions.at("trade:m3:wood").front().description.find("1 wood for 25 gold"), std::string::npos);
+	EXPECT_EQ(menu.actions.at("send:m3:blue:wood:n5")["player"].String(), "blue");
 	EXPECT_NE(menu.groupOptions.at("upgrade:a3").front().description.find("4 archer to marksman"), std::string::npos);
 }
 
@@ -1335,6 +1363,40 @@ TEST(ModelAiTest, moveOptionsSayWhatAVisitDoesNow)
 	EXPECT_TRUE(describe(R"({"visit_limit":"once per hero","visited_by":[99]})").ends_with("; works once per hero")) << "another hero's visit does not count";
 	EXPECT_TRUE(describe(R"({"visit_limit":"once","visited":true,"next_reset_day":15})").ends_with("; a visit gives this hero nothing before day 15"));
 	EXPECT_TRUE(describe(R"({"owner":"red","visit_changes_nothing":true})").ends_with("; already ours, a visit changes nothing"));
+}
+
+TEST(ModelAiTest, moveOptionsForecastBattlesAndSayWhoCanLearnSpells)
+{
+	auto describe = [](const std::string & heroFields, const std::string & fields)
+	{
+		auto state = sampleState();
+		const JsonNode heroValues = parse(heroFields);
+		const JsonNode values = parse(fields);
+		for(const auto & [name, value] : heroValues.Struct())
+			state["heroes"].Vector().front()[name] = value;
+		for(const auto & [name, value] : values.Struct())
+			state["objects"].Vector()[3][name] = value;
+		state["options"] = parse(R"([{"id":"move:h12:o43","type":"move","hero":12,"target":43,"target_type":"resource","to":[30,30,0],"turns":0},{"id":"end_turn","type":"end_turn"}])");
+		return buildAdventureMenu(state, 64, {}).options.front().description;
+	};
+	auto forecast = [&](const std::string & entries)
+	{
+		return describe("{}", R"({"army":[{"creature":"core:orc","count_range":"5-9"}],"strength":900,"reach":{"12":{"reachable":true,"forecast":)" + entries + "}}}");
+	};
+	const std::string win = R"({"result":"win","losses":{"core:pikeman":2},"experience":640})";
+	const std::string loss = R"({"result":"loss","losses":{"core:pikeman":20},"enemy_left_percent":80})";
+	EXPECT_NE(forecast("[" + win + "]").find("a battle), forecast: win, losing 2 pikeman (+640 experience),"), std::string::npos) << forecast("[" + win + "]");
+	EXPECT_NE(forecast("[" + win + "," + loss + "]").find("forecast: against the fewest win, losing 2 pikeman (+640 experience), against the most loss, with 80% of the enemy left"), std::string::npos);
+	EXPECT_NE(forecast("[" + win + R"(,{"result":"close","losses":{},"enemy_left_percent":30}])").find("against the most too close to call"), std::string::npos);
+
+	const std::string together = describe("{}", R"({"army":[{"creature":"core:orc","count":5}],"strength":900,"reach":{"12":{"reachable":true,"forecast":[)" + win
+		+ R"(],"guarded_by":[{"id":77,"type":"hero","pos":[30,30,0],"strength":500,"same_battle_as":43,"forecast":[)" + win + "]}]}}}");
+	EXPECT_NE(together.find("hero #77 at 30,30,0 (strength 500, in the same battle)"), std::string::npos) << together;
+
+	const std::string shrine = R"({"teaches_spell_level":3})";
+	EXPECT_TRUE(describe(R"({"has_spellbook":false,"max_spell_level":2})", shrine).ends_with("; this hero has no spellbook, so it can't learn the spell"));
+	EXPECT_TRUE(describe(R"({"has_spellbook":true,"max_spell_level":2})", shrine).ends_with("; this hero can learn spells up to level 2 only, so it can't learn this one"));
+	EXPECT_EQ(describe(R"({"has_spellbook":true,"max_spell_level":3})", shrine).find("learn"), std::string::npos);
 }
 
 TEST(ModelAiTest, decisionDialogsLeaveOutTextsOfTheMap)

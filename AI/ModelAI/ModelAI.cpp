@@ -416,6 +416,12 @@ void ModelAI::say(const std::string & text)
 	}
 }
 
+bool ModelAI::humanPlays() const
+{
+	const auto & players = cc->getStartInfo()->playerInfos;
+	return std::ranges::any_of(players, [](const auto & player){ return player.second.isControlledByHuman(); });
+}
+
 void ModelAI::stopModels(const std::string & reason)
 {
 	{
@@ -933,7 +939,7 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 		entry["lookups"] = lookupLog;
 	writeTranscript(entry);
 
-	if(purpose == "plan" && !newIntent.empty())
+	if(purpose == "plan" && !newIntent.empty() && !humanPlays())
 		say("Day " + std::to_string(state["day"].Integer()) + ": " + announced);
 	return true;
 }
@@ -1722,7 +1728,7 @@ bool ModelAI::holdBackDecision()
 	return ++decisionsHeldBack % 8 != 0;
 }
 
-ModelAI::DecisionResult ModelAI::callDecision(const std::string & purpose, const AiRouter::IDecisionClient & client, const AiRouter::DecisionRequest & request)
+ModelAI::DecisionResult ModelAI::callDecision(const std::string & purpose, const AiRouter::IDecisionClient & client, AiRouter::DecisionRequest request)
 {
 	DecisionResult result;
 	// After three failed calls in a row (router down), only every eighth call is tried, so battles
@@ -1801,8 +1807,11 @@ ModelAI::DecisionResult ModelAI::callDecision(const std::string & purpose, const
 			return result;
 		}
 		logAi->warn("ModelAI %s: %s decision failed: %s", playerID.toString(), purpose, error);
-		if(response.refusal || (response.httpStatus >= 400 && response.httpStatus < 500) || status.gameEnded())
+		if((response.httpStatus >= 400 && response.httpStatus < 500) || status.gameEnded())
 			break;
+		// The same request is often refused again; with the options in another order it is usually answered
+		if(response.refusal)
+			std::reverse(request.options.begin(), request.options.end());
 	}
 	return result;
 }

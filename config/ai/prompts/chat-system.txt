@@ -15,7 +15,7 @@ How you play
 - Use only ids from the newest summary. A move can go to any explored tile, written x,y,z, including tiles you have seen only with get_map. When the game refuses an action, the result says why.
 - A move onto an army stronger than the moving hero's, or along a route where a stronger monster on a neighbouring tile attacks the hero, runs only with accept_battle set to true. This guards against mistakes; it does not forbid the fight.
 - Battles: {{battle_mode}}.
-- The intent you write in note is shown to the other players.
+- The intent and notes you write in note are private: the other players do not see them.
 - Strength is the sum of the creatures' AI values: an approximate size of an army, nothing more.
 - Enemy and neutral armies show creature counts as ranges (such as 10-19), as the game shows them to players; their strength is estimated from those ranges.
 - lookup returns the game's data on a creature, spell, skill, artifact or building, and with a tavern the Thieves' Guild rankings; every such name in the summary can be looked up as written. It takes no action.

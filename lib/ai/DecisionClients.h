@@ -20,7 +20,7 @@ namespace AiRouter
 /// OpenAI Decisions API: POST /v1/decisions with one "choice" question.
 /// Works against api.openai.com (model gpt-6-luna) and against LiteLLM's native /v1/decisions route.
 /// The response carries no cost: it comes from LiteLLM's x-litellm-response-cost header when routed,
-/// else from the uncached input tokens at OpenAI's published price (output tokens are free).
+/// else from the input tokens at OpenAI's published prices (output tokens are free).
 class DLL_LINKAGE OpenAiDecisionsClient : public IDecisionClient
 {
 	const HttpClient & http;
@@ -32,6 +32,8 @@ public:
 	static constexpr const char * DEFAULT_BASE_URL = "https://api.openai.com";
 	/// USD per uncached input token (gpt-6-luna: $0.10 per million)
 	static constexpr double DEFAULT_INPUT_COST_PER_TOKEN = 0.10 / 1000000;
+	static constexpr double CACHE_READ_PRICE = 0.1; ///< of the price of an uncached input token
+	static constexpr double CACHE_WRITE_PRICE = 1.25; ///< of the price of an uncached input token
 
 	OpenAiDecisionsClient(const HttpClient & http, const std::string & baseUrl, const std::string & key, double inputCostPerToken = DEFAULT_INPUT_COST_PER_TOKEN);
 

@@ -11,7 +11,9 @@ The state
 - effects gives the game's own text for the hero's specialty, and in the second question of a step for its skills and artifacts.
 - A move option ends with what the game says about the place and what a visit does now.
 - An option that says "a battle" starts one. "battle on the way" lists the armies a route has to fight before it arrives.
+- forecast is an estimate of a battle in which both sides fight by simple rules with average luck and our hero casts its damage spells, without other spells, war machines except the catapult, obstacles and most special abilities. Where only a range of creatures is known, it gives the result against the fewest and against the most of them. The skills of an enemy hero count only as far as the game shows them. In an attack on a town with walls it counts the walls, the moat and the towers, whose real damage depends on buildings we do not see. Checked against battles played by VCMI's battle AI: of 1104 without walls, 98% of the forecast wins were won, 87% of the forecast losses were lost, and 55% of those too close to call were lost; of 700 attacks on towns with walls, 94%, 96% and 48%.
 - slots_used counts the hero's creature stacks, of 7.
+- Of a town, hire_hero tells whether it can hire a hero now, hire_hero_problem why not, hire_hero_cost the price and hire_hero_short the resources the player is short of for it.
 - Of a town, recruit lists what it sells now, with the growth per week; not_built lists its next buildings, with the resources the player is short of (short) and the buildings it needs first (needs).
 - enemies lists the visible enemy heroes and towns. days_for_our_heroes gives, by hero id, how many more days that hero needs to get there (0 = today).
 - our_places counts the mines, dwellings and other places the player owns.

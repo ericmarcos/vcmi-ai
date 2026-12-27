@@ -128,7 +128,8 @@ std::string gameEventText(const std::string & dialogText)
 	constexpr size_t MIN_LETTERS = 12; // a shorter text, such as "%s", would match anything
 	std::vector<std::string> patterns = {
 		LIBRARY->generaltexth->translate("vcmi.adventureMap.monsterJoinPartial"),
-		LIBRARY->generaltexth->translate("vcmi.adventureMap.monsterJoinPartialForGold")};
+		LIBRARY->generaltexth->translate("vcmi.adventureMap.monsterJoinPartialForGold"),
+		LIBRARY->generaltexth->translate("core.genrltxt.358")}; // resources sent by another player
 	for(size_t i = 0; LIBRARY->generaltexth->identifierExists(TextIdentifier("core.advevent", i)); ++i)
 		patterns.push_back(LIBRARY->generaltexth->translate("core.advevent", i));
 

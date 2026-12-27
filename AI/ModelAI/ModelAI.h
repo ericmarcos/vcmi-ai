@@ -42,8 +42,8 @@ class HttpCancellation;
 /// timeout and one retry, each turn a wall-clock limit. When the budget can't pay for another
 /// call, every model player switches to the scripted fallback for the rest of the game and says
 /// so in the in-game chat and the results file. Calls run on AI worker threads with the game-state
-/// lock released, never on the network thread (D11). Each turn's intent goes to the in-game chat,
-/// and every call and turn to a JSON lines transcript.
+/// lock released, never on the network thread (D11). Each turn's intent goes to the in-game chat
+/// when no human plays, and every call and turn to a JSON lines transcript.
 class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiResultsReporter, public AiRouter::IBattleReasoningProvider
 {
 	std::string opponentId;
@@ -245,7 +245,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		AiRouter::DecisionResponse response;
 	};
 	/// One decision call with one retry, budget checks, statistics and a transcript line
-	DecisionResult callDecision(const std::string & purpose, const AiRouter::IDecisionClient & client, const AiRouter::DecisionRequest & request);
+	DecisionResult callDecision(const std::string & purpose, const AiRouter::IDecisionClient & client, AiRouter::DecisionRequest request);
 	JsonNode chooseDecisionAction(const JsonNode & state);
 	/// Puts the request's options in an order set by the player, the day and the given step, if decisionShuffle is on
 	void shuffleDecision(AiRouter::DecisionRequest & request, const std::string & step) const;
@@ -257,6 +257,8 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	JsonNode systemMessage(const std::string & text) const;
 	JsonNode userMessage(const std::string & text) const;
 	void say(const std::string & text);
+	/// Whether a human plays in this game; the prompts promise that other players do not see the intent
+	bool humanPlays() const;
 	void addEvent(const std::string & text);
 	void saveMemory();
 	void loadMemory();

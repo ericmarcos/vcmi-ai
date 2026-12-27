@@ -18,6 +18,7 @@
 #include "../../lib/battle/CPlayerBattleCallback.h"
 #include "../../AI/ModelAI/BattleOptions.h"
 
+#include "../../AI/AICore/BattleForecast.h"
 #include "../../AI/AICore/GameReference.h"
 #include "../../AI/AICore/ActionExecutor.h"
 #include "../../AI/AICore/MapGrid.h"
@@ -32,6 +33,8 @@
 #include "../../lib/GameLibrary.h"
 #include "../../lib/bonuses/Bonus.h"
 #include "../../lib/bonuses/BonusSelector.h"
+#include "../../lib/entities/faction/CFaction.h"
+#include "../../lib/entities/faction/CTown.h"
 #include "../../lib/entities/hero/CHero.h"
 #include "../../lib/entities/hero/CHeroHandler.h"
 #include "../../lib/entities/artifact/CArtifact.h"
@@ -847,6 +850,88 @@ TEST_F(ModelAiGameTest, placesSayWhatAVisitDoesFromTheGameData)
 		EXPECT_TRUE(placeAt(int3(25, 20, 0))[field].isNull()) << field << ": the map's author fills the box";
 }
 
+TEST_F(ModelAiGameTest, battleForecastsUseOnlyWhatThePlayerSees)
+{
+	const int3 fewer(20, 10, 0);
+	const int3 more(20, 20, 0);
+	const int3 strong(20, 30, 0);
+	const int3 walled(33, 10, 0);
+	const int3 behind(25, 25, 0); // a passable garrison, entered at (24, 25, 0), which the monster at (25, 26, 0) guards
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue)
+		.hero(int3(5, 15, 0), HeroTypeID(0), red).heroGarrison({{CreatureID(12), 3}})
+		.monster(fewer, CreatureID(0), 20)
+		.monster(more, CreatureID(0), 49)
+		.monster(strong, CreatureID(12), 60)
+		.monster(int3(25, 26, 0), CreatureID(0), 20)
+		.garrison(behind, red, {}, true)
+		.town(walled, FactionID::CASTLE, blue)
+		.hero(int3(walled.x - 2, walled.y, 0), HeroTypeID(1), blue).heroGarrison({{CreatureID(0), 5}});
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * town = expectAt<CGTownInstance>(walled);
+	auto * defender = findHeroByOwner(blue);
+	ASSERT_TRUE(town && defender);
+	build(town, {BuildingID::FORT});
+	town->setCreature(SlotID(0), CreatureID(0), 5);
+	ASSERT_EQ(defender->visitablePos(), town->visitablePos());
+	const auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+
+	auto cc = makeCallback(red);
+	PathfinderCache cache(cc.get(), PathfinderOptions(*cc));
+	PlayerView view(*cc, cache);
+	const JsonNode state = view.describeState(JsonNode());
+	EXPECT_EQ(state["heroes"][0]["has_spellbook"].Bool(), hero->hasSpellbook());
+	auto reach = [&](const CGObjectInstance * object) -> JsonNode
+	{
+		for(const auto & entry : state["objects"].Vector())
+			if(object && entry["id"].Integer() == object->id.getNum())
+				return entry["reach"][std::to_string(hero->id.getNum())];
+		return JsonNode();
+	};
+	const JsonNode forecast = reach(findObjectAt(fewer))["forecast"];
+	ASSERT_EQ(forecast.Vector().size(), 2) << "against 20 and against 49 pikemen";
+	EXPECT_EQ(forecast[0]["result"].String(), "win");
+	EXPECT_EQ(forecast[0]["experience"].Integer(), hero->calculateXp(20 * 10));
+	EXPECT_EQ(forecast, reach(findObjectAt(more))["forecast"]) << "the exact number stays hidden";
+	EXPECT_EQ(reach(findObjectAt(strong))["forecast"][1]["result"].String(), "loss");
+	const JsonNode guarded = reach(findObjectAt(behind))["guarded_by"];
+	ASSERT_EQ(guarded.Vector().size(), 1);
+	EXPECT_EQ(guarded[0]["forecast"][0]["result"].String(), "win");
+	const JsonNode siege = reach(town);
+	ASSERT_EQ(siege["forecast"].Vector().size(), 2);
+	EXPECT_EQ(siege["forecast"][0]["experience"].Integer(), hero->calculateXp((5 + 5) * 10 + 500 + 500)) << "the garrison and the hero in the town fight together";
+	ASSERT_EQ(siege["guarded_by"].Vector().size(), 1);
+	EXPECT_EQ(siege["guarded_by"][0]["same_battle_as"].Integer(), town->id.getNum());
+	EXPECT_EQ(siege["guarded_by"][0]["forecast"], siege["forecast"]);
+}
+
+TEST_F(ModelAiGameTest, wallsStopWalkersButNotFlyers)
+{
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red)
+		.hero(int3(5, 15, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	const auto * hero = findHeroByOwner(red);
+	ASSERT_NE(hero, nullptr);
+	const CTown & town = *FactionID(FactionID::CASTLE).toFaction()->getTown();
+	const auto & settings = gameState()->getSettings();
+	auto stacks = [](int creature, int count)
+	{
+		return std::vector<ForecastStack>{ForecastStack(*CreatureID(creature).toCreature(), CreatureID(creature), count, TerrainId::DIRT)};
+	};
+	auto wins = [&](const std::vector<ForecastStack> & attackers, int fortLevel)
+	{
+		return forecastBattle(attackers, {}, stacks(0, 10), ForecastWalls(town, fortLevel, *hero), settings).won;
+	};
+	const auto pikemen = stacks(0, 40);
+	EXPECT_TRUE(wins(pikemen, CGTownInstance::EFortLevel::NONE));
+	EXPECT_FALSE(wins(pikemen, CGTownInstance::EFortLevel::CASTLE)) << "the towers shoot them while the walls stand";
+	const auto griffins = stacks(4, 20);
+	EXPECT_TRUE(wins(griffins, CGTownInstance::EFortLevel::CASTLE));
+}
+
 TEST_F(ModelAiGameTest, specialConditionsNameTheTargetsThePlayerSees)
 {
 	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
@@ -1612,6 +1697,50 @@ TEST_F(ModelAiGameTest, marketplacesTradeAtTheRatesTheStateLists)
 	trade["sell"] = JsonNode("gold");
 	result = act(trade);
 	EXPECT_FALSE(result["ok"].Bool()) << "sell and buy are the same";
+}
+
+TEST_F(ModelAiGameTest, marketplacesSendResourcesToOtherPlayers)
+{
+	const int3 townAnchor(12, 10, 0);
+	const int3 enemyTown(30, 30, 0);
+	TinyH3M::TinyH3MBuilder builder(EMapFormat::SOD);
+	builder.size(36, false).playerActive(red).playerActive(blue).town(enemyTown, FactionID::CASTLE, blue).town(townAnchor, FactionID::CASTLE, red).hero(int3(21, 20, 0), HeroTypeID(0), red);
+	startWithMap(std::move(builder));
+	revealMap(red);
+	auto * town = expectAt<CGTownInstance>(townAnchor);
+	ASSERT_NE(town, nullptr);
+	startActing();
+	JsonMap gift = {{"type", JsonNode("send_resources")}, {"market", JsonNode(town->id.getNum())}, {"player", JsonNode("blue")}, {"resource", JsonNode("wood")}, {"amount", JsonNode(12)}};
+	EXPECT_FALSE(act(gift)["ok"].Bool()) << "no marketplace yet";
+
+	build(town, {BuildingID::MARKETPLACE});
+	auto & ours = gameState()->players.at(red).resources;
+	auto & theirs = gameState()->players.at(blue).resources;
+	ours[EGameResID::WOOD] = 30;
+	theirs[EGameResID::WOOD] = 1;
+
+	PlayerView view(*actor, *actorPaths);
+	const JsonNode state = view.describeState(JsonNode());
+	ASSERT_EQ(state["markets"].Vector().size(), 1);
+	ASSERT_EQ(state["markets"][0]["send_to"].Vector().size(), 1) << "only players in the game";
+	EXPECT_EQ(state["markets"][0]["send_to"][0].String(), "blue");
+	EXPECT_TRUE(decisionMenu().actions.count("send:m" + std::to_string(town->id.getNum()) + ":blue:wood:n15"));
+
+	const JsonNode result = act(gift);
+	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();
+	EXPECT_EQ(result["sent"].Integer(), 12);
+	EXPECT_EQ(ours[EGameResID::WOOD], 18);
+	EXPECT_EQ(theirs[EGameResID::WOOD], 13);
+
+	gift["amount"] = JsonNode(19);
+	EXPECT_FALSE(act(gift)["ok"].Bool()) << "more than we have";
+	gift["amount"] = JsonNode(1);
+	for(const std::string player : {"red", "tan", "nobody"})
+	{
+		gift["player"] = JsonNode(player);
+		EXPECT_FALSE(act(gift)["ok"].Bool()) << player;
+	}
+	EXPECT_EQ(ours[EGameResID::WOOD], 18);
 }
 
 TEST_F(ModelAiGameTest, townsUpgradeRecruitSplitAndDismissStacks)
