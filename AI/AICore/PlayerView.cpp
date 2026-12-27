@@ -45,6 +45,7 @@
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapObjects/CRewardableObject.h"
+#include "../../lib/mapObjects/FlaggableMapObject.h"
 #include "../../lib/mapObjects/IOwnableObject.h"
 #include "../../lib/mapObjects/MiscObjects.h"
 #include "../../lib/mapping/CMapHeader.h"
@@ -52,6 +53,7 @@
 #include "../../lib/networkPacks/Component.h"
 #include "../../lib/pathfinder/CGPathNode.h"
 #include "../../lib/pathfinder/PathfinderCache.h"
+#include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/texts/CompositeTranslator.h"
 #include "../../lib/texts/MetaString.h"
 
@@ -70,6 +72,56 @@ JsonNode visitedBy(const CGObjectInstance * obj, const std::vector<const CGHeroI
 		if(obj->wasVisited(hero))
 			result.Vector().emplace_back(static_cast<int64_t>(hero->id.getNum()));
 	return result;
+}
+
+/// What a visit to the object does, from the game data: its right-click description, how often it works and what it reveals.
+/// Texts written in a map are left out
+void describeVisit(const CCallback & cc, const CGObjectInstance * obj, JsonNode & entry)
+{
+	const PlayerColor player = *cc.getPlayerID();
+	const auto * mine = dynamic_cast<const CGMine *>(obj);
+	if(obj->getOwner() == player && (mine || dynamic_cast<const FlaggableMapObject *>(obj)))
+		entry["visit_changes_nothing"].Bool() = true;
+	else if(mine && !mine->isAbandoned())
+		entry["produces"][mine->producedResource.toResource()->getJsonKey()].Integer() = mine->producedQuantity; // without the bonuses of its owner
+	if(const auto * artifact = dynamic_cast<const CGArtifact *>(obj); artifact && artifact->getArtifactType() != ArtifactID::SPELL_SCROLL)
+		entry["about"].String() = GameReference::plainText(artifact->getArtifactType().toArtifact()->getDescriptionTranslated());
+
+	// Pandora's boxes, events and quests derive from this class and carry texts of the map
+	if(typeid(*obj) != typeid(CRewardableObject))
+		return;
+	const auto & rewardable = dynamic_cast<const CRewardableObject &>(*obj);
+	const auto & configuration = rewardable.configuration;
+	if(const std::string about = GameReference::plainText(configuration.description.toString(LIBRARY->generaltexth.get())); !about.empty())
+		entry["about"].String() = about;
+	if(rewardable.stacksCount() == 0) // else the window shows the guards
+		for(const auto & component : obj->getPopupComponents(player))
+			entry["shows"].Vector().emplace_back(componentLabel(component));
+
+	// Only an object with a single reward has no outcome left to discover; other entries hold the texts of visits without one
+	auto isReward = [](const Rewardable::VisitInfo & info){ return info.visitType == Rewardable::EEventType::EVENT_FIRST_VISIT; };
+	if(std::ranges::count_if(configuration.info, isReward) == 1)
+	{
+		const auto & reward = std::ranges::find_if(configuration.info, isReward)->reward;
+		if(reward.manaPercentage >= 0 || reward.manaDiff > 0)
+			entry["restores_mana"].Bool() = true;
+		if(reward.revealTiles && !reward.revealTiles->hide && reward.revealTiles->radius > 0)
+		{
+			FowTilesType hidden;
+			cc.getTilesInRange(hidden, obj->visitablePos(), reward.revealTiles->radius, ETileVisibility::HIDDEN, player);
+			entry["reveals"]["radius"].Integer() = reward.revealTiles->radius;
+			entry["reveals"]["unexplored"].Integer() = hidden.size();
+		}
+	}
+
+	static const std::map<Rewardable::EVisitMode, std::string> LIMITS = {
+		{Rewardable::VISIT_ONCE, "once"}, {Rewardable::VISIT_HERO, "once per hero"}, {Rewardable::VISIT_BONUS, "until its bonus ends"},
+		{Rewardable::VISIT_PLAYER, "once per player"}, {Rewardable::VISIT_PLAYER_GLOBAL, "once per player and type"}};
+	if(const auto limit = LIMITS.find(configuration.visitMode); limit != LIMITS.end())
+		entry["visit_limit"].String() = limit->second;
+	const Calendar calendar = cc.getCalendar();
+	if(const int period = configuration.getResetDuration(calendar); period > 0 && configuration.resetParameters.visitors)
+		entry["next_reset_day"].Integer() = calendar.getCurrentDay() + period - (calendar.getCurrentDay() - 1) % period;
 }
 
 /// The creatures of a dwelling as its right-click window shows them: types, and the available count where shown
@@ -307,6 +359,9 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 	result["luck"].Integer() = hero->luckVal();
 	result["level"].Integer() = hero->level;
 	result["experience"].Integer() = hero->exp;
+	result["effects"]["specialty"].String() = GameReference::plainText(hero->getHeroType()->getSpecialtyDescriptionTranslated());
+	for(const auto & [skill, level] : hero->secSkills)
+		result["effects"][skill.toSkill()->getJsonKey()].String() = GameReference::plainText(skill.toSkill()->getDescriptionTranslated(level));
 	if(hero->level < cc.getHeroLevelLimit())
 		result["experience_to_next_level"].Integer() = LIBRARY->heroh->reqExp(hero->level + 1) - hero->exp;
 	result["specialty"].String() = hero->getHeroType()->getSpecialtyNameTranslated();
@@ -331,6 +386,7 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 		{
 			result["artifacts"].Vector().emplace_back(slot.getArt()->getType()->getJsonKey());
 			result["worn_slots"].Vector().emplace_back(position.getNum());
+			result["effects"][slot.getArt()->getType()->getJsonKey()].String() = GameReference::plainText(slot.getArt()->getType()->getDescriptionTranslated());
 		}
 	result["backpack"].Vector();
 	result["equippable"].Vector();
@@ -339,6 +395,7 @@ JsonNode PlayerView::describeHero(const CGHeroInstance * hero) const
 		{
 			const std::string key = slot.getArt()->getType()->getJsonKey();
 			result["backpack"].Vector().emplace_back(key);
+			result["effects"][key].String() = GameReference::plainText(slot.getArt()->getType()->getDescriptionTranslated());
 			if(!result["equip_slots"][key].isNull())
 				continue;
 			const auto slots = ActionExecutor::equipSlots(hero, slot.getArt()->getTypeId());
@@ -416,6 +473,8 @@ JsonNode PlayerView::describeTown(const CGTownInstance * town) const
 		if(it != town->getTown()->buildings.end())
 			result["built"].Vector().emplace_back(it->second->getJsonKey());
 	}
+
+	result["unbuilt"] = GameReference::unbuiltBuildings(*town);
 
 	result["can_build"].Vector();
 	for(const auto & [buildingID, building] : town->getTown()->buildings)
@@ -638,6 +697,7 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 			}
 			if(JsonNode creatures = dwellingCreatures(obj, playerID); !creatures.Vector().empty())
 				entry["dwelling"] = creatures;
+			describeVisit(cc, obj, entry);
 			// Army strength (sum of the creatures' AI values): exact for our own objects, else as far as the game shows the army
 			if(obj->getOwner() == playerID)
 			{

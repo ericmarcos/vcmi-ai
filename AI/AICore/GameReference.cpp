@@ -10,6 +10,8 @@
 #include "StdInc.h"
 #include "GameReference.h"
 
+#include "AICoreJson.h"
+
 #include "../../lib/CBonusTypeHandler.h"
 #include "../../lib/CCreatureHandler.h"
 #include "../../lib/CSkillHandler.h"
@@ -23,6 +25,7 @@
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/spells/CSpellHandler.h"
 #include "../../lib/spells/SpellSchoolHandler.h"
+#include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/texts/MetaString.h"
 #include "../../lib/texts/TextOperations.h"
 
@@ -74,6 +77,73 @@ std::string plainText(std::string text)
 	}
 	boost::algorithm::trim(result);
 	return result;
+}
+
+namespace
+{
+/// Fills a text's placeholders (%s, %d) from a dialog that shows it: numbers are kept, other values become "...".
+/// letters = how many characters of the text itself the dialog matched
+std::optional<std::string> matchTemplate(const std::string & pattern, const std::string & text, size_t & letters)
+{
+	std::vector<std::string> pieces(1);
+	for(size_t i = 0; i < pattern.size(); ++i)
+	{
+		if(pattern[i] == '%' && i + 1 < pattern.size() && (pattern[i + 1] == 's' || pattern[i + 1] == 'd'))
+		{
+			pieces.emplace_back();
+			++i;
+		}
+		else
+			pieces.back() += pattern[i];
+	}
+
+	letters = pieces.front().size();
+	if(!boost::algorithm::starts_with(text, pieces.front()))
+		return std::nullopt;
+	std::string result = pieces.front();
+	size_t position = pieces.front().size();
+	for(size_t i = 1; i < pieces.size(); ++i)
+	{
+		const std::string & piece = pieces[i];
+		const bool last = i + 1 == pieces.size();
+		if(last && text.size() < position + piece.size())
+			return std::nullopt;
+		const size_t end = last ? text.size() - piece.size() : text.find(piece, position);
+		if(end == std::string::npos || text.compare(end, piece.size(), piece) != 0)
+			return std::nullopt;
+		const std::string value = text.substr(position, end - position);
+		const bool number = !value.empty() && std::ranges::all_of(value, [](unsigned char c){ return std::isdigit(c); });
+		result += (number ? value : "...") + piece;
+		position = end + piece.size();
+		letters += piece.size();
+	}
+	if(position != text.size())
+		return std::nullopt;
+	return result;
+}
+}
+
+std::string gameEventText(const std::string & dialogText)
+{
+	constexpr size_t MIN_LETTERS = 12; // a shorter text, such as "%s", would match anything
+	std::vector<std::string> patterns = {
+		LIBRARY->generaltexth->translate("vcmi.adventureMap.monsterJoinPartial"),
+		LIBRARY->generaltexth->translate("vcmi.adventureMap.monsterJoinPartialForGold")};
+	for(size_t i = 0; LIBRARY->generaltexth->identifierExists(TextIdentifier("core.advevent", i)); ++i)
+		patterns.push_back(LIBRARY->generaltexth->translate("core.advevent", i));
+
+	std::string best;
+	size_t bestLetters = MIN_LETTERS - 1;
+	for(const auto & pattern : patterns)
+	{
+		size_t letters = 0;
+		if(const auto match = matchTemplate(pattern, dialogText, letters); match && letters > bestLetters)
+		{
+			best = *match;
+			bestLetters = letters;
+		}
+	}
+	return plainText(best);
 }
 
 std::string truncateText(const std::string & text, size_t maxChars, std::string_view suffix)
@@ -339,10 +409,11 @@ std::string describeBuilding(const CGTownInstance & town, const BuildingID & bui
 	return text;
 }
 
-std::string describeUnbuiltBuildings(const CGTownInstance & town)
+JsonNode unbuiltBuildings(const CGTownInstance & town)
 {
 	const auto & buildings = town.getTown()->buildings;
-	std::vector<std::string> lines;
+	JsonNode result;
+	result.Vector();
 	// The boxes of the town hall window: in each, the first building of its chain that is not built yet
 	for(const auto & row : town.getTown()->clientInfo.hallSlots)
 	{
@@ -357,21 +428,42 @@ std::string describeUnbuiltBuildings(const CGTownInstance & town)
 					continue;
 				if(town.forbiddenBuildings.count(id))
 					break;
-				std::string line = "#" + std::to_string(id.getNum()) + " " + shortKey(building->getJsonKey()) + " " + resourcesText(building->resources);
-				// Direct requirements only: the line of each requirement lists its own
+				JsonNode entry;
+				entry["id"].Integer() = id.getNum();
+				entry["name"].String() = building->getJsonKey();
+				entry["title"].String() = plainText(building->getNameTranslated());
+				entry["description"].String() = plainText(building->getDescriptionTranslated());
+				entry["cost"] = resourcesToJson(building->resources);
+				// Direct requirements only: the entry of each requirement lists its own
 				std::vector<BuildingID> required = building->requirements.getFulfillmentCandidates([&](const BuildingID & other){ return town.hasBuilt(other); });
 				if(building->upgrade != BuildingID::NONE && !town.hasBuilt(building->upgrade))
 					required.insert(required.begin(), building->upgrade);
-				std::vector<std::string> needs;
+				auto & needs = entry["needs"].Vector();
 				for(const auto & other : required)
-					if(buildings.count(other) && !vstd::contains(needs, shortKey(buildings.at(other)->getJsonKey())))
-						needs.push_back(shortKey(buildings.at(other)->getJsonKey()));
-				if(!needs.empty())
-					line += "; needs " + joined(needs);
-				lines.push_back(line);
+					if(buildings.count(other) && !vstd::contains(needs, JsonNode(buildings.at(other)->getJsonKey())))
+						needs.emplace_back(buildings.at(other)->getJsonKey());
+				result.Vector().push_back(entry);
 				break;
 			}
 		}
+	}
+	return result;
+}
+
+std::string describeUnbuiltBuildings(const CGTownInstance & town)
+{
+	std::vector<std::string> lines;
+	const JsonNode unbuilt = unbuiltBuildings(town);
+	for(const auto & building : unbuilt.Vector())
+	{
+		const BuildingID id(static_cast<int32_t>(building["id"].Integer()));
+		std::string line = "#" + std::to_string(id.getNum()) + " " + shortKey(building["name"].String()) + " " + resourcesText(town.getTown()->buildings.at(id)->resources);
+		std::vector<std::string> needs;
+		for(const auto & other : building["needs"].Vector())
+			needs.push_back(shortKey(other.String()));
+		if(!needs.empty())
+			line += "; needs " + joined(needs);
+		lines.push_back(line);
 	}
 	return "next buildings of " + town.getObjectName().toString(LIBRARY->staticTexts()) + " as its town hall shows them (id, key, cost; the unbuilt buildings each needs directly):\n"
 		+ (lines.empty() ? std::string("none") : boost::algorithm::join(lines, "\n"));

@@ -59,7 +59,7 @@ public:
 
 	std::optional<Details> details;
 
-	const CHeroClass *hclass;
+	const CHeroClass *hclass = nullptr;
 	HeroTypeID portraitSource;
 
 	enum EInfoLevel

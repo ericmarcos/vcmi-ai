@@ -21,8 +21,10 @@ std::shared_ptr<GameBudget> currentBudget;
 
 constexpr double CHAT_INPUT_TOKENS_PER_DAY = 4000;
 constexpr double CHAT_OUTPUT_TOKENS_PER_DAY = 500;
-constexpr double DECISION_CALLS_PER_DAY = 13;
-constexpr double DECISION_INPUT_TOKENS_PER_CALL = 700;
+constexpr double DECISION_CALLS_PER_DAY = 15;
+constexpr double DECISION_INPUT_TOKENS_PER_CALL = 6000;
+constexpr double DECISION_BATTLE_CALLS_PER_UNIT_TURN = 1.4;
+constexpr double DECISION_BATTLE_INPUT_TOKENS_PER_CALL = 3900;
 constexpr double CHAT_BATTLE_INPUT_TOKENS_PER_CALL = 1500;
 constexpr double CHAT_BATTLE_OUTPUT_TOKENS_PER_CALL = 150;
 }
@@ -271,7 +273,7 @@ std::optional<double> estimateBattleCostUsd(const ModelInfo & model, int unitTur
 	if(model.inputCostPerToken <= 0 && model.outputCostPerToken <= 0)
 		return std::nullopt;
 	if(model.kind == ModelKind::DECISION)
-		return unitTurns * DECISION_INPUT_TOKENS_PER_CALL * model.inputCostPerToken;
+		return unitTurns * DECISION_BATTLE_CALLS_PER_UNIT_TURN * DECISION_BATTLE_INPUT_TOKENS_PER_CALL * model.inputCostPerToken;
 	return unitTurns * (CHAT_BATTLE_INPUT_TOKENS_PER_CALL * model.inputCostPerToken + CHAT_BATTLE_OUTPUT_TOKENS_PER_CALL * model.outputCostPerToken);
 }
 }

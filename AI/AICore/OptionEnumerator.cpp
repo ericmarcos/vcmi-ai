@@ -45,9 +45,19 @@ namespace AICore
 namespace
 {
 /// Move targets listed per hero, taken in turn from each kind of object (nearest of each kind first)
-constexpr size_t MAX_MOVE_TARGETS_PER_HERO = 30;
+constexpr size_t MAX_MOVE_TARGETS_PER_HERO = 60;
 /// Objects further than this many days of travel are not listed as move targets
-constexpr int64_t MAX_MOVE_TARGET_DAYS = 3;
+constexpr int64_t MAX_MOVE_TARGET_DAYS = 7;
+
+/// The amounts listed out of `most`: all of it, half of it and one
+std::vector<int64_t> amountChoices(int64_t most)
+{
+	std::vector<int64_t> result;
+	for(const int64_t amount : {most, most / 2, int64_t(1)})
+		if(amount > 0 && amount <= most && !vstd::contains(result, amount))
+			result.push_back(amount);
+	return result;
+}
 
 bool affordable(const JsonNode & cost, const JsonNode & resources)
 {
@@ -118,16 +128,173 @@ void addTradeOptions(JsonNode & options, const JsonNode & state)
 				const auto get = rate[1].Integer();
 				if(give <= 0 || get <= 0 || state["resources"][sell].Integer() < give)
 					continue;
+				const int64_t most = state["resources"][sell].Integer() / give;
+				std::set<int64_t> lotCounts = {most};
+				for(const int64_t lots : {1, 2, 5, 10})
+					if(lots < most)
+						lotCounts.insert(lots);
+				for(const int64_t lots : lotCounts)
+				{
+					JsonNode option;
+					option["type"].String() = "trade_resources";
+					option["market"] = market["id"];
+					option["sell"].String() = sell;
+					option["buy"].String() = buy;
+					option["amount"].Integer() = get * lots;
+					option["id"].String() = "trade:m" + std::to_string(market["id"].Integer()) + ":" + sell + ":" + buy + (lots == 1 ? "" : ":n" + std::to_string(lots));
+					option["desc"].String() = "Trade " + std::to_string(give * lots) + " " + sell + " for " + std::to_string(get * lots) + " " + buy;
+					options.Vector().push_back(std::move(option));
+				}
+			}
+		}
+	}
+}
+
+/// Resources (all, half or one) sent to each player a market can send them to
+/// Splits half of a stack or one creature into a free slot, and dismisses a stack. A hero keeps its last stack
+void addStackOptions(JsonNode & options, const JsonNode & armyID, const JsonNode & army, bool isHero)
+{
+	const std::string id = std::to_string(armyID.Integer());
+	const auto & stacks = army.Vector();
+	for(const auto & stack : stacks)
+	{
+		const std::string slot = std::to_string(stack["slot"].Integer());
+		const std::string creature = shortKey(stack["creature"].String());
+		const int64_t count = stack["count"].Integer();
+		if(static_cast<int>(stacks.size()) < GameConstants::ARMY_SIZE)
+			for(const int64_t moved : amountChoices(count))
+			{
+				if(moved == count)
+					continue;
 				JsonNode option;
-				option["type"].String() = "trade_resources";
-				option["market"] = market["id"];
-				option["sell"].String() = sell;
-				option["buy"].String() = buy;
-				option["amount"].Integer() = get;
-				option["id"].String() = "trade:m" + std::to_string(market["id"].Integer()) + ":" + sell + ":" + buy;
-				option["desc"].String() = "Trade " + std::to_string(give) + " " + sell + " for " + std::to_string(get) + " " + buy;
+				option["type"].String() = "split_stack";
+				option["army"] = armyID;
+				option["slot"] = stack["slot"];
+				option["count"].Integer() = moved;
+				option["id"].String() = "split:a" + id + ":s" + slot + ":" + creature + ":n" + std::to_string(moved);
+				option["desc"].String() = "Split " + std::to_string(moved) + " of " + std::to_string(count) + " " + creature + " into a free slot of army #" + id;
 				options.Vector().push_back(std::move(option));
 			}
+		if(isHero && stacks.size() == 1)
+			continue;
+		JsonNode option;
+		option["type"].String() = "dismiss_stack";
+		option["army"] = armyID;
+		option["slot"] = stack["slot"];
+		option["id"].String() = "dismiss:a" + id + ":s" + slot + ":" + creature;
+		option["desc"].String() = "Dismiss " + std::to_string(count) + " " + creature + " of army #" + id;
+		options.Vector().push_back(std::move(option));
+	}
+}
+
+/// Moves of single stacks (all, half or one creature) from one army to another in the same town
+void addTransferOptions(JsonNode & options, const JsonNode & fromID, const JsonNode & from, bool fromHero, const JsonNode & toID, const JsonNode & to)
+{
+	const bool freeSlot = static_cast<int>(to.Vector().size()) < GameConstants::ARMY_SIZE;
+	for(const auto & stack : from.Vector())
+	{
+		if(!freeSlot && std::ranges::none_of(to.Vector(), [&](const JsonNode & other){ return other["creature"] == stack["creature"]; }))
+			continue;
+		const std::string creature = shortKey(stack["creature"].String());
+		const int64_t count = stack["count"].Integer();
+		for(const int64_t moved : amountChoices(count))
+		{
+			if(fromHero && from.Vector().size() == 1 && moved == count)
+				continue;
+			JsonNode option;
+			option["type"].String() = "transfer_stack";
+			option["from"] = fromID;
+			option["to"] = toID;
+			option["slot"] = stack["slot"];
+			option["count"].Integer() = moved;
+			option["id"].String() = "transfer:a" + std::to_string(fromID.Integer()) + ":a" + std::to_string(toID.Integer()) + ":s" + std::to_string(stack["slot"].Integer())
+				+ ":" + creature + ":n" + std::to_string(moved);
+			option["desc"].String() = "Move " + std::to_string(moved) + " of " + std::to_string(count) + " " + creature + " from army #" + std::to_string(fromID.Integer())
+				+ " to army #" + std::to_string(toID.Integer());
+			options.Vector().push_back(std::move(option));
+		}
+	}
+}
+
+/// Artifacts the hero can put on from its backpack (into a free slot, else in place of each artifact it wears there) or take off
+void addArtifactOptions(JsonNode & options, const JsonNode & hero)
+{
+	const std::string id = std::to_string(hero["id"].Integer());
+	for(const auto & [artifact, slots] : hero["equip_slots"].Struct())
+	{
+		std::vector<int64_t> targets;
+		const auto freeSlot = std::ranges::find_if(slots.Vector(), [&](const JsonNode & slot){ return !vstd::contains(hero["worn_slots"].Vector(), slot); });
+		if(freeSlot != slots.Vector().end())
+			targets.push_back(freeSlot->Integer());
+		else
+			for(const auto & slot : slots.Vector())
+				targets.push_back(slot.Integer());
+		for(const int64_t slot : targets)
+		{
+			JsonNode option;
+			option["type"].String() = "equip_artifact";
+			option["hero"] = hero["id"];
+			option["artifact"].String() = artifact;
+			option["target_slot"].Integer() = slot;
+			option["id"].String() = "equip:h" + id + ":" + artifact + ":s" + std::to_string(slot);
+			option["desc"].String() = "Hero #" + id + " puts on " + shortKey(artifact) + " in slot " + std::to_string(slot);
+			options.Vector().push_back(std::move(option));
+		}
+	}
+	std::set<std::string> listed;
+	for(const auto & artifact : hero["unequippable"].Vector())
+	{
+		if(!listed.insert(artifact.String()).second)
+			continue;
+		JsonNode option;
+		option["type"].String() = "unequip_artifact";
+		option["hero"] = hero["id"];
+		option["artifact"] = artifact;
+		option["id"].String() = "unequip:h" + id + ":" + artifact.String();
+		option["desc"].String() = "Hero #" + id + " takes off " + shortKey(artifact.String());
+		options.Vector().push_back(std::move(option));
+	}
+}
+
+/// What one hero can give to or take from another it meets: troops, artifacts or both
+void addExchangeOptions(JsonNode & options, const JsonNode & hero, const JsonNode & other)
+{
+	auto hasTroops = [](const JsonNode & giver)
+	{
+		const auto & army = giver["army"].Vector();
+		return army.size() > 1 || (army.size() == 1 && army.front()["count"].Integer() > 1);
+	};
+	auto hasArtifacts = [](const JsonNode & giver)
+	{
+		return !giver["backpack"].Vector().empty() || !giver["unequippable"].Vector().empty();
+	};
+	auto directions = [&](const auto & movable)
+	{
+		std::vector<std::string> result;
+		if(movable(hero))
+			result.emplace_back("give");
+		if(movable(other))
+			result.emplace_back("take");
+		result.emplace_back("none");
+		return result;
+	};
+	const std::string heroID = std::to_string(hero["id"].Integer());
+	const std::string otherID = std::to_string(other["id"].Integer());
+	for(const auto & army : directions(hasTroops))
+	{
+		for(const auto & artifacts : directions(hasArtifacts))
+		{
+			if(army == "none" && artifacts == "none")
+				continue;
+			JsonNode option;
+			option["id"].String() = "exchange:h" + heroID + ":h" + otherID + (army == "give" && artifacts == "give" ? "" : ":" + army + ":" + artifacts);
+			option["type"].String() = "exchange";
+			option["hero"] = hero["id"];
+			option["other"] = other["id"];
+			option["army"].String() = army;
+			option["artifacts"].String() = artifacts;
+			option["desc"].String() = hero["name"].String() + " meets " + other["name"].String() + ": troops " + army + ", artifacts " + artifacts;
+			options.Vector().push_back(std::move(option));
 		}
 	}
 }
@@ -226,14 +393,17 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 			CreatureID creature(static_cast<int32_t>(offer["creature_id"].Integer()));
 			if(!ActionExecutor::recruitDestination(townObject, creature))
 				continue;
-			JsonNode option;
-			option["id"].String() = "recruit:t" + std::to_string(townID) + ":c" + std::to_string(creature.getNum());
-			option["type"].String() = "recruit";
-			option["town"].Integer() = townID;
-			option["creature"].Integer() = creature.getNum();
-			option["amount"].Integer() = amount;
-			option["desc"].String() = "Recruit " + std::to_string(amount) + " " + shortKey(offer["creature"].String()) + " in " + townName;
-			add(option);
+			for(const int64_t count : amountChoices(amount))
+			{
+				JsonNode option;
+				option["id"].String() = "recruit:t" + std::to_string(townID) + ":c" + std::to_string(creature.getNum()) + (count == amount ? "" : ":n" + std::to_string(count));
+				option["type"].String() = "recruit";
+				option["town"].Integer() = townID;
+				option["creature"].Integer() = creature.getNum();
+				option["amount"].Integer() = count;
+				option["desc"].String() = "Recruit " + std::to_string(count) + " " + shortKey(offer["creature"].String()) + " in " + townName;
+				add(option);
+			}
 		}
 
 		if(ActionExecutor::hireHeroProblem(cc, townObject).empty())
@@ -276,6 +446,38 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 			add(option);
 		}
 
+		for(const auto & item : town["for_sale"].Vector())
+		{
+			if(resources["gold"].Integer() < item["cost"].Integer())
+				continue;
+			JsonNode option;
+			option["id"].String() = "buy:h" + std::to_string(item["hero"].Integer()) + ":" + item["artifact"].String();
+			option["type"].String() = "buy_artifact";
+			option["hero"] = item["hero"];
+			option["artifact"] = item["artifact"];
+			option["desc"].String() = "Buy " + shortKey(item["artifact"].String()) + " for hero #" + std::to_string(item["hero"].Integer()) + " in " + townName;
+			add(option);
+		}
+
+		// The garrison hero's army is the town's upper army; without one the town's own troops are
+		if(!garrisonHero)
+			addStackOptions(options, town["id"], town["garrison"], false);
+		if(visiting)
+		{
+			static const JsonNode NO_ARMY;
+			auto armyOf = [&](const JsonNode & heroID) -> const JsonNode &
+			{
+				const auto & heroes = state["heroes"].Vector();
+				const auto hero = std::ranges::find_if(heroes, [&](const JsonNode & entry){ return entry["id"] == heroID; });
+				return hero == heroes.end() ? NO_ARMY : (*hero)["army"];
+			};
+			const JsonNode & upperID = garrisonHero ? town["garrison_hero"] : town["id"];
+			const JsonNode & upper = garrisonHero ? armyOf(upperID) : town["garrison"];
+			const JsonNode & lower = armyOf(town["visiting_hero"]);
+			addTransferOptions(options, upperID, upper, garrisonHero, town["visiting_hero"], lower);
+			addTransferOptions(options, town["visiting_hero"], lower, true, upperID, upper);
+		}
+
 		if(town["has_shipyard"].Bool() && townObject->shipyardStatus() == IBoatGenerator::GOOD)
 		{
 			ResourceSet cost;
@@ -315,21 +517,22 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 		}
 
 		addUpgradeOptions(options, hero, resources);
+		addStackOptions(options, hero["id"], hero["army"], true);
+		addArtifactOptions(options, hero);
 		addSpellOptions(options, hero);
+		if(hero["can_dig"].Bool())
+		{
+			JsonNode option;
+			option["id"].String() = "dig:h" + std::to_string(heroID);
+			option["type"].String() = "dig";
+			option["hero"].Integer() = heroID;
+			option["desc"].String() = heroName + " digs for the Grail at " + tileText(hero["pos"]);
+			add(option);
+		}
 		for(const auto & other : state["heroes"].Vector())
 		{
-			if(!canExchange(state, hero, other))
-				continue;
-			const int64_t otherID = other["id"].Integer();
-			JsonNode option;
-			option["id"].String() = "exchange:h" + std::to_string(heroID) + ":h" + std::to_string(otherID);
-			option["type"].String() = "exchange";
-			option["hero"].Integer() = heroID;
-			option["other"].Integer() = otherID;
-			option["army"].String() = "give";
-			option["artifacts"].String() = "give";
-			option["desc"].String() = heroName + " gives troops and artifacts to " + other["name"].String();
-			add(option);
+			if(canExchange(state, hero, other))
+				addExchangeOptions(options, hero, other);
 		}
 
 		if(hero["movement"].Integer() <= 0 || hero["in_garrison"].Bool())
@@ -406,6 +609,25 @@ JsonNode enumerateAdventureOptions(CCallback & cc, const JsonNode & state)
 				+ (turns == 0 ? "" : " (" + std::to_string(turns) + (turns == 1 ? " more day)" : " more days)"));
 			add(option);
 		}
+	}
+
+	for(const auto & object : state["objects"].Vector())
+	{
+		if(object["owner"] != state["player"] || object["type"].String() == "town" || object["type"].String() == "hero")
+			continue;
+		const auto * shipyard = dynamic_cast<const IShipyard *>(cc.tryGetObj(ObjectInstanceID(static_cast<int32_t>(object["id"].Integer()))));
+		if(!shipyard || shipyard->shipyardStatus() != IBoatGenerator::GOOD)
+			continue;
+		ResourceSet cost;
+		shipyard->getBoatCost(cost);
+		if(!cc.getResourceAmount().canAfford(cost))
+			continue;
+		JsonNode option;
+		option["id"].String() = "build_boat:o" + std::to_string(object["id"].Integer());
+		option["type"].String() = "build_boat";
+		option["object"] = object["id"];
+		option["desc"].String() = "Build a boat at the shipyard at " + tileText(object["pos"]);
+		add(option);
 	}
 
 	addTradeOptions(options, state);
@@ -749,6 +971,7 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 			continue;
 		}
 		entry["count"].Integer() = unit->getCount();
+		entry["starting_count"].Integer() = unit->unitBaseAmount();
 		entry["first_hp_left"].Integer() = unit->getFirstHPleft();
 		entry["total_health"].Integer() = unit->getTotalHealth();
 		entry["available_health"].Integer() = unit->getAvailableHealth();

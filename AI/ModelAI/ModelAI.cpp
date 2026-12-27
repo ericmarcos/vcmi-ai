@@ -36,6 +36,17 @@
 
 namespace
 {
+/// Steps of the previous turn in a decision model's state, the latest ones
+constexpr size_t MAX_LAST_TURN_STEPS = 20;
+
+/// Adds the events a decision model can be told about
+void addDecisionEvents(std::vector<JsonNode> & list, const JsonNode & events)
+{
+	for(const auto & event : events.Vector())
+		if(JsonNode compact = decisionEvent(event); !compact.isNull())
+			list.push_back(std::move(compact));
+}
+
 /// Rough tokens per character of a request, for cost estimates before a call
 constexpr double TOKENS_PER_CHAR = 0.25;
 /// How long a provider's rate limit on an API key (HTTP 429) pauses model calls before they are tried again
@@ -186,7 +197,7 @@ void ModelAI::onGameStart()
 	{
 		std::map<std::string, std::string> values = PromptLibrary::gameValues(describeGame(), playerID.toString());
 		values["battle_mode"] = battlesMode() == "model" ? "you choose each unit's action in battle" : "VCMI's battle AI fights your battles";
-		values["decisions_per_turn"] = std::to_string(static_cast<int64_t>(prompts.limit("decisionsPerTurn", 30)));
+		values["decisions_per_turn"] = std::to_string(static_cast<int64_t>(prompts.limit("decisionsPerTurn", 60)));
 		values["menu_steps"] = prompts.limit("decisionTwoStep", 0) > 0
 			? " When several kinds of action are possible, first pick a group, then an action in it."
 			: "";
@@ -209,6 +220,7 @@ void ModelAI::onGameStart()
 			values[key] = value;
 		values["rules"] = PromptLibrary::render(prompts.prompt("rules"), values);
 		decisionContextText = PromptLibrary::render(prompts.prompt("decisionContext"), values);
+		decisionDialogContextText = PromptLibrary::render(prompts.prompt("decisionDialogContext"), values);
 		decisionBattleContextText = PromptLibrary::render(prompts.prompt(prompts.prompt("decisionBattleContext").empty() ? "decisionContext" : "decisionBattleContext"), values);
 	}
 
@@ -327,6 +339,10 @@ void ModelAI::loadMemory()
 	intent = saved["intent"].String();
 	for(const auto & event : saved["last_turn"].Vector())
 		turnEvents.push_back(event.String());
+	// onTurnStarted makes these the last turn's
+	const JsonNode & decisionMemory = saved["decision"];
+	decisionsToday = decisionMemory["last_turn"].Vector();
+	eventsSinceLastTurn = decisionMemory["events"].Vector();
 	if(saved["transcript_lines"].isNumber())
 		savedTranscript = {static_cast<uint64_t>(saved["transcript_lines"].Integer()), static_cast<uint64_t>(saved["transcript_archived"].Integer())};
 	const double spent = saved["budget"]["spent_usd"].Float();
@@ -354,6 +370,12 @@ void ModelAI::saveMemory()
 	const JsonNode pending = pendingSeenEvents();
 	for(const auto & event : pending.Vector())
 		memory["last_turn"].Vector().emplace_back(eventText(event));
+	if(id && id->kind() == AiRouter::ModelKind::DECISION)
+	{
+		std::lock_guard lock(memoryMutex);
+		memory["decision"]["last_turn"].Vector() = decisionsToday;
+		addDecisionEvents(memory["decision"]["events"].Vector(), pending);
+	}
 	JsonNode spent = budget->toJson();
 	memory["budget"]["spent_usd"] = spent["spent_usd"];
 	memory["budget"]["calls"] = spent["calls"];
@@ -430,6 +452,14 @@ void ModelAI::onTurnStarted()
 			turnEvents.push_back(eventText(event));
 		lastTurnEvents = turnEvents;
 		turnEvents.clear();
+
+		decisionsLastTurn = std::exchange(decisionsToday, {});
+		if(decisionsLastTurn.size() > MAX_LAST_TURN_STEPS)
+			decisionsLastTurn.erase(decisionsLastTurn.begin(), decisionsLastTurn.end() - MAX_LAST_TURN_STEPS);
+		eventsToday.clear();
+		if(turns > 0) // events of a loaded save are kept for the first turn
+			eventsSinceLastTurn.clear();
+		addDecisionEvents(eventsSinceLastTurn, seen);
 	}
 	std::lock_guard lock(statsMutex);
 	turnSpentUsd = 0;
@@ -1278,6 +1308,8 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 	for(const auto & offer : question["offers"].Vector())
 		anyOffer = anyOffer || offer["available"].Integer() > 0;
 	const bool asked = recruit ? anyOffer : choices.size() >= 2 && kind != "teleport";
+	if(asked && config.dialogs() != "default" && id && id->kind() == AiRouter::ModelKind::DECISION)
+		return answerDecisionQuestion(question);
 	if(config.dialogs() == "default" || !asked || !chatReady() || stopped() || failedPlanStreak >= 3 || rateLimited())
 		return recruit ? autoRecruit(question) : JsonNode();
 
@@ -1366,6 +1398,94 @@ JsonNode ModelAI::answerQuestion(const JsonNode & question)
 	return recruit ? autoRecruit(question) : JsonNode();
 }
 
+JsonNode ModelAI::answerDecisionQuestion(const JsonNode & question)
+{
+	const std::string kind = question["kind"].String();
+	const bool recruit = kind == "recruit";
+	const JsonNode byRules = recruit ? autoRecruit(question) : JsonNode();
+	const AiRouter::IDecisionClient * decider = battleDecider();
+	int64_t day = 0;
+	{
+		std::lock_guard lock(statsMutex);
+		if(!modelReady)
+			return byRules;
+		day = lastDay;
+	}
+	// The options of a commander's level-up say nothing about what they do
+	if(!decider || stopped() || kind == "commander_level_up")
+		return byRules;
+	DecisionDialog dialog = buildDecisionDialog(question);
+	if(!dialog.known)
+		return byRules;
+	dialog.state["day"].Integer() = day;
+
+	auto decide = [&](const std::string & text, const std::vector<AiRouter::DecisionOption> & options, const std::string & step) -> std::optional<AiRouter::DecisionOption>
+	{
+		AiRouter::DecisionRequest request;
+		request.model = clients.model;
+		request.context = decisionDialogContextText;
+		request.state = dialog.state;
+		request.question = text;
+		request.options = options;
+		request.timeout = AiRouter::callTimeoutFor(config, *id);
+		request.cancellation = cancellation;
+		shuffleDecision(request, "dialog:" + kind + ":" + step);
+		const DecisionResult result = callDecision("dialog", *decider, request);
+		if(!result.ok || result.response.confidence < prompts.limit("decisionMinConfidence", 0.0) / static_cast<double>(options.size()))
+			return std::nullopt;
+		for(const auto & option : options)
+			if(option.value == result.response.choice)
+				return option;
+		return std::nullopt;
+	};
+	auto remember = [&](const std::string & answer)
+	{
+		{
+			std::lock_guard lock(statsMutex);
+			++dialogAnswers;
+		}
+		std::lock_guard lock(memoryMutex);
+		decisionsToday.emplace_back(answer);
+	};
+
+	JsonNode reply;
+	if(!recruit)
+	{
+		const auto answer = decide(dialog.question, dialog.options, question["hero_state"]["level"].isNull() ? "" : std::to_string(question["hero_state"]["level"].Integer()));
+		if(!answer)
+			return byRules;
+		remember(dialog.question + " " + answer->description);
+		reply["value"].Integer() = std::stoll(answer->value);
+		return reply;
+	}
+
+	JsonNode amounts;
+	for(const auto & offer : question["offers"].Vector())
+	{
+		// The most this offer can add after the creatures already chosen, by the limits recruitOrders applies
+		const std::string name = parameterName(offer["creature"].String());
+		JsonNode trial = amounts;
+		trial[name] = offer["available"];
+		int64_t most = 0;
+		const RecruitOrders possible = recruitOrders(question, trial);
+		for(const auto & order : possible.orders.Vector())
+			if(order["creature"] == offer["creature_id"])
+				most = order["amount"].Integer();
+		if(most <= 0)
+			continue;
+		const auto creature = decisionKey(offer["creature"].String());
+		const auto answer = decide("How many " + creature + " does the hero recruit here?", recruitChoices(offer, most), creature);
+		if(!answer)
+			return byRules;
+		amounts[name].Integer() = std::stoll(answer->value);
+		remember("at a dwelling: " + answer->description);
+		dialog.state["recruited_here"][creature] = amounts[name];
+	}
+	reply["value"].Integer() = 0;
+	reply["recruit"] = recruitOrders(question, amounts).orders;
+	return reply;
+}
+
 void ModelAI::appendLookupResults(JsonNode & messages, const AiRouter::ChatResponse & response, int & remainingLookups, const std::string & context, int round)
 {
 	JsonNode assistant = response.message;
@@ -1427,8 +1547,9 @@ JsonNode ModelAI::chooseBattleAction(const JsonNode & battle)
 		return autoReply;
 	}
 
-	const size_t maxChoices = static_cast<size_t>(prompts.limit(decider ? "decisionBattleOptions" : "battleOptions", 32));
-	std::vector<BattleChoice> choices = pruneBattleOptions(battle, maxChoices);
+	if(decider)
+		return decisionBattleAction(battle);
+	std::vector<BattleChoice> choices = pruneBattleOptions(battle, static_cast<size_t>(prompts.limit("battleOptions", 32)));
 	if(choices.empty())
 	{
 		std::lock_guard lock(statsMutex);
@@ -1437,7 +1558,7 @@ JsonNode ModelAI::chooseBattleAction(const JsonNode & battle)
 	}
 	if(choices.size() == 1)
 		return choices.front().reply;
-	return decider ? decisionBattleAction(battle, choices) : chatBattleAction(battle, choices);
+	return chatBattleAction(battle, choices);
 }
 
 JsonNode ModelAI::chatBattleAction(const JsonNode & battle, const std::vector<BattleChoice> & choices)
@@ -1720,39 +1841,62 @@ JsonNode ModelAI::chooseDecisionAction(const JsonNode & state)
 		if(!result["error"].isNull())
 			entry["error"] = result["error"];
 		turn.log.push_back(entry);
-		turn.doneToday.push_back(turn.pendingDescription + (result["ok"].Bool() ? "" : " (failed)"));
+		{
+			std::lock_guard lock(memoryMutex);
+			decisionsToday.emplace_back(turn.pendingDescription + actionResultText(result, turn.pendingSnapshot, decisionSnapshot(state, turn.pendingAction)));
+		}
 		if(!result["ok"].Bool())
 		{
 			turn.failedOptions.insert(turn.pendingOption);
 			std::lock_guard lock(statsMutex);
 			++failedModelActions;
 		}
-		else if(boost::algorithm::starts_with(turn.pendingOption, "move:")
-			|| boost::algorithm::starts_with(turn.pendingOption, "exchange:"))
-			turn.failedOptions.insert(turn.pendingOption); // made: repeating the same move or exchange would go nowhere
+		else
+		{
+			// Made: repeating these the same turn would go nowhere, or back and forth between two of them
+			static const std::set<std::string> ONCE = {"move", "exchange", "equip", "unequip", "transfer", "split"};
+			if(ONCE.count(turn.pendingOption.substr(0, turn.pendingOption.find(':'))))
+				turn.failedOptions.insert(turn.pendingOption);
+		}
 		turn.pendingOption.clear();
+	}
+	{
+		std::lock_guard lock(memoryMutex);
+		addDecisionEvents(eventsToday, state["events"]);
 	}
 
 	JsonNode endTurn;
 	endTurn["type"].String() = "end_turn";
-	if(turn.decisionsTaken >= static_cast<int>(prompts.limit("decisionsPerTurn", 30)))
+	const int maxDecisions = static_cast<int>(prompts.limit("decisionsPerTurn", 60));
+	if(turn.decisionsTaken >= maxDecisions)
 		return endTurn;
 
-	const DecisionMenu menu = buildAdventureMenu(state, static_cast<size_t>(prompts.limit("decisionOptions", 40)), turn.failedOptions);
+	const DecisionMenu menu = buildAdventureMenu(state, static_cast<size_t>(prompts.limit("decisionOptions", 64)), turn.failedOptions);
 	if(menu.options.size() < 2)
 		return endTurn; // only end_turn is left
 
 	AiRouter::DecisionRequest request;
 	request.model = clients.model;
 	request.context = decisionContextText;
-	request.state = adventureDecisionState(state);
-	request.state["today_done"].Vector();
-	for(const auto & done : turn.doneToday)
-		request.state["today_done"].Vector().emplace_back(done);
-	request.state["still_possible"].Vector();
-	for(const auto & group : menu.groups)
-		if(menu.actions.count(group.value) == 0 || menu.actions.at(group.value)["type"].String() != "end_turn")
-			request.state["still_possible"].Vector().emplace_back(group.description);
+	if(turn.decisionsTaken == 0)
+	{
+		std::shared_lock gsLock(CGameState::mutex);
+		turn.rankings = decisionRankings(describeThievesGuild());
+	}
+	auto describe = [&](const std::set<int64_t> & focus)
+	{
+		JsonNode result = adventureDecisionState(state, focus);
+		result["steps_left_today"].Integer() = maxDecisions - turn.decisionsTaken;
+		if(!turn.rankings.isNull())
+			result["thieves_guild_rankings"] = turn.rankings;
+		std::lock_guard lock(memoryMutex);
+		result["today_done"].Vector() = decisionsToday;
+		result["last_turn_done"].Vector() = decisionsLastTurn;
+		result["events_today"].Vector() = eventsToday;
+		result["events_since_last_turn"].Vector() = eventsSinceLastTurn;
+		return result;
+	};
+	request.state = describe({});
 	if(prompts.autoMaps())
 		request.map = AICore::decisionMapText(AICore::mapRowsFromState(state), static_cast<int64_t>(prompts.limit("decisionMapMaxTiles", 10368)),
 			static_cast<int>(prompts.limit("mapRadius", 10)), static_cast<int>(prompts.limit("mapMergeMax", 31)));
@@ -1768,6 +1912,7 @@ JsonNode ModelAI::chooseDecisionAction(const JsonNode & state)
 		AiRouter::DecisionRequest kind = request;
 		kind.question = "Which kind of action does the player take next today?";
 		kind.options = menu.groups;
+		shuffleDecision(kind, std::to_string(turn.decisionsTaken) + ":kind");
 		DecisionResult kindResult = callDecision("adventure_kind", *decider, kind);
 		if(!kindResult.ok)
 			return fallbackAction(state, stopped() ? "the game's AI budget is used up" : "the decision call failed");
@@ -1776,7 +1921,27 @@ JsonNode ModelAI::chooseDecisionAction(const JsonNode & state)
 			return endTurn; // the end_turn group
 		request.question = "Which of these actions does the player take?";
 		request.options = group->second;
+
+		// The heroes and towns these actions are about keep their details, the others only a summary
+		std::set<int64_t> focus;
+		for(const auto & option : request.options)
+		{
+			const JsonNode & action = menu.actions.at(option.value);
+			for(const auto * field : {"hero", "other", "town", "army", "market", "object", "target", "from", "to"})
+				if(action[field].isNumber())
+					focus.insert(action[field].Integer());
+		}
+		request.state = describe(focus);
 	}
+	else
+	{
+		// The list may leave options out; the groups cover them all
+		request.state["still_possible"].Vector();
+		for(const auto & group : menu.groups)
+			if(group.value != "end_turn")
+				request.state["still_possible"].Vector().emplace_back(group.description);
+	}
+	shuffleDecision(request, std::to_string(turn.decisionsTaken));
 	DecisionResult result;
 	if(request.options.size() == 1)
 	{
@@ -1816,15 +1981,32 @@ JsonNode ModelAI::chooseDecisionAction(const JsonNode & state)
 	if(action == menu.actions.end() || action->second["type"].String() == "end_turn")
 		return endTurn;
 	turn.pendingOption = choice;
+	turn.pendingAction = action->second;
+	turn.pendingSnapshot = decisionSnapshot(state, action->second);
 	for(const auto & option : request.options)
 		if(option.value == choice)
 			turn.pendingDescription = option.description;
+	// The facts about the place were true before the visit, so the list of steps leaves them out
+	if(action->second["type"].String() == "move")
+		turn.pendingDescription = turn.pendingDescription.substr(0, turn.pendingDescription.find("; "));
 	std::lock_guard lock(statsMutex);
 	++modelActions;
 	return action->second;
 }
 
-JsonNode ModelAI::decisionBattleAction(const JsonNode & battle, const std::vector<BattleChoice> & choices)
+void ModelAI::shuffleDecision(AiRouter::DecisionRequest & request, const std::string & step) const
+{
+	if(prompts.limit("decisionShuffle", 0) <= 0)
+		return;
+	int64_t day = 0;
+	{
+		std::lock_guard lock(statsMutex);
+		day = lastDay;
+	}
+	shuffleOptions(request.options, playerID.toString() + ":" + std::to_string(day) + ":" + step);
+}
+
+JsonNode ModelAI::decisionBattleAction(const JsonNode & battle)
 {
 	JsonNode autoReply;
 	autoReply["type"].String() = "auto";
@@ -1834,14 +2016,42 @@ JsonNode ModelAI::decisionBattleAction(const JsonNode & battle, const std::vecto
 	request.model = battleId ? battleId->model : clients.model;
 	request.context = decisionBattleContextText;
 	request.state = battleDecisionState(battle);
-	request.question = "What should the active unit do now?";
-	for(const auto & choice : choices)
-		request.options.push_back({choice.id, choice.description});
+	request.map = describeBattleField(battle);
 	request.timeout = std::chrono::milliseconds(static_cast<int64_t>(prompts.limit("battleCallTimeoutS", 10) * 1000));
 	request.cancellation = cancellation;
 
+	// All options in one question while they fit; else first the kind of action, then one action of that kind
+	const BattleMenu menu = buildBattleMenu(battle, static_cast<size_t>(prompts.limit("decisionBattleOptions", 64)));
+	const std::string step = "battle:" + std::to_string(battle["battle_id"].Integer()) + ":" + std::to_string(battle["round"].Integer()) + ":" + std::to_string(battle["active"].Integer());
 	const auto started = std::chrono::steady_clock::now();
-	DecisionResult result = callDecision("battle", *decider, request);
+	DecisionResult result;
+	std::string chosen;
+	request.options = menu.options;
+	if(!menu.groups.empty())
+	{
+		request.options = menu.groups;
+		request.question = "Which kind of action does the active unit or its hero take now?";
+		shuffleDecision(request, step + ":kind");
+		result = callDecision("battle_kind", *decider, request);
+		if(result.ok)
+			chosen = result.response.choice;
+		if(const auto group = menu.groupOptions.find(chosen); group != menu.groupOptions.end())
+		{
+			request.options = group->second;
+			chosen.clear();
+		}
+	}
+	else if(menu.options.size() == 1)
+	{
+		return menu.choices.begin()->second.reply;
+	}
+	if(chosen.empty() && (menu.groups.empty() || result.ok))
+	{
+		request.question = "What does the active unit or its hero do now?";
+		shuffleDecision(request, step);
+		result = callDecision("battle", *decider, request);
+		chosen = result.response.choice;
+	}
 	{
 		std::lock_guard lock(statsMutex);
 		battleDecisionLatency += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
@@ -1867,26 +2077,23 @@ JsonNode ModelAI::decisionBattleAction(const JsonNode & battle, const std::vecto
 				std::lock_guard lock(statsMutex);
 				++chatBattleRescues;
 			}
-			return chatBattleAction(battle, choices);
+			return chatBattleAction(battle, pruneBattleOptions(battle, static_cast<size_t>(prompts.limit("battleOptions", 32))));
 		}
 		std::lock_guard lock(statsMutex);
 		++battleFallbacks;
 		return autoReply;
 	}
 
-	for(const auto & choice : choices)
+	if(const auto choice = menu.choices.find(chosen); choice != menu.choices.end())
 	{
-		if(choice.id == result.response.choice)
-		{
-			std::vector<std::pair<std::string, double>> ranked(result.response.scores.begin(), result.response.scores.end());
-			std::sort(ranked.begin(), ranked.end(), [](const auto & a, const auto & b){ return a.second > b.second; });
-			if(ranked.size() > 4)
-				ranked.resize(4);
-			stageBattleReasoning(battle, choice.description, "", result.response.confidence, std::move(ranked));
-			std::lock_guard lock(statsMutex);
-			++battleDecisions;
-			return choice.reply;
-		}
+		std::vector<std::pair<std::string, double>> ranked(result.response.scores.begin(), result.response.scores.end());
+		std::sort(ranked.begin(), ranked.end(), [](const auto & a, const auto & b){ return a.second > b.second; });
+		if(ranked.size() > 4)
+			ranked.resize(4);
+		stageBattleReasoning(battle, choice->second.description, "", result.response.confidence, std::move(ranked));
+		std::lock_guard lock(statsMutex);
+		++battleDecisions;
+		return choice->second.reply;
 	}
 	std::lock_guard lock(statsMutex);
 	++battleFallbacks;

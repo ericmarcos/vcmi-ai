@@ -142,3 +142,5 @@ struct RecruitOrders
 	std::string text; ///< e.g. "recruited 5 griffin, 2 griffin cut to what the resources pay for"
 };
 RecruitOrders recruitOrders(const JsonNode & question, const JsonNode & arguments);
+/// The name of a creature in the arguments of recruitOrders: its key as a tool parameter name
+std::string parameterName(const std::string & key);

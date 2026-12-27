@@ -1579,7 +1579,8 @@ std::string heroMovedText(const JsonNode & event)
 	return text;
 }
 
-/// A tool parameter name made of a creature key
+}
+
 std::string parameterName(const std::string & key)
 {
 	std::string name = shortKey(key);
@@ -1587,7 +1588,6 @@ std::string parameterName(const std::string & key)
 		if(!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-')
 			c = '_';
 	return name;
-}
 }
 
 std::string eventText(const JsonNode & event)

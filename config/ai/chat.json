@@ -2,7 +2,7 @@
 // Edit and restart the game to tune them; no rebuild needed. See docs/ai/PLAN-ai-opponents.md (W6, D10).
 // "version" goes into every transcript line, so change it whenever a prompt or template changes.
 {
-	"version" : "chat-v20",
+	"version" : "chat-v22",
 
 	"prompts" : {
 		"rules" : "config/ai/prompts/rules.txt",
@@ -14,6 +14,7 @@
 		"battle" : "config/ai/prompts/chat-battle.txt",
 		"decisionContext" : "config/ai/prompts/decision-context.txt",
 		"decisionBattleContext" : "config/ai/prompts/decision-battle-context.txt",
+		"decisionDialogContext" : "config/ai/prompts/decision-dialog-context.txt",
 		// With limits.autoMaps 1 only: the automatic maps in "system", and the adventure map of decision models in "decisionContext"
 		"autoMapsRule" : "config/ai/prompts/auto-maps.txt",
 		"decisionMapRule" : "config/ai/prompts/decision-map.txt"
@@ -48,10 +49,11 @@
 		"battleRatioToEngage" : 1.0, // chat models: a move onto an army stronger than this times the hero's needs accept_battle
 
 		// Decision models (W7)
-		"decisionsPerTurn" : 30,       // single decisions per turn on the adventure map, then the turn ends
-		"decisionOptions" : 40,        // adventure options offered per decision
+		"decisionsPerTurn" : 60,       // single decisions per turn on the adventure map, then the turn ends
+		"decisionOptions" : 64,        // adventure options offered per decision; longer groups are split into pages
 		"decisionTwoStep" : 1,         // 1 = pick the kind of action first (a hero, a town's building, recruiting...), then one action of it
-		"decisionBattleOptions" : 32,  // battle options offered per unit turn, after pruning
+		"decisionBattleOptions" : 64,  // battle options offered in one question; when there are more, the kind of action is asked first
+		"decisionShuffle" : 1,         // 1 = list the options in an order set by the player, day and step; 0 = grouped by kind
 		// Times a uniform pick (1 / options): below it VCMI plays the step (the scripted policy, BattleAI, or the chat model
 		// in composites). 0 = the model's pick always plays, so results measure the model alone
 		"decisionMinConfidence" : 0,
