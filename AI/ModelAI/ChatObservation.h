@@ -35,7 +35,7 @@ struct ChatObservation
 {
 	/// Template values: day, week, day_of_week, days_left, player, players, targets, resources, income, mines,
 	/// markets and puzzle (each empty, or lines that start with a line break), heroes,
-	/// towns, known_towns, threats, objects, frontier, and auto_maps: the automatic map text with a heading and an
+	/// towns, known_towns, threats, objects, frontier, actions (possibleActionsText), and auto_maps: the automatic map text with a heading and an
 	/// empty line after it, or empty when limits.autoMaps is 0
 	std::map<std::string, std::string> values;
 	std::map<std::string, ChatDestination> destinations; ///< by tile
@@ -65,13 +65,16 @@ struct PlanStep
 	std::string label; ///< one line for transcripts and prompts
 };
 
-/// The tools of a planning call, generated from AICore::ActionExecutor::definitions(): one per
-/// action type, with the values the state allows as enums (heroes, towns, affordable buildings and
-/// recruits from the state's options), plus "note". Action types the state offers nothing for are left out.
-/// With offerQueries, also "lookup" (game data), "get_map", "find_path" (map format 1) and "inspect_tile", answered without an action.
-/// messageRecipients: ChatObservation::messageRecipients; when set, also "message" and, with offerQueries, "read_messages".
-JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, bool offerQueries,
-	const std::optional<std::vector<std::string>> & messageRecipients = std::nullopt);
+/// The actions possible now and the values their parameters can take: {"build": {"town": [3], "building": [11]}, ...}.
+/// Parameters that take any value (tiles, counts, directions, free slots) are left out, and so is end_turn, which is always possible.
+JsonNode possibleActions(const JsonNode & state);
+/// possibleActions as lines of a summary
+std::string possibleActionsText(const JsonNode & actions);
+
+/// The tools of a planning call: "note", the queries, with messages also "message" and "read_messages", and one per action of
+/// AICore::ActionExecutor::definitions(). They stay the same for a whole game, because they come first in a provider's
+/// prompt cache: a change would make every token after them uncached. What is possible now goes into the summary.
+JsonNode buildPlanTools(const PromptLibrary & prompts, bool messages);
 
 /// Converts a tool call of a planning reply into a plan step (never throws; errors in .error)
 PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & observation);
@@ -100,9 +103,9 @@ AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const C
 /// The notes kept from a note call, cut to maxChars, and the call's result: "noted", or how much was cut
 std::pair<std::string, std::string> keptNotes(const std::string & notes, size_t maxChars);
 
-/// Whether the reply after this one counts against maxRepliesPerDay: not after a reply that only made queries,
-/// or the day's first note-only reply, unless the plan was interrupted (then a new summary goes out)
-bool nextReplyCounts(bool queriesOnly, bool noteOnly, const std::string & interruption);
+/// Whether the call after this reply gets a new summary: not after a reply that only made queries,
+/// or the day's first note-only reply, unless the plan was interrupted
+bool needsNewSummary(bool queriesOnly, bool noteOnly, const std::string & interruption);
 
 /// Drops the steps not run yet; returns how many queries they had reserved
 int dropSteps(std::deque<PlanStep> & steps);

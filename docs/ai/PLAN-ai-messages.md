@@ -36,7 +36,7 @@ These apply to every game and have no switch.
 - `text`: at most `messageMaxChars` characters. A longer text is refused with its length, not cut, so the model can shorten it.
 - **Per turn:** one public message, and one private message to each other player. With four players that is at most four messages a turn. A used recipient is refused until the next turn, and unused messages do not carry over.
 - **When:** at any point of the turn. Calls run in order, so a message can go before, between or after actions. It takes no action. If an earlier action interrupts the reply, the message is not sent and does not use up its recipient.
-- A reply with only messages does not end the day, but counts against `maxRepliesPerDay`.
+- A reply with only messages does not end the day, but counts against `maxIdleReplies`.
 
 ### Delivery
 

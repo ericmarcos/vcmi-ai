@@ -99,6 +99,8 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		std::string fallbackReason;
 		int replans = 0; ///< replies after the first one this day (results sent back, the model goes on)
 		int stepsTaken = 0;
+		int stepsAtReply = 0; ///< stepsTaken when the last reply arrived
+		int idleReplies = 0; ///< replies that ran no action this day, those that only looked things up and the first note-only one not included
 		std::deque<PlanStep> steps;
 		std::optional<PlanStep> pending; ///< sent to the executor; its result comes with the next state
 		int lostBattlesAtStep = 0;
@@ -232,8 +234,10 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	bool startDay(const JsonNode & state);
 	/// interruption: why the rest of the last reply's calls were not run, or empty when they all ran
 	bool continueDay(const JsonNode & state, const std::string & interruption);
+	/// Actions the model may still take this day
+	int actionsLeft() const;
 	bool askForActions(const JsonNode & state, const ChatObservation & observation, const std::string & purpose);
-	bool lookupsLeft() const;
+	int lookupsLeft() const;
 	/// The result of a lookup call of the turn: the game data asked for, or why it was refused
 	std::string answerLookup(const PlanStep & step);
 	/// The game data a lookup query ({kind, name, town}) asks for, cut to lookupMaxChars; any thread, game-state lock released

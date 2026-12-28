@@ -134,7 +134,7 @@ TEST(DirectChatClientTest, openAiBodyUsesTheResponsesFormat)
 	ASSERT_TRUE(reply.ok) << reply.error;
 	request = followUp(request, reply);
 
-	JsonNode body = OpenAiChatClient::buildResponsesBody(request);
+	JsonNode body = OpenAiChatClient::buildResponsesBody(request, false);
 	EXPECT_FALSE(body["store"].Bool());
 	EXPECT_EQ(body["reasoning"]["effort"].String(), "low") << "tools and reasoning effort together";
 	EXPECT_EQ(body["max_output_tokens"].Integer(), 1500);
@@ -155,6 +155,15 @@ TEST(DirectChatClientTest, openAiBodyUsesTheResponsesFormat)
 	EXPECT_EQ(input[4]["call_id"].String(), "call_1");
 	EXPECT_EQ(input[4]["output"].String(), "done");
 	EXPECT_EQ(input[5]["role"].String(), "user");
+
+	// Breakpoints end what the next request repeats: the system prompt and the results before the newest user message
+	body = OpenAiChatClient::buildResponsesBody(request, true);
+	const auto & marked = body["input"].Vector();
+	EXPECT_EQ(marked[0]["content"][0]["prompt_cache_breakpoint"]["mode"].String(), "explicit");
+	EXPECT_EQ(marked[4]["output"][0]["type"].String(), "input_text");
+	EXPECT_EQ(marked[4]["output"][0]["text"].String(), "done");
+	EXPECT_EQ(marked[4]["output"][0]["prompt_cache_breakpoint"]["mode"].String(), "explicit");
+	EXPECT_TRUE(marked[5]["content"].isString());
 }
 
 TEST(DirectChatClientTest, openAiResponsesReplyBecomesToolCalls)
@@ -266,6 +275,9 @@ TEST(DirectChatClientTest, openAiAndOpenRouterThroughTheMock)
 	withEffort.effort = "low";
 	ChatResponse noEffort = openAi.chat(withEffort);
 	EXPECT_TRUE(noEffort.ok) << "a model without reasoning is asked again without the effort: " << noEffort.error;
+	ChatRequest withBreakpoints = planRequest("nobreakpoints/gpt-4o-mini");
+	ChatResponse noBreakpoints = openAi.chat(withBreakpoints);
+	EXPECT_TRUE(noBreakpoints.ok) << "a model before GPT-5.6 is asked again without cache breakpoints: " << noBreakpoints.error;
 
 	OpenAiChatClient openRouter(http, "openrouter", MockRouter::url() + "/api", MockRouter::key());
 	models.clear();

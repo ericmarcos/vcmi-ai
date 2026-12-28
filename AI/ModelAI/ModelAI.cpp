@@ -217,8 +217,8 @@ void ModelAI::onGameStart()
 		values["menu_steps"] = prompts.limit("decisionTwoStep", 0) > 0
 			? " When several kinds of action are possible, first pick a group, then an action in it."
 			: "";
-		values["max_replies"] = std::to_string(static_cast<int64_t>(prompts.limit("maxRepliesPerDay", 8)));
-		values["max_actions"] = std::to_string(static_cast<int64_t>(prompts.limit("maxPlanSteps", 30)));
+		values["max_idle_replies"] = std::to_string(static_cast<int64_t>(prompts.limit("maxIdleReplies", 8)));
+		values["max_actions"] = std::to_string(static_cast<int64_t>(prompts.limit("maxPlanSteps", 60)));
 		values["max_lookups"] = std::to_string(static_cast<int64_t>(prompts.limit("maxLookupsPerDay", 24)));
 		values["notes_max_chars"] = std::to_string(static_cast<int64_t>(prompts.limit("notesMaxChars", 800)));
 		values["map_legend"] = AICore::MapSymbols::shipped().legend(AICore::otherTerrainNames());
@@ -729,20 +729,19 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state, const std::string & i
 		}
 		failedPlanStreak = 0;
 	}
-	else if(!interruption.empty() && turn.replans < static_cast<int>(prompts.limit("maxRepliesPerDay", 8)) - 1)
+	else if(!interruption.empty() && actionsLeft() > 0)
 	{
 		continueDay(state, interruption); // if it fails, the rest of the old reply goes on
 		if(stopped())
 			return fallbackAction(state, "the game's AI budget is used up");
 	}
 
-	const auto maxSteps = static_cast<int>(prompts.limit("maxPlanSteps", 30));
 	const double ratio = prompts.limit("battleRatioToEngage", 1.0);
 	while(!turn.steps.empty())
 	{
 		PlanStep step = turn.steps.front();
 		turn.steps.pop_front();
-		if(step.tool == "end_turn" || turn.stepsTaken >= maxSteps)
+		if(step.tool == "end_turn" || actionsLeft() <= 0)
 		{
 			turn.ended = true;
 			turn.lookups -= dropSteps(turn.steps);
@@ -827,9 +826,11 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state, const std::string & i
 		return step.action;
 	}
 
-	// The reply's calls all ran without end_turn: send their results and ask for more. Replies that only
-	// looked things up are bounded by the day's lookups instead of its replies, and one note-only reply a day is free
-	if(!turn.ended && turn.stepsTaken < maxSteps && (turn.lookupsOnly || turn.noteOnly || turn.replans < static_cast<int>(prompts.limit("maxRepliesPerDay", 8)) - 1))
+	// The reply's calls all ran without end_turn: send their results and ask for more. Actions are bounded by the day's
+	// actions, replies that only looked things up by the day's lookups, and one note-only reply a day is free
+	if(!turn.ended && !turn.lookupsOnly && !turn.noteOnly && turn.stepsTaken == turn.stepsAtReply)
+		++turn.idleReplies;
+	if(!turn.ended && actionsLeft() > 0 && turn.idleReplies < static_cast<int>(prompts.limit("maxIdleReplies", 8)))
 	{
 		if(continueDay(state, "") && !turn.ended)
 			return chooseChatAction(state, {});
@@ -848,9 +849,16 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state, const std::string & i
 	return endTurn;
 }
 
+int ModelAI::actionsLeft() const
+{
+	return static_cast<int>(prompts.limit("maxPlanSteps", 60)) - turn.stepsTaken;
+}
+
 ChatObservation ModelAI::observe(const JsonNode & state)
 {
 	ChatObservation observation = ChatObservation::build(state, prompts);
+	observation.values["actions_left"] = std::to_string(actionsLeft());
+	observation.values["lookups_left"] = std::to_string(lookupsLeft());
 	if(!board)
 		return observation;
 	const std::string player = playerID.toString();
@@ -936,7 +944,7 @@ bool ModelAI::startDay(const JsonNode & state)
 bool ModelAI::continueDay(const JsonNode & state, const std::string & interruption)
 {
 	// After a reply that only looked things up or wrote notes, the game is as the last summary shows it: no new summary
-	const bool unchanged = !nextReplyCounts(turn.lookupsOnly, turn.noteOnly, interruption);
+	const bool unchanged = !needsNewSummary(turn.lookupsOnly, turn.noteOnly, interruption);
 	if(!unchanged)
 		++turn.replans;
 	// Every call of the last reply gets a result; calls not run yet are dropped
@@ -975,7 +983,7 @@ bool ModelAI::continueDay(const JsonNode & state, const std::string & interrupti
 
 bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & observation, const std::string & purpose)
 {
-	const JsonNode tools = buildPlanTools(state, prompts, lookupsLeft(), observation.messageRecipients);
+	const JsonNode tools = buildPlanTools(prompts, board != nullptr);
 	const int maxTokens = static_cast<int>(prompts.limit(purpose == "plan" ? "planMaxTokens" : "replanMaxTokens", 1500));
 
 	CallResult result = callChat(purpose, compactConversation(turn.conversation), tools, maxTokens, [](const AiRouter::ChatResponse & response) -> std::string
@@ -1041,16 +1049,14 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 	const std::string newNotes = reply.note ? reply.note->notes : "";
 	const std::deque<PlanStep> & steps = reply.steps;
 
-	// A reply with no action ends the day, unless it looked something up or wrote notes: the model goes on.
-	// Models that send one call per reply often start the day with a note alone, so the first such reply is free
+	// Models that send one call per reply often start the day with a note alone, so the first such reply is not an idle one
 	turn.lookupsOnly = reply.queriesOnly;
 	turn.noteOnly = steps.empty() && !turn.lookupsOnly && reply.note && !turn.noteOnlyUsed;
 	if(turn.noteOnly)
 		turn.noteOnlyUsed = true;
-	if(steps.empty() && !turn.lookupsOnly && !reply.note)
-		turn.ended = true;
 
 	turn.steps = steps;
+	turn.stepsAtReply = turn.stepsTaken;
 	for(auto enemy : observation.visibleEnemyHeroes)
 		turn.enemyHeroesAtPlan.insert(enemy);
 
@@ -1089,9 +1095,9 @@ bool ModelAI::askForActions(const JsonNode & state, const ChatObservation & obse
 	return true;
 }
 
-bool ModelAI::lookupsLeft() const
+int ModelAI::lookupsLeft() const
 {
-	return turn.lookups < static_cast<int>(prompts.limit("maxLookupsPerDay", 24));
+	return std::max(0, static_cast<int>(prompts.limit("maxLookupsPerDay", 24)) - turn.lookups);
 }
 
 std::set<int64_t> ModelAI::attackersOnRoute(const JsonNode & move)

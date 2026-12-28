@@ -190,20 +190,17 @@ TEST_F(MessageBoardTest, aGameLoadedAgainForgetsTheDiscardedMessages)
 
 TEST(MessageToolsTest, exchangingMessagesNeedsTheBoard)
 {
-	const JsonNode state = parse(R"({"player": "red", "day": 1})");
 	const auto prompts = messagePrompts(20);
 	ChatObservation observation;
-	const Names off = toolNames(buildPlanTools(state, prompts, true));
+	const Names off = toolNames(buildPlanTools(prompts, false));
 	EXPECT_FALSE(vstd::contains(off, "message"));
 	EXPECT_FALSE(vstd::contains(off, "read_messages"));
 	EXPECT_FALSE(toPlanStep(call("message", R"({"to": "blue", "text": "hi"})", "a"), observation).error.empty());
 	EXPECT_FALSE(toPlanStep(call("read_messages", "{}", "a"), observation).error.empty());
 
-	const JsonNode on = buildPlanTools(state, prompts, true, Names{"all", "blue"});
-	EXPECT_TRUE(vstd::contains(toolNames(on), "message"));
-	EXPECT_TRUE(vstd::contains(toolNames(on), "read_messages"));
-	EXPECT_FALSE(vstd::contains(toolNames(buildPlanTools(state, prompts, true, Names{})), "message")) << "nobody left to write to";
-	EXPECT_FALSE(vstd::contains(toolNames(buildPlanTools(state, prompts, false, Names{"all"})), "read_messages")) << "no lookups left";
+	const Names on = toolNames(buildPlanTools(prompts, true));
+	EXPECT_TRUE(vstd::contains(on, "message"));
+	EXPECT_TRUE(vstd::contains(on, "read_messages"));
 }
 
 TEST(MessageToolsTest, messagesWaitForTheCallsBeforeThem)

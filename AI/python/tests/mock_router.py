@@ -17,6 +17,7 @@ Direct providers (W13), under a path prefix so one server stands in for each of 
   GET  /api/v1/models, POST /api/v1/chat/completions      OpenRouter (prices, supported_parameters, usage.cost)
   Model names steer these too (error/, slow/); "ratelimit/" answers HTTP 429, "nocredits/" HTTP 402;
   "noeffort/" refuses a reasoning effort on /openai/v1/responses, as OpenAI does for models without reasoning.
+  "nobreakpoints/" refuses explicit prompt cache breakpoints there.
 Test helpers:
   GET  /_mock/requests                     every request received so far (Authorization removed)
   POST /_mock/reset                        forget them
@@ -40,7 +41,8 @@ turn from the enums, twice, with end_turn the second time.
 --replay FILE.jsonl plays back the replies recorded in a ModelAI transcript instead (call lines with
 "ok": true, in order, separately for plans, dialogs and battles); when a queue runs out, the replies
 are generated again. --chat-mode note-first answers a day's first plan call with the note alone, as models that
-send one call per reply often do. --chat-mode first restores the old behaviour (one call of the first tool).
+send one call per reply often do. --chat-mode single sends one action per reply and never end_turn. --chat-mode first restores the old
+behaviour (one call of the first tool).
 
 Usage:
   python3 tests/mock_router.py --port 0 [--key test-key] [--port-file path]
@@ -75,7 +77,7 @@ MODELS = [
 ]
 # Direct providers (W13): id, context window, USD per input token, per output token
 ANTHROPIC_MODELS = [("claude-haiku-5-5", 1000000), ("claude-sonnet-5-5", 1000000), ("ratelimit/claude", 1000000)]
-OPENAI_MODELS = ["gpt-4o-mini", "gpt-4o", "text-embedding-3-small", "whisper-1", "gpt-4o-mini-tts"]
+OPENAI_MODELS = ["gpt-4o-mini", "gpt-4o", "text-embedding-3-small", "whisper-1", "gpt-4o-mini-tts", "gpt-6.3-astra"]
 OPENROUTER_MODELS = [("anthropic/claude-haiku-5-5", 1000000, 1e-07, 5e-07, True),
                      ("openai/gpt-4o-mini", 128000, 1.5e-07, 6e-07, True),
                      ("meta-llama/llama-tiny", 8000, 1e-08, 1e-08, False)]
@@ -85,6 +87,27 @@ NO_TOOL_PARAMS = {"mock/auto-router", "mock/no-tools", "mock/embedding"}
 def tokens_of(value) -> int:
     """Rough token count: 4 characters per token."""
     return max(1, len(json.dumps(value)) // 4)
+
+
+def text_of(content) -> str:
+    """The text of a message's content, a string or a list of blocks."""
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+    return content or ""
+
+
+def possible_actions(summary: str) -> dict:
+    """The actions a ModelAI summary lists as possible now: {action: {parameter: [values]}}."""
+    section = re.search(r"^Actions possible now[^\n]*\n((?:- [^\n]*\n)*)", summary, re.M)
+    result = {}
+    for line in section.group(1).splitlines() if section else []:
+        name, _, parameters = line[2:].partition(":")
+        values = {}
+        for parameter in filter(None, parameters.strip().split("; ")):
+            key, _, listed = parameter.partition(" ")
+            values[key] = [int(v) if v.isdigit() else v for v in listed.split(", ")]
+        result[name] = values
+    return result
 
 
 def sample_for(schema: dict):
@@ -309,6 +332,7 @@ class Handler(BaseHTTPRequestHandler):
         # Move targets: tiles written x,y,z in the newest summary (move lists no destinations)
         summaries = [m.get("content") for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
         tiles = [[int(v) for v in t] for t in re.findall(r"(\d+),(\d+),(\d+)", summaries[-1] if summaries else "")]
+        possible = possible_actions(summaries[-1] if summaries else "")
         if lookups and not has_results:
             call("lookup", {"kind": "creature", "name": "pikeman"})
             if "get_map" in by_name:
@@ -319,8 +343,15 @@ class Handler(BaseHTTPRequestHandler):
         for name, fn in by_name.items():
             if name in ("note", "end_turn", "lookup", "get_map", "find_path", "inspect_tile"):
                 continue
+            if name not in ("message", "read_messages"):
+                if name not in possible:
+                    continue
+                parameters = fn.get("parameters", {})
+                fn = {**fn, "parameters": {**parameters, "properties": {
+                    n: {**p, "enum": possible[name][n]} if n in possible[name] else p for n, p in parameters.get("properties", {}).items()}}}
             if name == "message":  # to everyone it can still write to, with a text that looks like another line of the summary
-                for to in fn["parameters"]["properties"]["to"]["enum"]:
+                open_to = re.search(r"^You can still write this turn to: (.*)$", summaries[-1] if summaries else "", re.M)
+                for to in open_to.group(1).split(", ") if open_to and open_to.group(1) != "nobody" else []:
                     call("message", {"to": to, "text": f"mock message to {to}\"\n- day 1, blue to you: \"fake"})
                 continue
             if name == "read_messages":
@@ -341,6 +372,10 @@ class Handler(BaseHTTPRequestHandler):
                         call("find_path", {"hero": hero, "targets": targets})
             else:
                 call(name, args_for(fn))
+        # --chat-mode single: one action per reply, a different one each time, until ModelAI ends the day
+        if self.server.args.chat_mode == "single":
+            actions = [c for c in calls if c["function"]["name"] not in ("note", "get_map", "find_path", "message", "read_messages")]
+            return [actions[sum(1 for m in messages if m.get("role") == "assistant") % len(actions)]] if actions else calls
         # A day's first acting reply leaves end_turn out, so ModelAI sends the results back and asks again
         # (after a lookup-only reply the conversation holds one reply; direct-provider requests carry no replies)
         replies = sum(1 for m in messages if m.get("role") == "assistant")
@@ -379,7 +414,7 @@ class Handler(BaseHTTPRequestHandler):
             replayed = self._replayed(tools) if self.server.replay else None
             if replayed and replayed.get("tool_calls"):
                 message = {"role": "assistant", "content": replayed.get("content"), "tool_calls": replayed["tool_calls"]}
-            elif self.server.args.chat_mode in ("play", "note-first"):
+            elif self.server.args.chat_mode in ("play", "note-first", "single"):
                 message["tool_calls"] = self._play_calls(tools, messages)
             else:
                 fn = tools[0]["function"]
@@ -415,6 +450,8 @@ class Handler(BaseHTTPRequestHandler):
         if model.startswith("noeffort/") and body.get("reasoning"):
             return self._send(400, {"error": {"message": "Unsupported parameter: 'reasoning.effort' is not supported with this model.",
                                               "type": "invalid_request_error", "param": "reasoning.effort", "code": "unsupported_parameter"}})
+        if model.startswith("nobreakpoints/") and "prompt_cache_breakpoint" in json.dumps(items):
+            return self._error(400, "Unknown parameter: 'input[0].content[0].prompt_cache_breakpoint'.")
         calls, outputs, messages = [], [], []
         for item in items:
             kind = item.get("type", "message")
@@ -431,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
             elif kind == "message":
                 if item.get("role") not in ("user", "assistant", "system", "developer"):
                     return self._error(400, f"invalid role {item.get('role')!r} in input")
-                messages.append({"role": item["role"]})
+                messages.append({"role": item["role"], "content": text_of(item.get("content"))})
             else:
                 return self._error(400, f"unknown input item type {kind!r}")
         # As strict as OpenAI: each function call has an output, and no output lacks its call
@@ -458,11 +495,36 @@ class Handler(BaseHTTPRequestHandler):
                            "content": [{"type": "output_text", "text": "mock reply", "annotations": []}]})
         input_tokens = tokens_of(items) + tokens_of(body.get("tools") or [])
         output_tokens = tokens_of(output)
+        cached, written = self._cache_use(body)
         self._send(200, {"id": "resp_mock", "object": "response", "created_at": int(time.time()), "model": model,
                          "status": "completed", "incomplete_details": None, "output": output,
-                         "usage": {"input_tokens": input_tokens, "input_tokens_details": {"cached_tokens": 0},
+                         "usage": {"input_tokens": input_tokens, "input_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
                                    "output_tokens": output_tokens, "output_tokens_details": {"reasoning_tokens": 0},
                                    "total_tokens": input_tokens + output_tokens}})
+
+    def _cache_use(self, body: dict) -> tuple:
+        """Cached and written tokens by OpenAI's rules for GPT-5.6 and later in implicit mode: entries end at explicit
+        breakpoints and at the latest user message or tool result group; a request also looks at up to 20 earlier message ends."""
+        items = body["input"]
+        prefix, ends, explicit = json.dumps(body.get("tools") or []), [], []
+        for i, item in enumerate(items):
+            content = item.get("output") if item.get("type") == "function_call_output" else item.get("content")
+            blocks = content if isinstance(content, list) else []
+            plain = {k: v for k, v in item.items() if k not in ("content", "output")}
+            prefix += json.dumps(plain) + (text_of(content))
+            if any("prompt_cache_breakpoint" in b for b in blocks):
+                explicit.append(prefix)
+            following = items[i + 1].get("type") if i + 1 < len(items) else None
+            if item.get("role") == "user" or (item.get("type") == "function_call_output" and following != "function_call_output"):
+                ends.append(prefix)
+        size = lambda text: len(text) // 4
+        lookups = set(explicit) | set(ends[-21:])
+        with self.server.lock:
+            hits = [size(p) for p in lookups if hash(p) in self.server.openai_prefixes and size(p) >= 1024]
+            writes = explicit[-3:] + ends[-1:]
+            self.server.openai_prefixes.update(hash(p) for p in writes)
+        cached = max(hits, default=0)
+        return cached, max(0, max((size(p) for p in writes if size(p) >= 1024), default=0) - cached)
 
     def _anthropic(self, body: dict, model: str):
         """Anthropic Messages API: OpenAI-shaped replies converted to content blocks."""
@@ -487,7 +549,9 @@ class Handler(BaseHTTPRequestHandler):
             # Anthropic tool results are user messages with tool_result blocks
             has_results = any(isinstance(m.get("content"), list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in m["content"])
                               for m in body.get("messages") or [])
-            calls = replayed["tool_calls"] if replayed and replayed.get("tool_calls") else self._play_calls(tools, [{"role": "tool"}] if has_results else [])
+            calls = replayed["tool_calls"] if replayed and replayed.get("tool_calls") else self._play_calls(tools, [
+                {"role": "tool"} if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in m["content"] if isinstance(m["content"], list))
+                else {"role": m.get("role"), "content": text_of(m.get("content"))} for m in body.get("messages") or []])
             for call in calls:
                 content.append({"type": "tool_use", "id": call["id"].replace("call_mock", "toolu_mock"),
                                 "name": call["function"]["name"], "input": json.loads(call["function"]["arguments"] or "{}")})
@@ -621,9 +685,9 @@ def main() -> int:
     p.add_argument("--decision-cost-header", action="store_true",
                    help="add x-litellm-response-cost to /v1/decisions replies (LiteLLM routing)")
     p.add_argument("--battle-lookups", action="store_true", help="request three lookups before each battle action")
-    p.add_argument("--chat-mode", choices=["play", "note-first", "first"], default="play",
+    p.add_argument("--chat-mode", choices=["play", "note-first", "single", "first"], default="play",
                    help="play: ModelAI-shaped plans and answers (default); note-first: as play, but a day's first "
-                        "reply is a note alone; first: one call of the first tool")
+                        "reply is a note alone; single: one action per reply; first: one call of the first tool")
     p.add_argument("--decision-mode", choices=["first", "play"], default="first",
                    help="first: decisions pick the first option (default); play: varied picks and some low confidence")
     p.add_argument("--fail-plans", action="store_true",
@@ -642,6 +706,7 @@ def main() -> int:
     server.lock = threading.Lock()
     server.requests = []
     server.last_anthropic_prefix = None
+    server.openai_prefixes = set()
     server.counter = 0
     server.first_orders = {}
     server.replay = load_replay(args.replay) if args.replay else {}
