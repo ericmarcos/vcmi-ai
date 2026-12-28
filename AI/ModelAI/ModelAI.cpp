@@ -19,6 +19,7 @@
 
 #include "../../lib/CPlayerState.h"
 #include "../../lib/StartInfo.h"
+#include "../../lib/UnlockGuard.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/filesystem/SavegamePath.h"
 #include "../../lib/gameState/CGameState.h"
@@ -483,6 +484,8 @@ void ModelAI::stopModels(const std::string & reason)
 
 void ModelAI::onTurnStarted()
 {
+	if(const std::string reason = capReached(); !reason.empty())
+		holdAtCap(reason);
 	turn = TurnState();
 	turn.started = std::chrono::steady_clock::now();
 	waitedThisTurnMs = 0;
@@ -1225,6 +1228,58 @@ bool ModelAI::turnTimeUp() const
 	return limit.count() > 0 && std::chrono::steady_clock::now() - turn.started - std::chrono::milliseconds(waitedThisTurnMs.load()) > limit;
 }
 
+std::string ModelAI::saveGame(const std::string & title)
+{
+	try
+	{
+		std::shared_lock gsLock(CGameState::mutex);
+		const std::string name = SavegamePath::getPath(*cc->getStartInfo(), *cc->getMapHeader(), title + " " + playerID.toString());
+		cc->save(name, false);
+		return name;
+	}
+	catch(const std::exception & e)
+	{
+		logAi->error("ModelAI %s: could not save the game: %s", playerID.toString(), e.what());
+		return {};
+	}
+}
+
+std::string ModelAI::capReached() const
+{
+	{
+		std::lock_guard lock(statsMutex);
+		if(!modelReady || !config.stopsAtCap())
+			return {};
+	}
+	if(subscription)
+		return budget->allowsSubscriptionCall() ? "" : "The subscription call cap for this game is used up";
+	return budget->allows(0) ? "" : "The AI budget for this game is used up";
+}
+
+void ModelAI::holdAtCap(const std::string & reason)
+{
+	const int64_t day = cc->getCalendar().getCurrentDay();
+	saveMemory();
+	auto unlock = vstd::makeUnlockSharedGuard(CGameState::mutex);
+	const std::string saveName = saveGame("AI cap reached");
+	logAi->warn("ModelAI %s: %s; the game is held, saved as '%s'", playerID.toString(), reason, saveName);
+	say(reason + ". The game stops here" + (saveName.empty() ? std::string() : ", saved as \"" + saveName + "\"") + ". Load it with a higher cap to go on.");
+
+	JsonNode entry;
+	entry["type"].String() = "cap_reached";
+	entry["player"].String() = playerID.toString();
+	entry["day"].Integer() = day;
+	entry["reason"].String() = reason;
+	entry["save"].String() = saveName;
+	entry["spent_usd"].Float() = budget->spent();
+	entry["subscription_calls"].Integer() = budget->subscriptionCallsMade();
+	writeTranscript(entry);
+
+	while(!status.gameEnded())
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	throw std::runtime_error("held at the cap");
+}
+
 bool ModelAI::waitForCredits(const std::string & error, const std::function<bool()> & call)
 {
 	const auto started = std::chrono::steady_clock::now();
@@ -1232,19 +1287,7 @@ bool ModelAI::waitForCredits(const std::string & error, const std::function<bool
 	const int64_t retryMinutes = std::chrono::duration_cast<std::chrono::minutes>(retry).count();
 	const std::string every = retryMinutes > 0 ? std::to_string(retryMinutes) + " minutes" : std::to_string(retry.count() / 1000) + " seconds";
 
-	std::string saveName;
-	try
-	{
-		// Called with the game-state lock released (model calls); reading the game and sending a request needs it
-		std::shared_lock gsLock(CGameState::mutex);
-		saveName = SavegamePath::getPath(*cc->getStartInfo(), *cc->getMapHeader(), "AI out of credits " + playerID.toString());
-		cc->save(saveName, false);
-	}
-	catch(const std::exception & e)
-	{
-		logAi->error("ModelAI %s: could not save the game before waiting for credits: %s", playerID.toString(), e.what());
-		saveName.clear();
-	}
+	const std::string saveName = saveGame("AI out of credits");
 	logAi->warn("ModelAI %s: out of credits (%s); saved as '%s', calling again every %s", playerID.toString(), error, saveName, every);
 	const std::string who = subscription ? "The host's " + std::string(id && id->cli() == "codex" ? "Codex" : "Claude Code") + " sign-in is out of credits or past its usage limit"
 		: std::string("The AI provider reports that the account's credits are used up");
@@ -1296,15 +1339,16 @@ bool ModelAI::waitForCredits(const std::string & error, const std::function<bool
 
 bool ModelAI::budgetAllows(size_t requestChars)
 {
+	const bool stopsAtCap = config.stopsAtCap(); // then the caps are checked between turns
 	if(subscription)
 	{
-		if(budget->allowsSubscriptionCall())
+		if(stopsAtCap || budget->allowsSubscriptionCall())
 			return true;
 		stopModels("The subscription call cap for this game is used up");
 		return false;
 	}
 	const double estimate = static_cast<double>(requestChars) * TOKENS_PER_CHAR * inputCostPerToken;
-	if(!budget->allows(estimate))
+	if(!stopsAtCap && !budget->allows(estimate))
 	{
 		// no amounts: the chat reaches guests too, and only the host sees the spend (W11)
 		stopModels("The AI budget for this game is used up");

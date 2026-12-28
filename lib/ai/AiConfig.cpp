@@ -84,6 +84,7 @@ const std::vector<SettingDefinition> & AiConfig::definitions()
 		{"VCMI_AI_MAX_COST_USD", "ai-max-cost-usd", "", "maxCostUsd", "20", false, "spend cap per game, all model players"},
 		{"VCMI_AI_MAX_TURN_COST_USD", "ai-max-turn-cost-usd", "", "maxTurnCostUsd", "0", false, "spend cap per model turn, 0 = none"},
 		{"VCMI_AI_MAX_SUBSCRIPTION_CALLS", "ai-max-subscription-calls", "", "maxSubscriptionCalls", "200", false, "calls per game for players on a subscription CLI, all together; 0 = none"},
+		{"VCMI_AI_AT_CAP", "ai-at-cap", "", "atCap", "fallback", false, "when the spend or call cap is reached: fallback (rules play on for the models), or stop (save the game and hold it)"},
 		{"VCMI_AI_CALL_TIMEOUT_S", "ai-call-timeout", "", "callTimeoutS", "60", false, "seconds per model call (one retry)"},
 		{"VCMI_AI_TURN_TIMEOUT_S", "ai-turn-timeout", "", "turnTimeoutS", "300", false, "seconds per model turn"},
 		{"VCMI_AI_REASONING_EFFORT", "ai-reasoning-effort", "", "reasoningEffort", "low", false, "thinking effort for every model player: low, medium, high, xhigh, max, or default (each model's own)"},
@@ -265,6 +266,8 @@ AiConfig AiConfig::resolve(const CommandLine & commandLine, const EnvLookup & en
 			reject("'" + setting.value + "' is not model or default");
 		if(definition.env == "VCMI_AI_MESSAGES" && setting.value != "on" && setting.value != "off")
 			reject("'" + setting.value + "' is not on or off");
+		if(definition.env == "VCMI_AI_AT_CAP" && setting.value != "fallback" && setting.value != "stop")
+			reject("'" + setting.value + "' is not fallback or stop");
 		if(definition.env == "VCMI_AI_REASONING_EFFORT" && setting.value != "default" && !vstd::contains(REASONING_EFFORTS, setting.value))
 			reject("'" + setting.value + "' is not low, medium, high, xhigh, max or default");
 		if(definition.settingsKey.size() && !definition.defaultValue.empty() && std::isdigit(static_cast<unsigned char>(definition.defaultValue[0])))

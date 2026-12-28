@@ -80,6 +80,12 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	/// Saves the game and holds the player until its credits or usage window are back, calling `call` again every
 	/// VCMI_AI_CREDIT_RETRY_S seconds while it returns true (still out of credits). False if the game ended meanwhile.
 	bool waitForCredits(const std::string & error, const std::function<bool()> & call);
+	/// Saves the game as "<title> <player>"; returns the save's name, empty if it failed. Call without the game-state lock
+	std::string saveGame(const std::string & title);
+	/// With VCMI_AI_AT_CAP=stop: why no new turn may start, empty while the caps allow one
+	std::string capReached() const;
+	/// Saves the game and holds this player until the game ends, then throws. Call with the game-state lock, before the turn changes anything
+	void holdAtCap(const std::string & reason);
 	/// Whether this turn has used up VCMI_AI_TURN_TIMEOUT_S, not counting waits for credits
 	bool turnTimeUp() const;
 	ScriptedPolicy fallback;
