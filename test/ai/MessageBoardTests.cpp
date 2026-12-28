@@ -68,12 +68,6 @@ class MessageBoardTest : public ::testing::Test
 protected:
 	MessageBoard board;
 
-	void SetUp() override
-	{
-		for(const auto & colour : COLOURS)
-			board.join(colour);
-	}
-
 	std::string send(const std::string & from, const std::string & to, const std::string & text, int64_t day)
 	{
 		return board.send(from, to, text, day, COLOURS, 400).error;
@@ -95,8 +89,6 @@ TEST_F(MessageBoardTest, privateMessagesAreSeenOnlyByTheSenderAndTheRecipient)
 	loaded.merge(messagesToJson(board.visibleTo("red")));
 	for(const auto & colour : COLOURS)
 		EXPECT_EQ(texts(loaded.visibleTo(colour)), texts(board.visibleTo(colour))) << colour;
-	for(const auto & colour : COLOURS)
-		loaded.join(colour);
 	EXPECT_EQ(loaded.openRecipients("red", 1, COLOURS), Names({"tan", "green"})) << "messages sent before the save count";
 }
 
@@ -111,14 +103,13 @@ TEST_F(MessageBoardTest, oneMessageADayToEachRecipient)
 	EXPECT_EQ(send("red", "blue", "next day", 2), "");
 }
 
-TEST_F(MessageBoardTest, onlyPlayersInTheGameThatReadMessagesCanBeWrittenTo)
+TEST_F(MessageBoardTest, everyOtherPlayerInTheGameCanBeWrittenTo)
 {
-	const Names inGame = {"blue", "orange"}; // orange is no chat model, tan and green are defeated
-	EXPECT_EQ(board.openRecipients("red", 1, inGame), Names({"all", "blue"}));
+	const Names inGame = {"blue", "orange"}; // tan and green are defeated
+	EXPECT_EQ(board.openRecipients("red", 1, inGame), Names({"all", "blue", "orange"}));
 	EXPECT_NE(send("red", "red", "me", 1), "");
 	EXPECT_FALSE(board.send("red", "tan", "gone", 1, inGame, 400).message);
-	EXPECT_FALSE(board.send("red", "orange", "deaf", 1, inGame, 400).message);
-	EXPECT_TRUE(board.openRecipients("red", 1, {"orange"}).empty()) << "nobody would read a public message";
+	EXPECT_TRUE(board.openRecipients("red", 1, {}).empty());
 }
 
 TEST_F(MessageBoardTest, textsAreRefusedWhenTooLongAndKeptOnOneLine)
@@ -186,8 +177,6 @@ TEST_F(MessageBoardTest, readMessagesFiltersAndContinuesFromADay)
 TEST_F(MessageBoardTest, aGameLoadedAgainForgetsTheDiscardedMessages)
 {
 	auto played = MessageBoard::forGame("game");
-	played->join("red");
-	played->join("blue");
 	EXPECT_EQ(MessageBoard::forGame("game"), played) << "players of one game share a board";
 	played->send("red", "blue", "kept", 1, COLOURS, 400);
 	const JsonNode save = messagesToJson(played->visibleTo("red"));

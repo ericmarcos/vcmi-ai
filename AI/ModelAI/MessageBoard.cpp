@@ -59,12 +59,6 @@ std::shared_ptr<MessageBoard> MessageBoard::forGame(const std::string & gameKey)
 	return board;
 }
 
-void MessageBoard::join(const std::string & player)
-{
-	std::lock_guard lock(mx);
-	readers.insert(player);
-}
-
 void MessageBoard::merge(const JsonNode & saved)
 {
 	std::lock_guard lock(mx);
@@ -79,10 +73,8 @@ void MessageBoard::merge(const JsonNode & saved)
 
 std::vector<std::string> MessageBoard::openRecipientsLocked(const std::string & player, int64_t day, const std::vector<std::string> & othersInGame) const
 {
-	std::vector<std::string> result;
-	for(const auto & other : othersInGame)
-		if(other != player && readers.count(other))
-			result.push_back(other);
+	std::vector<std::string> result = othersInGame;
+	std::erase(result, player);
 	if(!result.empty())
 		result.insert(result.begin(), ALL);
 	std::erase_if(result, [&](const std::string & to)
@@ -112,7 +104,7 @@ MessageBoard::SendResult MessageBoard::send(const std::string & from, const std:
 	if(!vstd::contains(open, to))
 	{
 		const bool used = std::ranges::any_of(messages, [&](const PlayerMessage & message) { return message.day == day && message.from == from && message.to == to; });
-		return {std::nullopt, (used ? "you already sent your message to " + to + " this turn" : "'to' is not a player that can get messages")
+		return {std::nullopt, (used ? "you already sent your message to " + to + " this turn" : "'to' is not another player in the game")
 			+ "; you can still write to: " + (open.empty() ? "nobody" : boost::algorithm::join(open, ", "))};
 	}
 	messages.push_back({messages.empty() ? 1 : messages.back().id + 1, day, from, to, cleaned});

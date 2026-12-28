@@ -1,6 +1,6 @@
 # Messages between model players
 
-Drafted 2026-12-27. Status: the message board is implemented (template `chat-v26`) and checked with tests and mock games. No real model has used it yet: the pilot is next.
+Drafted 2026-12-27. Status: the message board is implemented (template `chat-v27`) and checked with tests and mock games. No real model has used it yet: the pilot is next.
 
 ## Goal
 
@@ -32,7 +32,7 @@ These apply to every game and have no switch.
 
 `message {to, text}`, offered only when the board is on:
 
-- `to`: `all` for a public message, or a colour for a private one. The list holds the players that can read messages: chat models still in the game.
+- `to`: `all` for a public message, or a colour for a private one. The list holds every other player still in the game, also those that never read or write messages, such as Nullkiller2 or decision models. The sender gets the same result for all of them and is told that it does not learn whether a message was read, so a model can only notice that a player stays silent.
 - `text`: at most `messageMaxChars` characters. A longer text is refused with its length, not cut, so the model can shorten it.
 - **Per turn:** one public message, and one private message to each other player. With four players that is at most four messages a turn. A used recipient is refused until the next turn, and unused messages do not carry over.
 - **When:** at any point of the turn. Calls run in order, so a message can go before, between or after actions. It takes no action. If an earlier action interrupts the reply, the message is not sent and does not use up its recipient.
@@ -105,7 +105,9 @@ Not in the first version: messages for humans, decision models or built-in AIs; 
 
 **Map:** template `4SM0d`, 108x108, no underground, four players. Its layout is symmetric and the guards between zones are weak, so players meet early. A long phase without contact would leave little to talk about.
 
-**Players:** four different chat models, one per colour, no Nullkiller2, since it can't answer. Battles use BattleAI for everyone, so the models differ only in planning and diplomacy.
+**Players:** four chat models, one per colour. The pilot has three and Nullkiller2 in the fourth seat, a player that never answers; the others are not told. Battles use BattleAI for everyone, so the models differ only in planning and diplomacy.
+
+**Caps:** run with `--ai-at-cap stop`, so that no scripted fallback finishes the game for the models. The save keeps the messages, notes and spend. Load it with `--testsave` and a higher cap to go on.
 
 1. **Pilot:** one game with the board on. Check that players use it, whether they call `read_messages`, and what it costs. Adjust limits only here.
 2. **Main run:** each map seed is played four times, with the models rotated so that each plays every colour once. Fix the prompt, limits and models before it starts.

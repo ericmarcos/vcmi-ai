@@ -23,11 +23,11 @@ struct PlayerMessage
 };
 
 /// Messages between the chat models of one game (VCMI_AI_MESSAGES, docs/ai/PLAN-ai-messages.md).
+/// Any other player can be written to. Players that are not chat models never read their messages, and the sender is not told.
 /// Thread safe: players of simultaneous turns use it at the same time.
 class MessageBoard
 {
 	mutable std::mutex mx;
-	std::set<std::string> readers;
 	std::vector<PlayerMessage> messages; ///< by id
 
 	std::vector<std::string> openRecipientsLocked(const std::string & player, int64_t day, const std::vector<std::string> & othersInGame) const;
@@ -46,12 +46,10 @@ public:
 	/// so a game loaded in the same process starts with the messages of the save only
 	static std::shared_ptr<MessageBoard> forGame(const std::string & gameKey);
 
-	/// Adds a player that can read messages
-	void join(const std::string & player);
 	/// Adds saved messages that the board does not hold yet
 	void merge(const JsonNode & saved);
 
-	/// The recipients a player can still write to on this day: ALL and colours of othersInGame that can read messages.
+	/// The recipients a player can still write to on this day: ALL and the colours of othersInGame.
 	/// A player sends one message a day to each
 	std::vector<std::string> openRecipients(const std::string & player, int64_t day, const std::vector<std::string> & othersInGame) const;
 	SendResult send(const std::string & from, const std::string & to, const std::string & text, int64_t day,

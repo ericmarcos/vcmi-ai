@@ -338,9 +338,6 @@ void ModelAI::onGameStart()
 			logAi->warn("ModelAI: battle model %s unavailable (%s); VCMI's battle AI plays the battles", battleId->toString(), battleError);
 	}
 
-	if(board)
-		board->join(playerID.toString());
-
 	std::lock_guard lock(statsMutex);
 	modelReady = true;
 #else
