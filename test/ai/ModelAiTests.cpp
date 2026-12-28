@@ -110,7 +110,7 @@ TEST(ModelAiTest, shippedChatSettingsLoad)
 	EXPECT_FALSE(prompts.version().empty());
 	EXPECT_NE(prompts.version(), "unversioned") << "config/ai/chat.json not found from " << boost::filesystem::current_path().string();
 	EXPECT_FALSE(prompts.line("hero").empty());
-	EXPECT_GT(prompts.limit("maxRepliesPerDay", -1), 1);
+	EXPECT_GT(prompts.limit("maxIdleReplies", -1), 1);
 	EXPECT_FALSE(prompts.toolDescription("note").empty());
 
 	std::ifstream file("config/ai/chat.json");
@@ -215,56 +215,43 @@ TEST(ModelAiTest, rulesComeFromTheGame)
 	EXPECT_EQ(values.at("boat_cost"), "1000 gold and 10 wood");
 }
 
-TEST(ModelAiTest, toolsComeFromActionDefinitionsWithStateEnums)
+TEST(ModelAiTest, possibleActionsComeFromTheStateAndGoIntoTheSummary)
 {
-	PromptLibrary prompts = shippedPrompts();
 	const JsonNode state = sampleState();
-	JsonNode tools = buildPlanTools(state, prompts, true);
+	const JsonNode now = possibleActions(state);
+	EXPECT_FALSE(now.Struct().count("transfer_army")) << "the state offers no garrison transfer";
+	EXPECT_FALSE(now.Struct().count("build_boat"));
+	EXPECT_EQ(now["build"]["building"], parse("[11]")) << "only affordable buildings, from the options";
+	EXPECT_EQ(now["move"]["hero"], parse("[12]"));
+	EXPECT_FALSE(now["move"].Struct().count("to")) << "any explored tile, checked when the move runs";
 
-	ASSERT_TRUE(tool(tools, "note"));
-	ASSERT_TRUE(tool(tools, "end_turn"));
-	EXPECT_FALSE(tool(tools, "transfer_army")) << "the state offers no garrison transfer";
-	EXPECT_FALSE(tool(tools, "build_boat"));
+	const std::string text = ChatObservation::build(state, shippedPrompts()).values.at("actions");
+	EXPECT_NE(text.find("- build: town 3; building 11\n"), std::string::npos) << text;
+	EXPECT_NE(text.find("- move: hero 12"), std::string::npos) << text;
+	EXPECT_EQ(possibleActionsText(possibleActions(JsonNode())), "- none");
+}
 
-	const JsonNode * build = tool(tools, "build");
-	ASSERT_TRUE(build);
-	const JsonNode & buildings = (*build)["function"]["parameters"]["properties"]["building"]["enum"];
-	ASSERT_EQ(buildings.Vector().size(), 1);
-	EXPECT_EQ(buildings.Vector()[0].Integer(), 11) << "only affordable buildings, from the options";
+TEST(ModelAiTest, planToolsCoverEveryActionWithoutValuesOfTheState)
+{
+	const JsonNode tools = buildPlanTools(shippedPrompts(), false);
+	for(const auto & definition : AICore::ActionExecutor::definitions())
+		EXPECT_TRUE(tool(tools, definition.type)) << definition.type;
+	for(const std::string name : {"note", "lookup", "get_map", "find_path", "inspect_tile"})
+		EXPECT_TRUE(tool(tools, name)) << name;
+	EXPECT_EQ(tools.Vector().size(), AICore::ActionExecutor::definitions().size() + 5);
 
-	const JsonNode * move = tool(tools, "move");
-	ASSERT_TRUE(move);
-	const JsonNode & properties = (*move)["function"]["parameters"]["properties"];
-	EXPECT_EQ(properties["hero"]["enum"].Vector().size(), 1);
-	EXPECT_FALSE(properties["accept_battle"].isNull());
-	EXPECT_TRUE(properties["to"]["enum"].isNull()) << "any explored tile, checked when the move runs";
-
-	// Every action tool is an ActionExecutor action type
-	for(const auto & entry : tools.Vector())
-	{
-		const std::string name = entry["function"]["name"].String();
-		if(name != "note" && name != "lookup" && !isMapQuery(name))
-		{
-			EXPECT_TRUE(AICore::ActionExecutor::definition(name)) << name;
-		}
-	}
-
-	ASSERT_TRUE(tool(tools, "get_map"));
-	const JsonNode * findPath = tool(tools, "find_path");
-	ASSERT_TRUE(findPath);
-	EXPECT_EQ((*findPath)["function"]["parameters"]["properties"]["hero"]["enum"], parse("[12]"));
-	EXPECT_EQ((*findPath)["function"]["parameters"]["required"], parse(R"(["hero"])"));
-
-	const JsonNode * lookup = tool(tools, "lookup");
-	ASSERT_TRUE(lookup);
-	const JsonNode & lookupProperties = (*lookup)["function"]["parameters"]["properties"];
-	EXPECT_EQ(lookupProperties["kind"]["enum"].Vector().size(), 5);
-	ASSERT_EQ(lookupProperties["town"]["enum"].Vector().size(), 1);
-	EXPECT_EQ(lookupProperties["town"]["enum"].Vector()[0].Integer(), 3);
-	const JsonNode noQueries = buildPlanTools(state, prompts, false);
-	EXPECT_FALSE(tool(noQueries, "lookup")) << "no lookups left";
-	EXPECT_FALSE(tool(noQueries, "get_map"));
-	EXPECT_FALSE(tool(noQueries, "find_path"));
+	const JsonNode & move = (*tool(tools, "move"))["function"]["parameters"]["properties"];
+	EXPECT_FALSE(move["accept_battle"].isNull());
+	EXPECT_TRUE(move["hero"]["enum"].isNull());
+	const JsonNode & exchange = (*tool(tools, "exchange"))["function"]["parameters"]["properties"];
+	EXPECT_EQ(exchange["army"]["type"].String(), "string");
+	EXPECT_EQ(exchange["army"]["enum"].Vector().size(), 3);
+	EXPECT_EQ((*tool(tools, "trade_resources"))["function"]["parameters"]["properties"]["sell"]["type"].String(), "string");
+	EXPECT_EQ((*tool(tools, "transfer_stack"))["function"]["parameters"]["properties"]["to_slot"]["maximum"].Integer(), 6);
+	const JsonNode & cast = (*tool(tools, "cast_adventure_spell"))["function"]["parameters"];
+	EXPECT_EQ(cast["properties"]["to"]["type"].String(), "string");
+	EXPECT_EQ(cast["required"], parse(R"(["hero","spell"])"));
+	EXPECT_EQ((*tool(tools, "find_path"))["function"]["parameters"]["required"], parse(R"(["hero"])"));
 }
 
 TEST(ModelAiTest, moveNeedsNoListedDestination)
@@ -276,7 +263,7 @@ TEST(ModelAiTest, moveNeedsNoListedDestination)
 	state["heroes"].Vector()[0]["frontier"].Vector().clear();
 	ChatObservation observation = ChatObservation::build(state, prompts);
 	EXPECT_TRUE(observation.destinations.empty());
-	ASSERT_TRUE(tool(buildPlanTools(state, prompts, false), "move"));
+	ASSERT_TRUE(possibleActions(state).Struct().count("move"));
 
 	const PlanStep move = toPlanStep(call("move", R"({"hero": 12, "to": "40,41,0"})"), observation);
 	ASSERT_TRUE(move.error.empty()) << move.error;
@@ -305,8 +292,6 @@ TEST(ModelAiTest, mapQueriesBecomePlanStepsWithTheirArguments)
 TEST(ModelAiTest, inspectTileIsAMapQueryOnExploredTiles)
 {
 	const ChatObservation observation = ChatObservation::build(sampleState(), shippedPrompts());
-	EXPECT_TRUE(tool(buildPlanTools(sampleState(), shippedPrompts(), true), "inspect_tile"));
-	EXPECT_FALSE(tool(buildPlanTools(sampleState(), shippedPrompts(), false), "inspect_tile")) << "no queries left";
 	const PlanStep step = toPlanStep(call("inspect_tile", R"({"tiles": [{"x": 1, "y": 2}, {"x": 3, "y": 4, "z": 0}]})"), observation);
 	ASSERT_TRUE(step.error.empty()) << step.error;
 	EXPECT_EQ(step.tool, "inspect_tile");
@@ -425,15 +410,10 @@ TEST(ModelAiTest, garrisonHeroesCannotBeMoved)
 	EXPECT_NE(observation.values.at("heroes").find("in the garrison of Steadwick (can't walk until swap_garrison takes it out)"), std::string::npos)
 		<< observation.values.at("heroes");
 
-	const JsonNode tools = buildPlanTools(state, prompts, false);
-	const JsonNode * move = tool(tools, "move");
-	ASSERT_TRUE(move);
-	const JsonNode & heroes = (*move)["function"]["parameters"]["properties"]["hero"]["enum"];
-	ASSERT_EQ(heroes.Vector().size(), 1);
-	EXPECT_EQ(heroes.Vector()[0].Integer(), 12) << "only the hero that can walk";
+	EXPECT_EQ(possibleActions(state)["move"]["hero"], parse("[12]")) << "only the hero that can walk";
 }
 
-TEST(ModelAiTest, exchangeAndGarrisonActionsBecomeTools)
+TEST(ModelAiTest, exchangeAndGarrisonActionsArePossible)
 {
 	PromptLibrary prompts = shippedPrompts();
 	JsonNode state = sampleState();
@@ -453,21 +433,14 @@ TEST(ModelAiTest, exchangeAndGarrisonActionsBecomeTools)
 	swap["town"].Integer() = 3;
 	state["options"].Vector().push_back(swap);
 	ChatObservation observation = ChatObservation::build(state, prompts);
-	JsonNode tools = buildPlanTools(state, prompts, false);
+	const JsonNode now = possibleActions(state);
 
 	EXPECT_NE(observation.values.at("towns").find("garrison held by Gelu (#7)"), std::string::npos);
-	const auto * transfer = tool(tools, "transfer_stack");
-	ASSERT_NE(transfer, nullptr);
-	EXPECT_EQ((*transfer)["function"]["parameters"]["properties"]["to"]["enum"], parse("[7,8]"));
-	const JsonNode * exchangeTool = tool(tools, "exchange");
-	ASSERT_TRUE(exchangeTool);
-	const JsonNode & properties = (*exchangeTool)["function"]["parameters"]["properties"];
-	EXPECT_EQ(properties["hero"]["enum"].Vector().size(), 2) << "the stronger hero may take, too";
-	EXPECT_EQ(properties["other"]["enum"].Vector().size(), 2);
-	EXPECT_EQ(properties["army"]["type"].String(), "string");
-	EXPECT_EQ(properties["army"]["enum"].Vector().size(), 3);
-	EXPECT_TRUE(tool(tools, "swap_garrison"));
-	EXPECT_FALSE(tool(tools, "leave_army")) << "not offered";
+	EXPECT_EQ(now["transfer_stack"]["to"], parse("[7,8]"));
+	EXPECT_EQ(now["exchange"]["hero"], parse("[7,8]")) << "the stronger hero may take, too";
+	EXPECT_EQ(now["exchange"]["other"], parse("[7,8]"));
+	EXPECT_TRUE(now.Struct().count("swap_garrison"));
+	EXPECT_FALSE(now.Struct().count("leave_army")) << "not offered";
 
 	AiRouter::ToolCall call;
 	call.name = "exchange";
@@ -496,13 +469,10 @@ TEST(ModelAiTest, exchangeIsOfferedForEveryHeroThatReachesAnotherToday)
 	state["heroes"].Vector().push_back(other);
 	JsonNode object = parse(R"({"id": 13, "type": "hero", "pos": [6, 6, 0], "owner": "red", "reach": {"12": {"turns": 0, "cost": 100}}})");
 	state["objects"].Vector().push_back(object);
-	const JsonNode tools = buildPlanTools(state, prompts, false);
-	const JsonNode * exchange = tool(tools, "exchange");
-	ASSERT_TRUE(exchange) << "a stronger hero may walk to a weaker one, too";
-	EXPECT_EQ((*exchange)["function"]["parameters"]["properties"]["hero"]["enum"].Vector().at(0).Integer(), 12);
+	EXPECT_EQ(possibleActions(state)["exchange"]["hero"].Vector().at(0).Integer(), 12) << "a stronger hero may walk to a weaker one, too";
 
 	state["objects"].Vector().back()["reach"]["12"]["turns"].Integer() = 1;
-	EXPECT_FALSE(tool(buildPlanTools(state, prompts, false), "exchange")) << "not today";
+	EXPECT_FALSE(possibleActions(state).Struct().count("exchange")) << "not today";
 }
 
 TEST(ModelAiTest, artifactActionsRequireScopeOnlyForAmbiguousKeys)
@@ -521,13 +491,10 @@ TEST(ModelAiTest, artifactActionsRequireScopeOnlyForAmbiguousKeys)
 	const auto prompts = shippedPrompts();
 	const auto observation = ChatObservation::build(state, prompts);
 	EXPECT_NE(observation.values.at("heroes").find("backpack: core:ring, mod:ring, boots"), std::string::npos);
-	const auto tools = buildPlanTools(state, prompts, false);
-	const auto * equip = tool(tools, "equip_artifact");
-	ASSERT_TRUE(equip);
-	EXPECT_EQ((*equip)["function"]["parameters"]["properties"]["artifact"]["enum"], parse(R"(["core:ring","mod:boots","mod:ring"])"));
+	EXPECT_EQ(possibleActions(state)["equip_artifact"]["artifact"], parse(R"(["core:ring","mod:boots","mod:ring"])"));
 }
 
-TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
+TEST(ModelAiTest, economyAndArmyActionsArePossibleFromTheState)
 {
 	PromptLibrary prompts = shippedPrompts();
 	JsonNode state = sampleState();
@@ -555,23 +522,16 @@ TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 	EXPECT_EQ(observation.values.at("markets"), "\nMarket #3 (1 marketplaces): selling 1 gets gold: wood 25, ore 25; buying 1 costs gold: wood 2500, ore 2500");
 	EXPECT_EQ(observation.values.at("puzzle"), "\nPuzzle map: 100% uncovered by the obelisks you visited; the Grail is buried at 9,9,0");
 
-	const JsonNode tools = buildPlanTools(state, prompts, false);
+	const JsonNode now = possibleActions(state);
 	for(const std::string name : {"trade_resources", "upgrade_creature", "split_stack", "transfer_stack", "dismiss_stack", "equip_artifact", "buy_artifact", "dig"})
-		EXPECT_TRUE(tool(tools, name)) << name;
+		EXPECT_TRUE(now.Struct().count(name)) << name;
 	EXPECT_NE(observation.values.at("heroes").find("centaurAxe slots [3]"), std::string::npos);
-	const JsonNode & equip = (*tool(tools, "equip_artifact"))["function"]["parameters"]["properties"];
-	EXPECT_EQ(equip["target_slot"]["enum"], parse("[3]"));
-	EXPECT_FALSE(tool(tools, "unequip_artifact")) << "nothing to unequip";
-	const JsonNode & trade = (*tool(tools, "trade_resources"))["function"]["parameters"]["properties"];
-	EXPECT_EQ(trade["sell"]["type"].String(), "string");
-	EXPECT_EQ(trade["sell"]["enum"].Vector().size(), 3);
-	EXPECT_EQ(trade["market"]["enum"].Vector().at(0).Integer(), 3);
-	const JsonNode & transfer = (*tool(tools, "transfer_stack"))["function"]["parameters"]["properties"];
-	EXPECT_EQ(transfer["from"]["enum"].Vector().size(), 2) << "the town and its visiting hero";
-	EXPECT_EQ(transfer["to_slot"]["maximum"].Integer(), 6);
-	const JsonNode & dismiss = (*tool(tools, "dismiss_stack"))["function"]["parameters"]["properties"];
-	EXPECT_EQ(dismiss["army"]["enum"].Vector().size(), 1) << "a hero keeps its last stack";
-	EXPECT_EQ(dismiss["army"]["enum"].Vector().at(0).Integer(), 3);
+	EXPECT_EQ(now["equip_artifact"]["target_slot"], parse("[3]"));
+	EXPECT_FALSE(now.Struct().count("unequip_artifact")) << "nothing to unequip";
+	EXPECT_EQ(now["trade_resources"]["sell"].Vector().size(), 3);
+	EXPECT_EQ(now["trade_resources"]["market"], parse("[3]"));
+	EXPECT_EQ(now["transfer_stack"]["from"].Vector().size(), 2) << "the town and its visiting hero";
+	EXPECT_EQ(now["dismiss_stack"]["army"], parse("[3]")) << "a hero keeps its last stack";
 
 	PlanStep step = toPlanStep(call("trade_resources", R"({"market": 3, "sell": "wood", "buy": "gold", "amount": 100})"), observation);
 	ASSERT_TRUE(step.error.empty()) << step.error;
@@ -579,8 +539,7 @@ TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 	EXPECT_TRUE(AICore::ActionExecutor::checkShape(step.action).empty());
 	EXPECT_FALSE(toPlanStep(call("trade_resources", R"({"market": 3, "sell": 1, "buy": "gold", "amount": 100})"), observation).error.empty());
 	EXPECT_FALSE(toPlanStep(call("trade_resources", R"({"market": 3, "sell": "wood", "buy": "gold", "amount": 0})"), observation).error.empty());
-	ASSERT_TRUE(tool(tools, "send_resources"));
-	EXPECT_EQ((*tool(tools, "send_resources"))["function"]["parameters"]["properties"]["player"]["enum"], parse(R"(["blue", "tan"])"));
+	EXPECT_EQ(now["send_resources"]["player"], parse(R"(["blue", "tan"])"));
 	step = toPlanStep(call("send_resources", R"({"market": 3, "player": "blue", "resource": "gold", "amount": 100})"), observation);
 	ASSERT_TRUE(step.error.empty()) << step.error;
 	EXPECT_TRUE(AICore::ActionExecutor::checkShape(step.action).empty());
@@ -597,19 +556,16 @@ TEST(ModelAiTest, economyAndArmyActionsBecomeToolsFromTheState)
 		{"slot": 4, "creature": "core:monk", "count": 2}, {"slot": 5, "creature": "core:cavalier", "count": 2},
 		{"slot": 6, "creature": "core:angel", "count": 2}
 	])");
-	EXPECT_FALSE(tool(buildPlanTools(full, prompts, false), "split_stack")) << "no free slot and no duplicate creature";
+	EXPECT_FALSE(possibleActions(full).Struct().count("split_stack")) << "no free slot and no duplicate creature";
 	full["heroes"].Vector()[0]["army"].Vector()[6]["creature"].String() = "core:pikeman";
-	const JsonNode fullTools = buildPlanTools(full, prompts, false);
-	const auto * split = tool(fullTools, "split_stack");
-	ASSERT_TRUE(split);
-	EXPECT_EQ((*split)["function"]["parameters"]["properties"]["slot"]["enum"], parse("[0, 6]"));
+	EXPECT_EQ(possibleActions(full)["split_stack"]["slot"], parse("[0, 6]"));
 }
 
 TEST(ModelAiTest, adventureSpellTargetsAreIndependentOfWalking)
 {
 	const auto prompts = shippedPrompts();
 	auto state = sampleState();
-	EXPECT_FALSE(tool(buildPlanTools(state, prompts, false), "cast_adventure_spell"));
+	EXPECT_FALSE(possibleActions(state).Struct().count("cast_adventure_spell"));
 
 	state["heroes"].Vector()[0]["adventure_spells"] = parse(R"([
 		{"id":8,"name":"core:dimensionDoor","cost":20,"remaining":3,"movement":200,
@@ -626,16 +582,7 @@ TEST(ModelAiTest, adventureSpellTargetsAreIndependentOfWalking)
 	EXPECT_NE(text.find("unexplored (may fail) 3,3,0"), std::string::npos);
 	EXPECT_NE(text.find("automatic nearest town 2,2,0"), std::string::npos);
 
-	const auto tools = buildPlanTools(state, prompts, false);
-	const auto * cast = tool(tools, "cast_adventure_spell");
-	ASSERT_TRUE(cast);
-	const auto & parameters = (*cast)["function"]["parameters"];
-	const auto & properties = parameters["properties"];
-	EXPECT_EQ(properties["spell"]["enum"], parse("[3,8,9]"));
-	EXPECT_EQ(properties["hero"]["enum"], parse("[12]"));
-	EXPECT_EQ(properties["to"]["type"].String(), "string");
-	EXPECT_TRUE(properties["to"]["enum"].isNull());
-	EXPECT_EQ(parameters["required"], parse(R"(["hero","spell"])"));
+	EXPECT_EQ(possibleActions(state)["cast_adventure_spell"], parse(R"({"hero": [12], "spell": [3,8,9]})"));
 }
 
 TEST(ModelAiTest, adventureSpellCallsAcceptOptionalTile)
@@ -696,18 +643,12 @@ TEST(ModelAiTest, toolCallsBecomePlanSteps)
 	EXPECT_FALSE(toPlanStep(call("lookup", R"({"kind": "spell"})"), observation).error.empty());
 }
 
-TEST(ModelAiTest, theThievesGuildIsALookupOnceATavernIsBuilt)
+TEST(ModelAiTest, theThievesGuildIsALookup)
 {
 	PromptLibrary prompts = shippedPrompts();
 	JsonNode state = sampleState();
-	auto kinds = [&]()
-	{
-		const JsonNode tools = buildPlanTools(state, prompts, true);
-		return (*tool(tools, "lookup"))["function"]["parameters"]["properties"]["kind"]["enum"].toCompactString();
-	};
-	EXPECT_EQ(kinds().find("thieves_guild"), std::string::npos) << "no tavern";
-	state["towns"].Vector()[0]["tavern_heroes"].Vector();
-	EXPECT_NE(kinds().find("thieves_guild"), std::string::npos);
+	const JsonNode tools = buildPlanTools(prompts, false);
+	EXPECT_TRUE(vstd::contains((*tool(tools, "lookup"))["function"]["parameters"]["properties"]["kind"]["enum"].Vector(), JsonNode("thieves_guild")));
 
 	ChatObservation observation = ChatObservation::build(state, prompts);
 	PlanStep guild = toPlanStep(call("lookup", R"({"kind": "thieves_guild"})"), observation);
@@ -1571,7 +1512,7 @@ TEST(ModelAiTest, queriesTakeTheDaysBudgetAndQueuedOnesGiveItBack)
 	ASSERT_EQ(reply.lookups.size(), 1);
 	ASSERT_EQ(reply.steps.size(), 3);
 	EXPECT_FALSE(reply.queriesOnly) << "the reply moves a hero";
-	EXPECT_TRUE(nextReplyCounts(reply.queriesOnly, false, ""));
+	EXPECT_TRUE(needsNewSummary(reply.queriesOnly, false, ""));
 
 	// The move is interrupted: the map queries queued after it don't run and their share comes back
 	reply.steps.pop_front();
@@ -1598,17 +1539,10 @@ TEST(ModelAiTest, queriesAfterTheBudgetAreRefused)
 	EXPECT_TRUE(reply.lookups.empty());
 	EXPECT_EQ(callResult(reply.results, "b", ""), "refused: no lookups left today");
 	EXPECT_EQ(callResult(reply.results, "c", ""), "refused: no lookups left today");
-	// A reply that only made queries does not use up a reply, unless the plan was interrupted
+	// A reply that only made queries gets no new summary, unless the plan was interrupted
 	EXPECT_TRUE(reply.queriesOnly);
-	EXPECT_FALSE(nextReplyCounts(reply.queriesOnly, false, ""));
-	EXPECT_TRUE(nextReplyCounts(reply.queriesOnly, false, "an enemy hero came into view"));
-
-	// With the budget spent, the next call offers no query tools
-	const JsonNode tools = buildPlanTools(state, prompts, used < 2);
-	EXPECT_FALSE(tool(tools, "lookup"));
-	EXPECT_FALSE(tool(tools, "get_map"));
-	EXPECT_FALSE(tool(tools, "find_path"));
-	EXPECT_TRUE(tool(tools, "move"));
+	EXPECT_FALSE(needsNewSummary(reply.queriesOnly, false, ""));
+	EXPECT_TRUE(needsNewSummary(reply.queriesOnly, false, "an enemy hero came into view"));
 
 	// Refused queries alone are not a query-only reply
 	int spent = 2;

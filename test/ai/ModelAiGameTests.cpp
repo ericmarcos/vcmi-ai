@@ -1814,12 +1814,7 @@ TEST_F(ModelAiGameTest, townsUpgradeRecruitSplitAndDismissStacks)
 		addStack(town, SlotID(i), others.at(i), 1);
 	JsonNode state = view.describeState(JsonNode());
 	state["options"] = enumerateAdventureOptions(*actor, state);
-	const auto tools = buildPlanTools(state, shippedPrompts(), false);
-	EXPECT_TRUE(std::ranges::any_of(tools.Vector(), [](const JsonNode & tool)
-	{
-		return tool["function"]["name"].String() == "recruit"
-			&& vstd::contains(tool["function"]["parameters"]["properties"]["creature"]["enum"].Vector(), JsonNode(0));
-	}));
+	EXPECT_TRUE(vstd::contains(possibleActions(state)["recruit"]["creature"].Vector(), JsonNode(0)));
 	EXPECT_NE(ChatObservation::build(state, shippedPrompts()).values.at("towns").find("into visiting hero"), std::string::npos);
 	result = act({{"type", JsonNode("recruit")}, {"town", townID}, {"creature", JsonNode(CreatureID(0).getNum())}, {"amount", JsonNode(5)}});
 	ASSERT_TRUE(result["ok"].Bool()) << result.toCompactString();

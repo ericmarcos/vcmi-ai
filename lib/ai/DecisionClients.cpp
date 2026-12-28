@@ -185,13 +185,14 @@ DecisionResponse OpenAiDecisionsClient::decide(const DecisionRequest & request) 
 	const JsonNode & usage = reply["usage"];
 	result.usage.inputTokens = static_cast<int64_t>(numberOf(usage["input_tokens"]));
 	result.usage.cachedInputTokens = static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cached_tokens"]));
+	result.usage.cacheWriteTokens = static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cache_write_tokens"]));
 	result.usage.outputTokens = static_cast<int64_t>(numberOf(usage["output_tokens"]));
 	if(routerCost(response, result.usage.costUsd))
 		result.usage.costReported = true;
 	else
 	{
 		const TokenPrices prices{inputCostPerToken, 0, inputCostPerToken * CACHE_WRITE_PRICE, inputCostPerToken * CACHE_READ_PRICE};
-		result.usage.costUsd = prices.cost(result.usage, static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cache_write_tokens"])));
+		result.usage.costUsd = prices.cost(result.usage);
 	}
 
 	result.ok = false;

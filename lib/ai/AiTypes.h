@@ -24,6 +24,7 @@ struct DLL_LINKAGE Usage
 {
 	int64_t inputTokens = 0;
 	int64_t cachedInputTokens = 0; ///< part of inputTokens served from the provider's prompt cache
+	int64_t cacheWriteTokens = 0; ///< part of inputTokens written to the prompt cache, where the provider bills writes apart
 	int64_t outputTokens = 0;
 	double costUsd = 0; ///< as reported by the router or provider, else estimated from per-token prices
 	bool costReported = false; ///< costUsd came from the router or provider, not an estimate

@@ -69,9 +69,10 @@ std::string textOf(const JsonNode & content)
 }
 }
 
-double TokenPrices::cost(const Usage & usage, int64_t cacheWriteTokens) const
+double TokenPrices::cost(const Usage & usage) const
 {
 	const int64_t cached = usage.cachedInputTokens;
+	const int64_t cacheWriteTokens = usage.cacheWriteTokens;
 	const int64_t uncached = std::max<int64_t>(0, usage.inputTokens - cached - cacheWriteTokens);
 	const double readPrice = cacheRead > 0 ? cacheRead : input;
 	const double writePrice = cacheWrite > 0 ? cacheWrite : input;
@@ -242,8 +243,9 @@ ChatResponse AnthropicChatClient::parseReply(const JsonNode & reply, const std::
 	const auto cacheRead = static_cast<int64_t>(numberOf(usage["cache_read_input_tokens"]));
 	result.usage.inputTokens = uncached + cacheWrite + cacheRead;
 	result.usage.cachedInputTokens = cacheRead;
+	result.usage.cacheWriteTokens = cacheWrite;
 	result.usage.outputTokens = static_cast<int64_t>(numberOf(usage["output_tokens"]));
-	result.usage.costUsd = bundledPrices("anthropic", model).cost(result.usage, cacheWrite);
+	result.usage.costUsd = bundledPrices("anthropic", model).cost(result.usage);
 	result.usage.costReported = false;
 
 	result.finishReason = reply["stop_reason"].isString() ? reply["stop_reason"].String() : "";
@@ -474,7 +476,7 @@ ChatResponse OpenAiChatClient::chatCompletions(const ChatRequest & chatRequest) 
 	return result;
 }
 
-JsonNode OpenAiChatClient::buildResponsesBody(const ChatRequest & request)
+JsonNode OpenAiChatClient::buildResponsesBody(const ChatRequest & request, bool cacheBreakpoints)
 {
 	JsonNode body;
 	body["model"].String() = request.model;
@@ -485,16 +487,31 @@ JsonNode OpenAiChatClient::buildResponsesBody(const ChatRequest & request)
 	if(!request.effort.empty())
 		body["reasoning"]["effort"].String() = request.effort;
 
-	auto & input = body["input"].Vector();
-	for(const auto & message : request.messages.Vector())
+	auto textBeforeBreakpoint = [](const std::string & text)
 	{
+		JsonNode block;
+		block["type"].String() = "input_text";
+		block["text"].String() = text;
+		block["prompt_cache_breakpoint"]["mode"].String() = "explicit";
+		JsonNode content;
+		content.Vector().push_back(block);
+		return content;
+	};
+	auto & input = body["input"].Vector();
+	const auto & messages = request.messages.Vector();
+	for(size_t i = 0; i < messages.size(); ++i)
+	{
+		const JsonNode & message = messages[i];
 		const std::string & role = message["role"].String();
 		if(role == "tool")
 		{
 			JsonNode output;
 			output["type"].String() = "function_call_output";
 			output["call_id"].String() = message["tool_call_id"].String();
-			output["output"].String() = textOf(message["content"]);
+			if(cacheBreakpoints && i + 1 < messages.size() && messages[i + 1]["role"].String() == "user")
+				output["output"] = textBeforeBreakpoint(textOf(message["content"]));
+			else
+				output["output"].String() = textOf(message["content"]);
 			input.push_back(output);
 			continue;
 		}
@@ -506,7 +523,10 @@ JsonNode OpenAiChatClient::buildResponsesBody(const ChatRequest & request)
 		{
 			JsonNode converted;
 			converted["role"].String() = role;
-			converted["content"].String() = text;
+			if(cacheBreakpoints && role == "system")
+				converted["content"] = textBeforeBreakpoint(text);
+			else
+				converted["content"].String() = text;
 			input.push_back(converted);
 		}
 		for(const auto & call : message["tool_calls"].Vector())
@@ -543,6 +563,7 @@ ChatResponse OpenAiChatClient::parseResponsesReply(const JsonNode & reply, const
 	const JsonNode & usage = reply["usage"];
 	result.usage.inputTokens = static_cast<int64_t>(numberOf(usage["input_tokens"]));
 	result.usage.cachedInputTokens = static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cached_tokens"]));
+	result.usage.cacheWriteTokens = static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cache_write_tokens"]));
 	result.usage.outputTokens = static_cast<int64_t>(numberOf(usage["output_tokens"]));
 	result.usage.costUsd = bundledPrices("openai", model).cost(result.usage);
 	result.usage.costReported = false;
@@ -610,32 +631,47 @@ ChatResponse OpenAiChatClient::parseResponsesReply(const JsonNode & reply, const
 ChatResponse OpenAiChatClient::responses(const ChatRequest & chatRequest) const
 {
 	ChatRequest sent = chatRequest;
+	bool cacheBreakpoints = true;
 	{
-		std::lock_guard lock(effortMutex);
+		std::lock_guard lock(refusalsMutex);
 		if(withoutEffort.count(sent.model))
 			sent.effort.clear();
+		cacheBreakpoints = !withoutBreakpoints.count(sent.model);
 	}
 
 	ChatResponse result;
 	const auto started = std::chrono::steady_clock::now();
 	HttpClientResponse response;
-	for(int attempt = 0; attempt < 2; ++attempt)
+	for(int attempt = 0; attempt < 3; ++attempt)
 	{
-		HttpClientRequest request = HttpClientRequest::postJson(baseUrl + "/v1/responses", buildResponsesBody(sent).toCompactString());
+		HttpClientRequest request = HttpClientRequest::postJson(baseUrl + "/v1/responses", buildResponsesBody(sent, cacheBreakpoints).toCompactString());
 		addBearer(request, key);
 		request.timeout = chatRequest.timeout;
 		request.cancellation = chatRequest.cancellation;
 		response = http.perform(request);
 
-		// Models without reasoning (gpt-4o, ...) refuse any effort: ask again without it, and from then on
+		// Models without reasoning (gpt-4o, ...) refuse any effort, and models before GPT-5.6 have no explicit
+		// cache breakpoints: ask again without what was refused, and from then on
 		JsonNode error;
 		std::string ignored;
-		if(response.status != 400 || sent.effort.empty() || !parseJson(response.body, error, ignored) || error["error"]["param"].String() != "reasoning.effort")
+		if(response.status != 400 || !parseJson(response.body, error, ignored))
 			break;
-		logGlobal->info("AI: %s takes no reasoning effort; calling it without one", sent.model);
-		sent.effort.clear();
-		std::lock_guard lock(effortMutex);
-		withoutEffort.insert(sent.model);
+		if(!sent.effort.empty() && error["error"]["param"].String() == "reasoning.effort")
+		{
+			logGlobal->info("AI: %s takes no reasoning effort; calling it without one", sent.model);
+			sent.effort.clear();
+			std::lock_guard lock(refusalsMutex);
+			withoutEffort.insert(sent.model);
+		}
+		else if(cacheBreakpoints && response.body.find("prompt_cache_breakpoint") != std::string::npos)
+		{
+			logGlobal->info("AI: %s takes no prompt cache breakpoints; calling it without them", sent.model);
+			cacheBreakpoints = false;
+			std::lock_guard lock(refusalsMutex);
+			withoutBreakpoints.insert(sent.model);
+		}
+		else
+			break;
 	}
 	const auto latency = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
 

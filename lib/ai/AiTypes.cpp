@@ -21,6 +21,7 @@ Usage & Usage::operator+=(const Usage & other)
 {
 	inputTokens += other.inputTokens;
 	cachedInputTokens += other.cachedInputTokens;
+	cacheWriteTokens += other.cacheWriteTokens;
 	outputTokens += other.outputTokens;
 	costUsd += other.costUsd;
 	costReported = costReported || other.costReported;
@@ -32,6 +33,7 @@ JsonNode Usage::toJson() const
 	JsonNode result;
 	result["input_tokens"].Integer() = inputTokens;
 	result["cached_input_tokens"].Integer() = cachedInputTokens;
+	result["cache_write_tokens"].Integer() = cacheWriteTokens;
 	result["output_tokens"].Integer() = outputTokens;
 	result["cost_usd"].Float() = costUsd;
 	return result;

@@ -17,11 +17,14 @@
 #include "../AICore/MapGrid.h"
 #include "../AICore/OptionEnumerator.h"
 #include "../../lib/ai/AiTypes.h"
+#include "../../lib/constants/StringConstants.h"
 #include "../../lib/texts/TextOperations.h"
 
 namespace
 {
 const std::string THIEVES_GUILD = "thieves_guild";
+/// Parameter kinds that take values the state does not list
+const std::vector<std::string> FREE_KINDS = {"tile", "count", "direction", "slot"};
 const std::vector<std::string> RESOURCE_ORDER = {"gold", "wood", "ore", "mercury", "sulfur", "crystal", "gems"};
 
 std::string shortKey(const std::string & key)
@@ -831,6 +834,7 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 	values["known_towns"] = joinLines(townListLines);
 	values["objects"] = joinLines(placeLines);
 	values["frontier"] = joinLines(frontierLines, "none in reach");
+	values["actions"] = possibleActionsText(possibleActions(state));
 	values["threats"] = joinLines(threatLines, "none in sight");
 
 	std::string mineText;
@@ -899,9 +903,9 @@ int64_t parseInt(const JsonNode & value, bool & ok)
 }
 }
 
-JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, bool offerQueries)
+JsonNode possibleActions(const JsonNode & state)
 {
-	// The values each parameter kind may take now
+	// The values each parameter may take now
 	std::map<std::string, std::set<int64_t>> allowed;
 	std::set<std::string> offered; // action types the state's options include
 	for(const auto & hero : state["heroes"].Vector())
@@ -1067,8 +1071,73 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 				}
 	}
 
+	JsonNode result;
+	result.Struct();
+	for(const auto & definition : AICore::ActionExecutor::definitions())
+	{
+		if(!offered.count(definition.type) || definition.type == "end_turn")
+			continue;
+		JsonNode values;
+		values.Struct();
+		bool usable = true;
+		for(const auto & parameter : definition.parameters)
+		{
+			const std::string key = definition.type + "." + parameter.name;
+			if(auto found = allowed.find(key); found != allowed.end() && !found->second.empty())
+				values[parameter.name] = integerEnum(found->second);
+			else if(auto text = allowedText.find(key); text != allowedText.end() && !text->second.empty())
+				for(const auto & value : text->second)
+					values[parameter.name].Vector().emplace_back(value);
+			else if(parameter.required && !vstd::contains(FREE_KINDS, parameter.kind))
+				usable = false;
+		}
+		if(usable)
+			result[definition.type] = values;
+	}
+	return result;
+}
+
+std::string possibleActionsText(const JsonNode & actions)
+{
+	std::vector<std::string> lines;
+	for(const auto & definition : AICore::ActionExecutor::definitions())
+	{
+		if(!actions.Struct().count(definition.type))
+			continue;
+		std::vector<std::string> parameters;
+		for(const auto & parameter : definition.parameters)
+		{
+			const auto & values = actions[definition.type][parameter.name].Vector();
+			if(values.empty())
+				continue;
+			std::vector<std::string> texts;
+			for(const auto & value : values)
+				texts.push_back(value.isString() ? value.String() : std::to_string(value.Integer()));
+			parameters.push_back(parameter.name + " " + boost::algorithm::join(texts, ", "));
+		}
+		lines.push_back("- " + definition.type + ": " + boost::algorithm::join(parameters, "; "));
+	}
+	return lines.empty() ? "- none" : boost::algorithm::join(lines, "\n");
+}
+
+JsonNode buildPlanTools(const PromptLibrary & prompts, bool messages)
+{
 	JsonNode tools;
 	tools.Vector();
+	auto addTile = [](JsonNode & properties)
+	{
+		for(const std::string name : {"x", "y", "z"})
+			properties[name]["type"].String() = "integer";
+	};
+	auto addTiles = [&](JsonNode & property, int maxItems)
+	{
+		property["type"].String() = "array";
+		property["minItems"].Integer() = 1;
+		property["maxItems"].Integer() = maxItems;
+		property["items"]["type"].String() = "object";
+		addTile(property["items"]["properties"]);
+		property["items"]["required"].Vector() = {JsonNode("x"), JsonNode("y")};
+	};
 	{
 		JsonNode properties;
 		properties["intent"]["type"].String() = "string";
@@ -1077,100 +1146,74 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 		properties["notes"]["description"].String() = "memory for later turns (replaces the previous notes)";
 		tools.Vector().push_back(functionTool("note", prompts.toolDescription("note"), properties, {"intent", "notes"}));
 	}
-	if(offerQueries)
 	{
 		JsonNode properties;
 		properties["kind"]["type"].String() = "string";
 		for(const auto & kind : AICore::GameReference::lookupKinds())
 			properties["kind"]["enum"].Vector().emplace_back(kind);
-		for(const auto & town : state["towns"].Vector())
-			if(!town["tavern_heroes"].isNull())
-			{
-				properties["kind"]["enum"].Vector().emplace_back(THIEVES_GUILD);
-				break;
-			}
+		properties["kind"]["enum"].Vector().emplace_back(THIEVES_GUILD);
 		properties["name"]["type"].String() = "string";
 		properties["name"]["description"].String() = "its name, or its key as the summary writes it; for a building, \"all\" lists the town's unbuilt buildings; any text for thieves_guild";
-		std::set<int64_t> towns;
-		for(const auto & town : state["towns"].Vector())
-			towns.insert(town["id"].Integer());
-		if(!towns.empty())
-		{
-			properties["town"]["type"].String() = "integer";
-			properties["town"]["description"].String() = "for a building: the town whose building it is";
-			properties["town"]["enum"] = integerEnum(towns);
-		}
+		properties["town"]["type"].String() = "integer";
+		properties["town"]["description"].String() = "for a building: id of the town of ours whose building it is";
 		tools.Vector().push_back(functionTool("lookup", prompts.toolDescription("lookup"), properties, {"kind", "name"}));
 	}
-	if(offerQueries)
 	{
 		JsonNode properties;
 		for(const std::string name : {"x0", "y0", "x1", "y1", "z"})
 			properties[name]["type"].String() = "integer";
 		tools.Vector().push_back(functionTool("get_map", prompts.toolDescription("get_map"), properties, {}));
 	}
-	std::set<int64_t> ownHeroes;
-	for(const auto & hero : state["heroes"].Vector())
-		ownHeroes.insert(hero["id"].Integer());
-	if(offerQueries && !ownHeroes.empty())
 	{
-		JsonNode target;
-		target["type"].String() = "object";
-		for(const std::string name : {"x", "y", "z"})
-			target["properties"][name]["type"].String() = "integer";
-		target["required"].Vector() = {JsonNode("x"), JsonNode("y")};
 		JsonNode properties;
 		properties["hero"]["type"].String() = "integer";
-		properties["hero"]["enum"] = integerEnum(ownHeroes);
-		for(const std::string name : {"x", "y", "z"})
-			properties[name]["type"].String() = "integer";
-		properties["targets"]["type"].String() = "array";
-		properties["targets"]["minItems"].Integer() = 1;
-		properties["targets"]["maxItems"].Integer() = 20;
-		properties["targets"]["items"] = target;
+		properties["hero"]["description"].String() = "id of one of our heroes";
+		addTile(properties);
+		addTiles(properties["targets"], 20);
 		tools.Vector().push_back(functionTool("find_path", prompts.toolDescription("find_path"), properties, {"hero"}));
 	}
-	if(offerQueries)
 	{
-		JsonNode tile;
-		tile["type"].String() = "object";
-		for(const std::string name : {"x", "y", "z"})
-			tile["properties"][name]["type"].String() = "integer";
-		tile["required"].Vector() = {JsonNode("x"), JsonNode("y")};
 		JsonNode properties;
-		for(const std::string name : {"x", "y", "z"})
-			properties[name]["type"].String() = "integer";
-		properties["tiles"]["type"].String() = "array";
-		properties["tiles"]["minItems"].Integer() = 1;
-		properties["tiles"]["maxItems"].Integer() = 10;
-		properties["tiles"]["items"] = tile;
+		addTile(properties);
+		addTiles(properties["tiles"], 10);
 		tools.Vector().push_back(functionTool("inspect_tile", prompts.toolDescription("inspect_tile"), properties, {}));
+	}
+	if(messages)
+	{
+		JsonNode properties;
+		properties["to"]["type"].String() = "string";
+		properties["to"]["description"].String() = "all, or a player colour";
+		properties["text"]["type"].String() = "string";
+		properties["text"]["description"].String() = "at most " + std::to_string(static_cast<int64_t>(prompts.limit("messageMaxChars", 400))) + " characters";
+		tools.Vector().push_back(functionTool("message", prompts.toolDescription("message"), properties, {"to", "text"}));
+	}
+	if(messages)
+	{
+		JsonNode properties;
+		properties["player"]["type"].String() = "string";
+		properties["player"]["description"].String() = "a player colour";
+		for(const std::string name : {"from_day", "to_day"})
+			properties[name]["type"].String() = "integer";
+		tools.Vector().push_back(functionTool("read_messages", prompts.toolDescription("read_messages"), properties, {}));
 	}
 
 	for(const auto & definition : AICore::ActionExecutor::definitions())
 	{
-		if(definition.type != "end_turn" && !offered.count(definition.type))
-			continue;
 		JsonNode properties;
 		std::vector<std::string> required;
-		bool usable = true;
 		for(const auto & parameter : definition.parameters)
 		{
 			JsonNode & property = properties[parameter.name];
 			property["description"].String() = parameter.description;
-			const std::string key = definition.type + "." + parameter.name;
+			property["type"].String() = "integer";
 			if(parameter.kind == "tile")
 			{
 				property["type"].String() = "string";
-				if(definition.type == "cast_adventure_spell")
-					continue;
-				property["description"].String() = "destination tile \"x,y,z\", any explored tile";
+				if(definition.type != "cast_adventure_spell")
+					property["description"].String() = "destination tile \"x,y,z\", any explored tile";
 			}
 			else if(parameter.kind == "count")
-			{
-				property["type"].String() = "integer";
 				property["minimum"].Integer() = 1;
-			}
 			else if(parameter.kind == "direction")
 			{
 				property["type"].String() = "string";
@@ -1178,41 +1221,15 @@ JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, b
 					property["enum"].Vector().emplace_back(value);
 			}
 			else if(parameter.kind == "resource" || parameter.kind == "artifact" || parameter.kind == "player")
-			{
 				property["type"].String() = "string";
-				auto values = allowedText.find(key);
-				if(values == allowedText.end() || values->second.empty())
-				{
-					if(parameter.required)
-						usable = false;
-					continue;
-				}
-				for(const auto & value : values->second)
-					property["enum"].Vector().emplace_back(value);
-			}
-			else if(parameter.kind == "slot" && !allowed.count(key))
+			else if(parameter.kind == "slot")
 			{
-				property["type"].String() = "integer";
 				property["minimum"].Integer() = 0;
 				property["maximum"].Integer() = GameConstants::ARMY_SIZE - 1;
-			}
-			else
-			{
-				property["type"].String() = "integer";
-				auto values = allowed.find(key);
-				if(values == allowed.end() || values->second.empty())
-				{
-					if(parameter.required)
-						usable = false;
-					continue;
-				}
-				property["enum"] = integerEnum(values->second);
 			}
 			if(parameter.required)
 				required.push_back(parameter.name);
 		}
-		if(!usable)
-			continue;
 		if(definition.type == "move")
 		{
 			properties["accept_battle"]["type"].String() = "boolean";
@@ -1283,6 +1300,47 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 		// Checked when the query runs, by the rules of map format 1
 		step.query = args;
 		step.label = call.name + queryArguments(args);
+		return step;
+	}
+	if(call.name == "message" && observation.messageRecipients)
+	{
+		for(const std::string name : {"to", "text"})
+		{
+			if(!args[name].isString() || args[name].String().empty())
+			{
+				step.error = "'message' without '" + name + "'";
+				return step;
+			}
+			step.query[name] = args[name];
+		}
+		// Recipient and length are checked when the message is sent
+		step.label = "message to " + args["to"].String();
+		return step;
+	}
+	if(call.name == "read_messages" && observation.messageRecipients)
+	{
+		if(const JsonNode & player = args["player"]; !player.isNull())
+		{
+			if(!player.isString() || !vstd::contains(GameConstants::PLAYER_COLOR_NAMES, player.String()))
+			{
+				step.error = "'player' must be a player colour";
+				return step;
+			}
+			step.query["player"] = player;
+		}
+		for(const std::string name : {"from_day", "to_day"})
+		{
+			if(args[name].isNull())
+				continue;
+			bool ok = true;
+			step.query[name].Integer() = parseInt(args[name], ok);
+			if(!ok)
+			{
+				step.error = "'" + name + "' is not an integer";
+				return step;
+			}
+		}
+		step.label = call.name + queryArguments(step.query);
 		return step;
 	}
 	const auto * definition = AICore::ActionExecutor::definition(call.name);
@@ -1399,6 +1457,11 @@ bool isMapQuery(const std::string & tool)
 	return tool == "get_map" || tool == "find_path" || tool == "inspect_tile";
 }
 
+bool isQueuedQuery(const std::string & tool)
+{
+	return isMapQuery(tool) || tool == "read_messages";
+}
+
 AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const ChatObservation & observation, int & queriesUsed, int maxQueries)
 {
 	AcceptedReply reply;
@@ -1419,9 +1482,9 @@ AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const C
 			reply.results[call.id] = "noted";
 			continue;
 		}
-		if(step.tool == "lookup" || isMapQuery(step.tool))
+		if(step.tool == "lookup" || isQueuedQuery(step.tool))
 		{
-			// A map query takes its share now and gives it back if it does not run
+			// A queued query takes its share now and gives it back if it does not run
 			if(queriesUsed >= maxQueries)
 			{
 				reply.results[call.id] = "refused: no lookups left today";
@@ -1439,7 +1502,7 @@ AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const C
 		if(step.tool == "end_turn")
 			break;
 	}
-	const bool onlyQueries = std::ranges::all_of(reply.steps, [](const PlanStep & step){ return isMapQuery(step.tool); });
+	const bool onlyQueries = std::ranges::all_of(reply.steps, [](const PlanStep & step){ return isQueuedQuery(step.tool); });
 	reply.queriesOnly = onlyQueries && accepted > 0;
 	return reply;
 }
@@ -1452,14 +1515,14 @@ std::pair<std::string, std::string> keptNotes(const std::string & notes, size_t 
 	return {kept, "noted (truncated from " + std::to_string(TextOperations::getUnicodeCharactersCount(notes)) + " to " + std::to_string(maxChars) + " characters)"};
 }
 
-bool nextReplyCounts(bool queriesOnly, bool noteOnly, const std::string & interruption)
+bool needsNewSummary(bool queriesOnly, bool noteOnly, const std::string & interruption)
 {
 	return !(queriesOnly || noteOnly) || !interruption.empty();
 }
 
 int dropSteps(std::deque<PlanStep> & steps)
 {
-	const auto reserved = std::ranges::count_if(steps, [](const PlanStep & step){ return isMapQuery(step.tool); });
+	const auto reserved = std::ranges::count_if(steps, [](const PlanStep & step){ return isQueuedQuery(step.tool); });
 	steps.clear();
 	return static_cast<int>(reserved);
 }

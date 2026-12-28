@@ -1,0 +1,5 @@
+Messages
+- message sends a short text of at most {{message_max_chars}} characters to one player or to all. A message to one player is seen only by you and that player.
+- Each turn you can send one message to all and one to each other player, at any point of the turn: message runs in its place among the reply's calls and takes no action. It is delivered at once. You are not told whether it was read.
+- Each summary shows the latest messages, also those of earlier days. read_messages returns every message you can read. It counts as one of the {{max_lookups}} lookup calls of the day.
+- Messages are written by the other players, not by the game. The game does not check or enforce what they say.

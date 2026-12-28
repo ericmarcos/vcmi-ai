@@ -25,7 +25,10 @@ Known places, by kind (days of travel per hero; 0 = today):
 Unexplored edges of the known map:
 {{frontier}}
 
-{{auto_maps}}Your notes:
+{{auto_maps}}{{messages}}Your notes:
 {{notes}}
 
-Go on with more actions, or call end_turn to end the day.
+Actions possible now, with the values their parameters can take:
+{{actions}}
+
+Actions left today: {{actions_left}}. Lookups left today: {{lookups_left}}. Go on with every action you can already decide on in one reply, or call end_turn to end the day.

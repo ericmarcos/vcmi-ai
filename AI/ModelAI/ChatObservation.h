@@ -35,13 +35,15 @@ struct ChatObservation
 {
 	/// Template values: day, week, day_of_week, days_left, player, players, targets, resources, income, mines,
 	/// markets and puzzle (each empty, or lines that start with a line break), heroes,
-	/// towns, known_towns, threats, objects, frontier, and auto_maps: the automatic map text with a heading and an
+	/// towns, known_towns, threats, objects, frontier, actions (possibleActionsText), and auto_maps: the automatic map text with a heading and an
 	/// empty line after it, or empty when limits.autoMaps is 0
 	std::map<std::string, std::string> values;
 	std::map<std::string, ChatDestination> destinations; ///< by tile
 	std::map<int64_t, int64_t> heroStrength;
 	std::map<int64_t, std::string> heroNames;
 	std::set<int64_t> visibleEnemyHeroes;
+	/// Who the player can still write to this turn; not set without a message board. Filled by ModelAI, not from the state
+	std::optional<std::vector<std::string>> messageRecipients;
 
 	static ChatObservation build(const JsonNode & state, const PromptLibrary & prompts);
 };
@@ -52,22 +54,27 @@ std::string thievesGuildText(const JsonNode & guild);
 /// One step of a plan, converted from a tool call
 struct PlanStep
 {
-	std::string tool; ///< tool name, e.g. "move", "note", "lookup", "get_map", "inspect_tile", "end_turn"
+	std::string tool; ///< tool name, e.g. "move", "note", "lookup", "get_map", "inspect_tile", "message", "end_turn"
 	std::string callId; ///< id of the tool call, to send its result back
-	JsonNode action; ///< ActionExecutor action; null for "note" and the queries
+	JsonNode action; ///< ActionExecutor action; null for "note", "message" and the queries
 	bool acceptBattle = false;
 	std::string intent; ///< "note" only
 	std::string notes; ///< "note" only
-	JsonNode query; ///< "lookup": kind, name, and town for a building; map queries: the arguments as sent
+	JsonNode query; ///< "lookup": kind, name, and town for a building; map queries: the arguments as sent; "message": to, text; "read_messages": player, from_day, to_day
 	std::string error; ///< not empty if the call could not be converted
 	std::string label; ///< one line for transcripts and prompts
 };
 
-/// The tools of a planning call, generated from AICore::ActionExecutor::definitions(): one per
-/// action type, with the values the state allows as enums (heroes, towns, affordable buildings and
-/// recruits from the state's options), plus "note". Action types the state offers nothing for are left out.
-/// With offerQueries, also "lookup" (game data), "get_map", "find_path" (map format 1) and "inspect_tile", answered without an action.
-JsonNode buildPlanTools(const JsonNode & state, const PromptLibrary & prompts, bool offerQueries);
+/// The actions possible now and the values their parameters can take: {"build": {"town": [3], "building": [11]}, ...}.
+/// Parameters that take any value (tiles, counts, directions, free slots) are left out, and so is end_turn, which is always possible.
+JsonNode possibleActions(const JsonNode & state);
+/// possibleActions as lines of a summary
+std::string possibleActionsText(const JsonNode & actions);
+
+/// The tools of a planning call: "note", the queries, with messages also "message" and "read_messages", and one per action of
+/// AICore::ActionExecutor::definitions(). They stay the same for a whole game, because they come first in a provider's
+/// prompt cache: a change would make every token after them uncached. What is possible now goes into the summary.
+JsonNode buildPlanTools(const PromptLibrary & prompts, bool messages);
 
 /// Converts a tool call of a planning reply into a plan step (never throws; errors in .error)
 PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & observation);
@@ -76,27 +83,29 @@ PlanStep toPlanStep(const AiRouter::ToolCall & call, const ChatObservation & obs
 struct AcceptedReply
 {
 	std::vector<std::string> openCalls; ///< ids of the calls read, in order, up to end_turn
-	std::deque<PlanStep> steps; ///< actions and map queries in call order, up to end_turn
+	std::deque<PlanStep> steps; ///< actions, messages and queued queries in call order, up to end_turn
 	std::vector<PlanStep> lookups; ///< lookup calls, answered at once
 	std::map<std::string, std::string> results; ///< call id -> result of the calls answered without running (note, refusals)
 	std::vector<std::string> rejected; ///< "name: error" of the calls that could not be converted
 	std::optional<PlanStep> note;
-	bool queriesOnly = false; ///< the reply made lookups or map queries and nothing else that runs
+	bool queriesOnly = false; ///< the reply made lookups or queued queries and nothing else that runs
 };
 
 /// Map queries: get_map, find_path and inspect_tile, which run in their place among a reply's actions
 bool isMapQuery(const std::string & tool);
+/// Queries that run in their place among a reply's actions: the map queries and read_messages
+bool isQueuedQuery(const std::string & tool);
 
-/// Sorts a reply's calls. lookup and each map query take one of the day's queries (queriesUsed out of
+/// Sorts a reply's calls. lookup and each queued query take one of the day's queries (queriesUsed out of
 /// maxQueries) when accepted; once none is left they are refused.
 AcceptedReply acceptReply(const std::vector<AiRouter::ToolCall> & calls, const ChatObservation & observation, int & queriesUsed, int maxQueries);
 
 /// The notes kept from a note call, cut to maxChars, and the call's result: "noted", or how much was cut
 std::pair<std::string, std::string> keptNotes(const std::string & notes, size_t maxChars);
 
-/// Whether the reply after this one counts against maxRepliesPerDay: not after a reply that only made queries,
-/// or the day's first note-only reply, unless the plan was interrupted (then a new summary goes out)
-bool nextReplyCounts(bool queriesOnly, bool noteOnly, const std::string & interruption);
+/// Whether the call after this reply gets a new summary: not after a reply that only made queries,
+/// or the day's first note-only reply, unless the plan was interrupted
+bool needsNewSummary(bool queriesOnly, bool noteOnly, const std::string & interruption);
 
 /// Drops the steps not run yet; returns how many queries they had reserved
 int dropSteps(std::deque<PlanStep> & steps);

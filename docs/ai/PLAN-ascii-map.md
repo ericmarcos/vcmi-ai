@@ -172,7 +172,7 @@ Each result includes `x`, `y`, `z` and `reachable`. Routes use explored tiles an
 
 - Execute `get_map` and `find_path` in call order. `ModelAI::askForActions` currently answers `lookup` immediately and queues actions. Queue map queries behind preceding actions so `move → get_map → find_path` sees the actual stopping tile, remaining movement and newly revealed terrain. If an interruption cancels the rest of the plan, return the existing “not run” result for pending queries.
 - Use the latest `PlayerView` snapshot for the map. Read live callbacks and `CPathsInfo` under the shared game-state lock, as `answerLookup` does for town data. Reuse paths for the current state and invalidate them when it changes. Release the lock before a model call.
-- Queries consume no action steps. Replies containing only queries do not count against `maxRepliesPerDay`. Count `lookup`, `get_map` and `find_path` separately in stats and transcripts. Use a shared `maxLookupsPerDay` of 24 for the two new chat configurations in Part 5. Keep `lookupMaxChars` at 1,500 for reference lookups and apply `mapMaxChars` (20,000) to each map or path reply.
+- Queries consume no action steps. Replies containing only queries do not count against `maxIdleReplies`. Count `lookup`, `get_map` and `find_path` separately in stats and transcripts. Use a shared `maxLookupsPerDay` of 24 for the two new chat configurations in Part 5. Keep `lookupMaxChars` at 1,500 for reference lookups and apply `mapMaxChars` (20,000) to each map or path reply.
 
 ### 2.3 VCMI movement
 

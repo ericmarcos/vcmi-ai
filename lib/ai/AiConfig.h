@@ -93,11 +93,15 @@ public:
 	std::string battles() const { return get("VCMI_AI_BATTLES"); }
 	/// "model" or "default"
 	std::string dialogs() const { return get("VCMI_AI_DIALOGS"); }
+	/// Whether new games have a message board for chat models
+	bool messages() const { return get("VCMI_AI_MESSAGES") == "on"; }
 	double maxCostUsd() const { return getNumber("VCMI_AI_MAX_COST_USD"); }
 	/// 0 = no cap per turn
 	double maxTurnCostUsd() const { return getNumber("VCMI_AI_MAX_TURN_COST_USD"); }
 	/// Calls per game for players on a subscription CLI (W12), all together; 0 = no cap
 	int64_t maxSubscriptionCalls() const { return static_cast<int64_t>(getNumber("VCMI_AI_MAX_SUBSCRIPTION_CALLS")); }
+	/// Whether a game that reached a cap is saved and held, instead of played on by the scripted fallback
+	bool stopsAtCap() const { return get("VCMI_AI_AT_CAP") == "stop"; }
 	std::chrono::milliseconds callTimeout() const;
 	std::chrono::milliseconds turnTimeout() const;
 	/// One of REASONING_EFFORTS, low by default; empty for "default", so each model thinks at its own default

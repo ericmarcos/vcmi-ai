@@ -28,8 +28,8 @@ struct DLL_LINKAGE TokenPrices
 	double cacheRead = 0; ///< tokens served from a prompt cache
 
 	bool known() const { return input > 0 || output > 0; }
-	/// Cost of a call; cached tokens are part of inputTokens
-	double cost(const Usage & usage, int64_t cacheWriteTokens = 0) const;
+	/// Cost of a call; cached and cache write tokens are part of inputTokens
+	double cost(const Usage & usage) const;
 };
 
 /// The price of a provider's model: the entry whose key is the longest prefix of the model id
@@ -84,8 +84,9 @@ class DLL_LINKAGE OpenAiChatClient : public IChatClient
 
 	mutable std::mutex pricesMutex;
 	mutable std::map<std::string, TokenPrices> prices; ///< OpenRouter: from its model list
-	mutable std::mutex effortMutex;
+	mutable std::mutex refusalsMutex; ///< guards withoutEffort and withoutBreakpoints
 	mutable std::set<std::string> withoutEffort; ///< OpenAI models that refused a reasoning effort (not reasoning models)
+	mutable std::set<std::string> withoutBreakpoints; ///< OpenAI models that refused explicit prompt cache breakpoints
 
 	ChatResponse chatCompletions(const ChatRequest & request) const;
 	ChatResponse responses(const ChatRequest & request) const;
@@ -101,8 +102,9 @@ public:
 
 	/// Whether an OpenAI model id is a chat model that takes tools (not embeddings, audio, images, ...)
 	static bool isOpenAiChatModel(const std::string & id);
-	/// The Responses API request body for a chat request
-	static JsonNode buildResponsesBody(const ChatRequest & request);
+	/// The Responses API request body for a chat request. With cacheBreakpoints, explicit prompt cache breakpoints
+	/// (GPT-5.6 and later) end the system prompt and each group of tool results, so a changed user message after them keeps the prefix
+	static JsonNode buildResponsesBody(const ChatRequest & request, bool cacheBreakpoints);
 	/// Parses a Responses API reply; costs from the bundled prices
 	static ChatResponse parseResponsesReply(const JsonNode & reply, const std::string & model);
 };

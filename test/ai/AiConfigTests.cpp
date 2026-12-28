@@ -174,12 +174,14 @@ TEST(AiConfigTest, keyCanComeFromANamedEnvVar)
 
 TEST(AiConfigTest, invalidValuesFallBackToDefaults)
 {
-	AiConfig config = AiConfig::resolve({}, envFrom({{"VCMI_AI_BATTLES", "sometimes"}, {"VCMI_AI_MAX_COST_USD", "-3"}, {"VCMI_AI_CALL_TIMEOUT_S", "soon"}, {"VCMI_AI_REASONING_EFFORT", "ultra"}}), JsonNode(), noDefaultFile);
+	AiConfig config = AiConfig::resolve({}, envFrom({{"VCMI_AI_BATTLES", "sometimes"}, {"VCMI_AI_MAX_COST_USD", "-3"}, {"VCMI_AI_CALL_TIMEOUT_S", "soon"}, {"VCMI_AI_REASONING_EFFORT", "ultra"}, {"VCMI_AI_MESSAGES", "yes"}, {"VCMI_AI_AT_CAP", "pause"}}), JsonNode(), noDefaultFile);
 	EXPECT_EQ(config.battles(), "");
+	EXPECT_FALSE(config.messages());
+	EXPECT_FALSE(config.stopsAtCap());
 	EXPECT_DOUBLE_EQ(config.maxCostUsd(), 20);
 	EXPECT_EQ(config.callTimeout(), std::chrono::seconds(60));
 	EXPECT_EQ(config.reasoningEffort(), "low");
-	EXPECT_EQ(config.warnings().size(), 4);
+	EXPECT_EQ(config.warnings().size(), 6);
 }
 
 TEST(AiConfigTest, secretsAreNeverDescribed)

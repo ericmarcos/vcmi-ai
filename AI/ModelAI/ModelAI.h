@@ -11,6 +11,7 @@
 
 #include "BattleOptions.h"
 #include "ChatObservation.h"
+#include "MessageBoard.h"
 #include "PromptLibrary.h"
 #include "ScriptedPolicy.h"
 #include "Transcript.h"
@@ -57,6 +58,8 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	std::string decisionBattleContextText;
 	std::string decisionDialogContextText;
 	std::shared_ptr<AiRouter::GameBudget> budget;
+	bool messagesOn = false; ///< VCMI_AI_MESSAGES of this game, from the save if there is one
+	std::shared_ptr<MessageBoard> board; ///< chat models with messagesOn only
 	std::shared_ptr<HttpCancellation> cancellation;
 	/// The decision model that plays battles: the opponent itself for decision models, the second
 	/// half of a composite id (D6: chat model for the turns, decision model for battles)
@@ -77,6 +80,12 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	/// Saves the game and holds the player until its credits or usage window are back, calling `call` again every
 	/// VCMI_AI_CREDIT_RETRY_S seconds while it returns true (still out of credits). False if the game ended meanwhile.
 	bool waitForCredits(const std::string & error, const std::function<bool()> & call);
+	/// Saves the game as "<title> <player>"; returns the save's name, empty if it failed. Call without the game-state lock
+	std::string saveGame(const std::string & title);
+	/// With VCMI_AI_AT_CAP=stop: why no new turn may start, empty while the caps allow one
+	std::string capReached() const;
+	/// Saves the game and holds this player until the game ends, then throws. Call with the game-state lock, before the turn changes anything
+	void holdAtCap(const std::string & reason);
 	/// Whether this turn has used up VCMI_AI_TURN_TIMEOUT_S, not counting waits for credits
 	bool turnTimeUp() const;
 	ScriptedPolicy fallback;
@@ -90,6 +99,8 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		std::string fallbackReason;
 		int replans = 0; ///< replies after the first one this day (results sent back, the model goes on)
 		int stepsTaken = 0;
+		int stepsAtReply = 0; ///< stepsTaken when the last reply arrived
+		int idleReplies = 0; ///< replies that ran no action this day, those that only looked things up and the first note-only one not included
 		std::deque<PlanStep> steps;
 		std::optional<PlanStep> pending; ///< sent to the executor; its result comes with the next state
 		int lostBattlesAtStep = 0;
@@ -118,6 +129,8 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 		bool lookupsOnly = false; ///< chat models: the last reply only looked things up, so the summary it saw is still current
 		bool noteOnly = false; ///< chat models: the last reply was the day's first one with only a note, so the summary it saw is still current
 		bool noteOnlyUsed = false; ///< chat models: a note-only reply already went uncounted this day
+		int64_t messagesInSummary = 0; ///< id of the last message the newest summary could show
+		int64_t messagesSeen = 0; ///< the same for the newest summary that the model answered
 		bool entryWritten = false; ///< the turn's transcript line is written
 	};
 	TurnState turn;
@@ -132,6 +145,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	mutable std::mutex memoryMutex;
 	std::string intent;
 	std::string notes;
+	int64_t messagesRead = 0; ///< id of the last message seen in an earlier turn; later ones are new
 	std::vector<std::string> lastTurnEvents; ///< what happened in the previous turn, for its prompt
 	std::vector<std::string> turnEvents; ///< what happened in this turn so far
 	std::vector<JsonNode> decisionsToday; ///< decision models: this turn's picks and dialog answers with their outcome
@@ -159,6 +173,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	int64_t mapQueries = 0; ///< get_map calls run, counted like lookups
 	int64_t pathQueries = 0; ///< find_path calls run, counted like lookups
 	int64_t tileQueries = 0; ///< inspect_tile calls run, counted like lookups
+	int64_t messageReads = 0; ///< read_messages calls run, counted like lookups
 	int64_t fallbackActions = 0;
 	int64_t fallbackTurns = 0;
 	int64_t turns = 0;
@@ -219,8 +234,10 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	bool startDay(const JsonNode & state);
 	/// interruption: why the rest of the last reply's calls were not run, or empty when they all ran
 	bool continueDay(const JsonNode & state, const std::string & interruption);
+	/// Actions the model may still take this day
+	int actionsLeft() const;
 	bool askForActions(const JsonNode & state, const ChatObservation & observation, const std::string & purpose);
-	bool lookupsLeft() const;
+	int lookupsLeft() const;
 	/// The result of a lookup call of the turn: the game data asked for, or why it was refused
 	std::string answerLookup(const PlanStep & step);
 	/// The game data a lookup query ({kind, name, town}) asks for, cut to lookupMaxChars; any thread, game-state lock released
@@ -230,6 +247,12 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	static JsonNode autoRecruit(const JsonNode & question);
 	/// The reply to a get_map or find_path call for the state the step runs in
 	AICore::MapReply answerMapQuery(const JsonNode & state, const PlanStep & step);
+	/// The observation of a state, with the message section and the recipients left when there is a board
+	ChatObservation observe(const JsonNode & state);
+	/// Runs a message step; returns the call's result
+	std::string sendMessage(const JsonNode & state, const PlanStep & step);
+	/// Notes the messages of the summary the model just answered as delivered
+	void recordDelivery(const JsonNode & state);
 	/// Ids of the visible monsters that attack the hero on today's part of the route of a move
 	std::set<int64_t> attackersOnRoute(const JsonNode & move);
 	JsonNode fallbackAction(const JsonNode & state, const std::string & reason);
@@ -257,13 +280,19 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	JsonNode systemMessage(const std::string & text) const;
 	JsonNode userMessage(const std::string & text) const;
 	void say(const std::string & text);
+	/// Sends a line to the in-game chat, if chatMessages is on
+	void showInChat(const std::string & line);
 	/// Whether a human plays in this game; the prompts promise that other players do not see the intent
 	bool humanPlays() const;
 	void addEvent(const std::string & text);
 	void saveMemory();
+	/// The memory in the loaded save, null in a new game
+	JsonNode savedMemory() const;
 	void loadMemory();
 	void writeTurnEntry();
-	/// Stamps the template version and automatic map setting on a transcript entry and writes it
+	/// Stamps the template version, the automatic map setting and message_board on a transcript entry, saved memory or results
+	void stampSettings(JsonNode & entry) const;
+	/// Stamps the settings on a transcript entry and writes it
 	void writeTranscript(JsonNode & entry);
 
 protected:
