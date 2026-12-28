@@ -2,7 +2,7 @@
 
 [Download VCMI AI](https://heroesbench.com/vcmi-ai/#download) · [Installation guide](https://heroesbench.com/vcmi-ai/#install) · [Player and CLI documentation](https://heroesbench.com/vcmi-ai/docs/) · [GitHub Releases](https://github.com/ericmarcos/vcmi-ai/releases)
 
-VCMI AI is an independent fork of [VCMI](https://github.com/vcmi/vcmi), the open-source engine for Heroes of Might and Magic III. Pick a model for each computer player, mix models with built-in opponents and read their plans in game chat.
+VCMI AI is an independent fork of [VCMI](https://github.com/vcmi/vcmi), the open-source engine for Heroes of Might and Magic III. Choose a model for each computer player or mix models with built-in opponents. Chat models can announce their plans in AI-only spectator games. They keep those plans private when a human plays.
 
 ## Play your first game
 
