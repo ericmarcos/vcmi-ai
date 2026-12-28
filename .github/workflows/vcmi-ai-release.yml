@@ -1,0 +1,44 @@
+name: Prepare VCMI AI release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Daily Builds and Tests run ID for the current develop commit
+        required: true
+        type: string
+      tag:
+        description: New tag, e.g. ai-v0.1.0-preview.1 or ai-v0.1.0
+        required: true
+        type: string
+      platforms:
+        description: Comma-separated platforms to include
+        required: true
+        default: mac-arm,mac-intel,windows-x64,linux-x64,linux-arm64
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vcmi-ai-release
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.repository == 'ericmarcos/vcmi-ai' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s CI -p test_ai_release.py
+      - name: Verify the build and prepare a draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: python3 CI/ai_release.py

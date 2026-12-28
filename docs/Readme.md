@@ -1,48 +1,33 @@
-# VCMI AI: play Heroes 3 against AI models
+# VCMI AI — Play Heroes III against ChatGPT and Claude
 
-This repository is a fork of [VCMI](https://github.com/vcmi/vcmi), the open-source engine for Heroes of Might and Magic III. It adds computer opponents driven by AI models: in the new-game lobby, any computer player can be set to a model such as Claude, GPT or Jev instead of VCMI's built-in AI. It is not an official VCMI project; everything below "About VCMI" is the upstream readme.
+[Download VCMI AI](https://heroesbench.com/vcmi-ai/#download) · [Installation guide](https://heroesbench.com/vcmi-ai/#install) · [Player and CLI documentation](https://heroesbench.com/vcmi-ai/docs/) · [GitHub Releases](https://github.com/ericmarcos/vcmi-ai/releases)
 
-Watch a full game against GPT-6.3 Astra on YouTube:
+VCMI AI is an independent fork of [VCMI](https://github.com/vcmi/vcmi), the open-source engine for Heroes of Might and Magic III. Pick a model for each computer player, mix models with built-in opponents and read their plans in game chat.
 
-[![Watch on YouTube](https://img.shields.io/badge/Watch_on_YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=0NjhHcRSdpg)
+## Play your first game
+
+1. **Get the fork.** [Choose your platform](https://heroesbench.com/vcmi-ai/#download) or [build from source](https://heroesbench.com/vcmi-ai/docs/#builds). You need your own Heroes III Complete or The Shadow of Death files. The HD Edition is incompatible.
+2. **Import your game files** in the launcher. You can copy an existing installation or use the GOG offline installer. Back up your saves if you already use VCMI. Both versions can share user data.
+3. **Connect one account.** [Install and sign in to Codex or Claude Code](https://heroesbench.com/vcmi-ai/#signin) with an eligible ChatGPT or Claude plan. Restart VCMI after signing in. The provider’s usage limits apply.
+4. **Choose an opponent.** Open New Game → Single Scenario → Show Advanced Options. Click the AI name above CPU in a computer player’s row. Choose a model under **Your subscription**. Start with one opponent on a small map.
+
+[Watch a full game against GPT on YouTube](https://www.youtube.com/watch?v=0NjhHcRSdpg)
 
 [![I Obliterated GPT-6.3 Astra at Heroes 3 (Full Game)](https://img.youtube.com/vi/0NjhHcRSdpg/maxresdefault.jpg)](https://www.youtube.com/watch?v=0NjhHcRSdpg)
 
 ## What the fork adds
 
-- **Model opponents in the lobby.** Each computer slot has an opponent picker with VCMI's built-in AIs and every model the configured provider offers. Different slots can use different models.
-- **Two kinds of models.** Chat models plan each turn with tool calls (move heroes, build, recruit, exchange armies, answer dialogs) and post their intent in the in-game chat. Decision models (OpenAI Decisions API, TypeSafe's Jev) pick from a fixed list of options, including battle moves.
-- **Providers.** A LiteLLM proxy, Anthropic, OpenAI or OpenRouter API keys used directly, or the player's own signed-in Claude Code CLI, which runs with every tool turned off.
-- **Cost control.** A spend cap per game ($20 by default, shared by all model players) and an in-game indicator of what the AI players have spent. When the cap is reached, model players fall back to scripted play.
-- **Battle lab.** Set up a single battle (heroes, armies, battlefield, siege, who controls each side), fight it against a model, look at its reasoning and cost, then repeat or edit it. The same setups run headless in batches.
-- **Command line and evaluation.** Every setting is also a `vcmiclient` flag. Games run headless with a day cap, a fixed seed and a results JSON file, and every model call is written to a transcript.
+- [Opponent picker](https://heroesbench.com/vcmi-ai/docs/#lobby) for each computer player. Chat models plan adventure turns, decision models choose from legal moves, and a combined controller can assign battles to a different model.
+- [Provider settings](https://heroesbench.com/vcmi-ai/docs/#providers) for signed-in Codex and Claude Code, direct OpenAI, Anthropic and OpenRouter keys, or a LiteLLM proxy. See the [example env file](../AI/.env.example). Keep your credentials private.
+- [Usage controls](https://heroesbench.com/vcmi-ai/docs/#limits) with separate defaults of 200 subscription calls and $20 in estimated API spend per game, shared across model players.
+- [Battle Lab](https://heroesbench.com/vcmi-ai/docs/#battle) to configure armies and terrain, fight a single battle, inspect model actions and repeat the encounter.
+- [Command-line tools](https://heroesbench.com/vcmi-ai/docs/#cli) to run AI-only games and battle setups, set seeds and day limits, and write results and transcripts.
 
-## Getting started
+Run the game client with `--ai-check` to see effective settings and available model IDs. See the [searchable option reference](https://heroesbench.com/vcmi-ai/docs/#options), [implementation notes](ai/PLAN-ai-opponents.md), [Python bridge](../AI/python/README.md) and [release workflow](../CI/VCMI-AI-release.md).
 
-There are no prebuilt releases yet. Build the fork the same way as VCMI (see the build guides below) and install the Heroes III data files as for VCMI.
+---
 
-Give the game access to a model with one of the following, as environment variables or in `ai.env` in the VCMI user config folder (template: [`AI/.env.example`](../AI/.env.example)):
-
-- `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`
-- `VCMI_AI_ROUTER_URL` and `VCMI_AI_ROUTER_KEY` for a LiteLLM proxy
-- no key: a `claude` CLI on `PATH`, signed in with the player's own subscription
-
-Check the settings and list the available models:
-
-```sh
-vcmiclient --ai-check
-```
-
-Then start a new game and pick a model for a computer slot, or preselect one from the command line:
-
-```sh
-vcmiclient --opponent blue=anthropic:claude-haiku-5-5
-```
-
-More:
-
-- [AI opponents plan](ai/PLAN-ai-opponents.md): design, status of each workstream and the full configuration reference (section 9)
-- [Python bridge](../AI/python/README.md): drive a player from an outside process over a local socket
+The following sections describe upstream VCMI. For the AI fork, use the [VCMI AI downloads](https://heroesbench.com/vcmi-ai/#download) above.
 
 ## About VCMI
 

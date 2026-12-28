@@ -36,6 +36,11 @@ then
 	VCMI_PACKAGE_BUILD=""
 fi
 
+# Upstream updates would replace the fork with a client without model players.
+if [ "$GITHUB_REPOSITORY" = "ericmarcos/vcmi-ai" ]; then
+	VCMI_PACKAGE_UPDATE_CHANNEL="none"
+fi
+
 echo "VCMI_PACKAGE_FILE_NAME=${VCMI_PACKAGE_FILE_NAME}"
 echo "VCMI_PACKAGE_BUILD=${VCMI_PACKAGE_BUILD}"
 echo "VCMI_PACKAGE_NAME_SUFFIX=${VCMI_PACKAGE_NAME_SUFFIX}"

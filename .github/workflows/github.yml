@@ -1095,7 +1095,7 @@ jobs:
 
   draft-release:
     name: Create draft release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: github.repository != 'ericmarcos/vcmi-ai' && github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: [build, windows-installer, upload-source-package]
     runs-on: ubuntu-latest
     permissions:

@@ -1477,7 +1477,9 @@ TEST(ModelAiTest, battleMenusReachEveryAttackAndHex)
 			for(const auto & option : options->second)
 				reached.insert(option.value);
 		if(group.value == "attack:3")
+		{
 			EXPECT_NE(group.description.find("from one of 2 hexes, est. 4-9 dmg, 1-2 kills, retaliation 1-3 dmg"), std::string::npos) << group.description;
+		}
 	}
 	EXPECT_EQ(reached.size(), 21);
 	for(const auto & value : reached)
