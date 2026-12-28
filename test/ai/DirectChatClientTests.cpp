@@ -184,6 +184,15 @@ TEST(DirectChatClientTest, openAiResponsesReplyBecomesToolCalls)
 	EXPECT_FALSE(refused.ok);
 }
 
+TEST(DirectChatClientTest, openAiCacheWritesAreBilledAboveTheInputPrice)
+{
+	const ChatResponse response = OpenAiChatClient::parseResponsesReply(parse(R"({"status":"completed","output":[],
+		"usage":{"input_tokens":12000,"input_tokens_details":{"cached_tokens":4000,"cache_write_tokens":7000},"output_tokens":100}})"), "gpt-6.3-astra");
+	EXPECT_EQ(response.usage.cacheWriteTokens, 7000);
+	// $8 per million input, $0.40 cached, $10 written to the cache, $40 output
+	EXPECT_NEAR(response.usage.costUsd, 1000 * 8e-6 + 4000 * 0.4e-6 + 7000 * 10e-6 + 100 * 40e-6, 1e-12);
+}
+
 TEST(DirectChatClientTest, bundledPricesMatchTheLongestPrefix)
 {
 	EXPECT_NEAR(bundledPrices("openai", "gpt-4o-mini-2024-07-18").input, 0.15e-6, 1e-15);

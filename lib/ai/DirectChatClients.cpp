@@ -69,9 +69,10 @@ std::string textOf(const JsonNode & content)
 }
 }
 
-double TokenPrices::cost(const Usage & usage, int64_t cacheWriteTokens) const
+double TokenPrices::cost(const Usage & usage) const
 {
 	const int64_t cached = usage.cachedInputTokens;
+	const int64_t cacheWriteTokens = usage.cacheWriteTokens;
 	const int64_t uncached = std::max<int64_t>(0, usage.inputTokens - cached - cacheWriteTokens);
 	const double readPrice = cacheRead > 0 ? cacheRead : input;
 	const double writePrice = cacheWrite > 0 ? cacheWrite : input;
@@ -242,8 +243,9 @@ ChatResponse AnthropicChatClient::parseReply(const JsonNode & reply, const std::
 	const auto cacheRead = static_cast<int64_t>(numberOf(usage["cache_read_input_tokens"]));
 	result.usage.inputTokens = uncached + cacheWrite + cacheRead;
 	result.usage.cachedInputTokens = cacheRead;
+	result.usage.cacheWriteTokens = cacheWrite;
 	result.usage.outputTokens = static_cast<int64_t>(numberOf(usage["output_tokens"]));
-	result.usage.costUsd = bundledPrices("anthropic", model).cost(result.usage, cacheWrite);
+	result.usage.costUsd = bundledPrices("anthropic", model).cost(result.usage);
 	result.usage.costReported = false;
 
 	result.finishReason = reply["stop_reason"].isString() ? reply["stop_reason"].String() : "";
@@ -543,6 +545,7 @@ ChatResponse OpenAiChatClient::parseResponsesReply(const JsonNode & reply, const
 	const JsonNode & usage = reply["usage"];
 	result.usage.inputTokens = static_cast<int64_t>(numberOf(usage["input_tokens"]));
 	result.usage.cachedInputTokens = static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cached_tokens"]));
+	result.usage.cacheWriteTokens = static_cast<int64_t>(numberOf(usage["input_tokens_details"]["cache_write_tokens"]));
 	result.usage.outputTokens = static_cast<int64_t>(numberOf(usage["output_tokens"]));
 	result.usage.costUsd = bundledPrices("openai", model).cost(result.usage);
 	result.usage.costReported = false;

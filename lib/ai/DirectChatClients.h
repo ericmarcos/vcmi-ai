@@ -28,8 +28,8 @@ struct DLL_LINKAGE TokenPrices
 	double cacheRead = 0; ///< tokens served from a prompt cache
 
 	bool known() const { return input > 0 || output > 0; }
-	/// Cost of a call; cached tokens are part of inputTokens
-	double cost(const Usage & usage, int64_t cacheWriteTokens = 0) const;
+	/// Cost of a call; cached and cache write tokens are part of inputTokens
+	double cost(const Usage & usage) const;
 };
 
 /// The price of a provider's model: the entry whose key is the longest prefix of the model id
