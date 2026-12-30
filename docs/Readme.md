@@ -22,6 +22,7 @@ VCMI AI is an independent fork of [VCMI](https://github.com/vcmi/vcmi), the open
 - [Usage controls](https://heroesbench.com/vcmi-ai/docs/#limits) with separate defaults of 200 subscription calls and $20 in estimated API spend per game, shared across model players.
 - [Battle Lab](https://heroesbench.com/vcmi-ai/docs/#battle) to configure armies and terrain, fight a single battle, inspect model actions and repeat the encounter.
 - [Command-line tools](https://heroesbench.com/vcmi-ai/docs/#cli) to run AI-only games and battle setups, set seeds and day limits, and write results and transcripts.
+- [Map-making skill](../.agents/skills/vcmi-map-making/SKILL.md) for any coding agent, such as Codex, Claude Code or Gemini CLI: describe a map, and the agent designs it, compares what each player gets and tests it with the built-in AI. It needs a build from source.
 
 Run the game client with `--ai-check` to see effective settings and available model IDs. See the [searchable option reference](https://heroesbench.com/vcmi-ai/docs/#options), [implementation notes](ai/PLAN-ai-opponents.md), [Python bridge](../AI/python/README.md) and [release workflow](../CI/VCMI-AI-release.md).
 
