@@ -34,7 +34,7 @@ struct ChatDestination
 struct ChatObservation
 {
 	/// Template values: day, week, day_of_week, days_left, player, players, targets, resources, income, mines,
-	/// markets and puzzle (each empty, or lines that start with a line break), heroes,
+	/// markets, puzzle and rankings (each empty, or lines that start with a line break), heroes,
 	/// towns, known_towns, threats, objects, frontier, actions (possibleActionsText), and auto_maps: the automatic map text with a heading and an
 	/// empty line after it, or empty when limits.autoMaps is 0
 	std::map<std::string, std::string> values;

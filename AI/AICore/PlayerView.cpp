@@ -600,6 +600,9 @@ JsonNode PlayerView::describeState(const JsonNode & lastResult) const
 	for(const auto * town : cc.getTownsInfo())
 		state["towns"].Vector().push_back(describeTown(town));
 
+	if(const JsonNode guild = describeThievesGuild(); !guild.isNull())
+		state["thieves_guild"] = guild;
+
 	// Resource markets, with every rate as the marketplace window shows it: give `sell` to get `buy`
 	state["markets"].Vector();
 	for(const auto & [market, hero] : ActionExecutor::resourceMarkets(cc))
