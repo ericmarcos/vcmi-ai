@@ -613,6 +613,17 @@ std::vector<BattleChoice> pruneBattleOptions(const JsonNode & battle, size_t max
 	return result;
 }
 
+bool isBattleOneSided(const JsonNode & battle, double ratio)
+{
+	if(!battle["enemy_hero"].isNull())
+		return false;
+	int64_t ours = 0;
+	int64_t theirs = 0;
+	for(const auto & unit : battle["units"].Vector())
+		(unit["mine"].Bool() ? ours : theirs) += unit["count"].Integer() * unit["ai_value"].Integer();
+	return static_cast<double>(ours) >= ratio * static_cast<double>(theirs);
+}
+
 std::string describeBattleField(const JsonNode & battle, std::map<int64_t, char> * symbols)
 {
 	std::array<char, GameConstants::BFIELD_SIZE> grid;

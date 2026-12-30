@@ -52,6 +52,7 @@
 		"intentMaxChars" : 240,     // the intent shown in the in-game chat
 		"battleLookups" : 2,       // lookup calls per active stack decision
 		"battleOptions" : 32,       // battle options offered per unit turn, after pruning
+		"closeBattleRatio" : 3.0,   // VCMI_AI_BATTLES=close: VCMI's battle AI plays while our army is this many times stronger and there is no enemy hero
 		"battleRatioToEngage" : 1.0, // chat models: a move onto an army stronger than this times the hero's needs accept_battle
 
 		// Decision models (W7)

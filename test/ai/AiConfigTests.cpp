@@ -184,6 +184,16 @@ TEST(AiConfigTest, invalidValuesFallBackToDefaults)
 	EXPECT_EQ(config.warnings().size(), 6);
 }
 
+TEST(AiConfigTest, everyBattleModeIsAccepted)
+{
+	for(const std::string mode : {"auto", "model", "close"})
+	{
+		const AiConfig config = AiConfig::resolve({}, envFrom({{"VCMI_AI_BATTLES", mode}}), JsonNode(), noDefaultFile);
+		EXPECT_EQ(config.battles(), mode);
+		EXPECT_TRUE(config.warnings().empty());
+	}
+}
+
 TEST(AiConfigTest, secretsAreNeverDescribed)
 {
 	const std::string routerKey = "sk-router-very-secret";

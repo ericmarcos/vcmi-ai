@@ -89,7 +89,7 @@ public:
 	std::string anthropicKey() const { return get("ANTHROPIC_API_KEY"); }
 	std::string openAiKey() const { return get("OPENAI_API_KEY"); }
 	std::string openRouterKey() const { return get("OPENROUTER_API_KEY"); }
-	/// "auto", "model", or empty for the per-kind default
+	/// "auto", "model", "close", or empty for the per-kind default
 	std::string battles() const { return get("VCMI_AI_BATTLES"); }
 	/// "model" or "default"
 	std::string dialogs() const { return get("VCMI_AI_DIALOGS"); }

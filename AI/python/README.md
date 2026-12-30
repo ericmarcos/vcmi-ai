@@ -147,7 +147,7 @@ One `battle` message per turn of each of your units:
 - `my_side`, `active` (the unit to act), `round` and `turn_order` (remaining unit IDs this round).
 - `terrain` lists visible hex IDs by kind (`blocked`, `moat`, `spell`, `wall`, `damaged`, `open`). Hex ID is `17*y+x` with playable columns 1–15 and rows 0–10.
 - `hero` and `enemy_hero` when present include primary skills, mana and whether they cast this round. Your hero also shows school levels and `can_cast_this_round`.
-- `units`: id, creature, side, `mine`, count, health, `pos` (hex), attack, defense, damage, speed, `shooter`, `waited`, `moved`, `turret`. A wide unit also gives `back_hex`, a turret gives `tower_hex`. Health fields are `available_health` now, `total_health` at the start, `hp_per_creature` and `first_hp_left`. `effects` maps active spell keys to remaining rounds. `shots_left` and `retaliations_left` use -1 for unlimited. Shooters also give `melee_blocked`.
+- `units`: id, creature, side, `mine`, count, `ai_value` (per creature), health, `pos` (hex), attack, defense, damage, speed, `shooter`, `waited`, `moved`, `turret`. A wide unit also gives `back_hex`, a turret gives `tower_hex`. Health fields are `available_health` now, `total_health` at the start, `hp_per_creature` and `first_hp_left`. `effects` maps active spell keys to remaining rounds. `shots_left` and `retaliations_left` use -1 for unlimited. Shooters also give `melee_blocked`.
 - `moves`: reachable hexes.
 - `melee`: `[{target, from, preview}]`. The preview estimates damage, kills and retaliation damage as min/max pairs.
 - `ranged`: targets the unit can shoot. `shot_previews` maps target IDs to damage and kill ranges and a range/wall penalty flag.

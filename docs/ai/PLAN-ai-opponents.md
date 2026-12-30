@@ -22,7 +22,7 @@ User stories:
 
 | Topic | Decision |
 | --- | --- |
-| Who fights battles for chat models | Configurable: `VCMI_AI_BATTLES` / `--ai-battles` = `auto` (VCMI BattleAI) or `model`. Unset: chat models `auto`, decision models `model` |
+| Who fights battles for chat models | Configurable: `VCMI_AI_BATTLES` / `--ai-battles` = `auto` (VCMI BattleAI), `model` or `close`. Unset: chat models `auto`, decision models `model` |
 | Cost cap | **$20 per game** by default, across all model players in that game. `VCMI_AI_MAX_COST_USD` / `--ai-max-cost-usd` |
 | License | **GPL-2.0-or-later** for everything |
 | Test router and models | The user fills in an env file (template provided). Tests read model ids from it |
@@ -741,7 +741,7 @@ Precedence: flag, then process env var, then env file, then settings, then defau
 | `ANTHROPIC_API_KEY` | `--anthropic-key-env NAME` | none | Claude chat models without a proxy (W13) |
 | `OPENAI_API_KEY` | `--openai-key-env NAME` | none | OpenAI chat models and the Decisions API without a proxy |
 | `OPENROUTER_API_KEY` | `--openrouter-key-env NAME` | none | OpenRouter chat models and Jev without a proxy |
-| `VCMI_AI_BATTLES` | `--ai-battles` | per kind (chat `auto`, decision `model`) | `auto` = VCMI BattleAI, `model` = the opponent's model |
+| `VCMI_AI_BATTLES` | `--ai-battles` | per kind (chat `auto`, decision `model`) | `auto` = VCMI BattleAI, `model` = the opponent's model, `close` = the opponent's model, but BattleAI plays each unit turn while the model's army is at least `closeBattleRatio` times (`config/ai/chat.json`, 3 by default) as strong as the enemy's by AI value and there is no enemy hero. A subscription player makes one CLI call per unit turn the model plays (seconds each, counted against the call cap); in a 38-day game with `model` those calls were half of the waiting time |
 | `VCMI_AI_DIALOGS` | `--ai-dialogs` | `model` | `model`, or `default` for rule-based answers |
 | `VCMI_AI_MESSAGES` | `--ai-messages` | `off` | `on` lets chat models send each other messages ([`PLAN-ai-messages.md`](PLAN-ai-messages.md)); a loaded game keeps its value |
 | `VCMI_AI_MAX_COST_USD` | `--ai-max-cost-usd` | `20` | Spend cap per game, all model players together |

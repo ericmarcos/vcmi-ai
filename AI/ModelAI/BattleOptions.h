@@ -39,6 +39,9 @@ struct BattleMenu
 };
 BattleMenu buildBattleMenu(const JsonNode & battle, size_t maxOptions);
 
+/// Whether our units are at least ratio times as strong as the enemy's (sum of AI values); never against an enemy hero
+bool isBattleOneSided(const JsonNode & battle, double ratio);
+
 /// The battlefield as text, one symbol per hex; symbols = unit id -> its symbol
 std::string describeBattleField(const JsonNode & battle, std::map<int64_t, char> * symbols = nullptr);
 /// Current round, queue, heroes, staggered battlefield and one line per unit

@@ -146,7 +146,7 @@ std::string ModelAI::battlesMode() const
 	if(battleId && id && id->kind() == AiRouter::ModelKind::CHAT)
 		return "model"; // a composite: its decision model plays the battles
 	if(id && id->isSubscription())
-		return "auto"; // a CLI call takes seconds: far too slow for one call per unit turn
+		return config.battles().empty() ? "auto" : config.battles(); // a CLI call per unit turn takes seconds: only on request
 	if(cc && cc->getMapHeader() && cc->getMapHeader()->battleOnly)
 		return "model"; // battle lab: every model opponent fights its own battle
 	if(!config.battles().empty())
@@ -161,7 +161,7 @@ bool ModelAI::controlsDialogs() const
 
 bool ModelAI::controlsBattles() const
 {
-	return battlesMode() == "model";
+	return battlesMode() != "auto";
 }
 
 void ModelAI::interrupt()
@@ -212,7 +212,10 @@ void ModelAI::onGameStart()
 
 	{
 		std::map<std::string, std::string> values = PromptLibrary::gameValues(describeGame(), playerID.toString());
-		values["battle_mode"] = battlesMode() == "model" ? "you choose each unit's action in battle" : "VCMI's battle AI fights your battles";
+		const std::string mode = battlesMode();
+		values["battle_mode"] = mode == "model" ? "you choose each unit's action in battle"
+			: mode == "close" ? "you choose each unit's action in close battles and against heroes; VCMI's battle AI fights the ones you are clearly winning"
+			: "VCMI's battle AI fights your battles";
 		values["decisions_per_turn"] = std::to_string(static_cast<int64_t>(prompts.limit("decisionsPerTurn", 60)));
 		values["menu_steps"] = prompts.limit("decisionTwoStep", 0) > 0
 			? " When several kinds of action are possible, first pick a group, then an action in it."
@@ -702,7 +705,8 @@ JsonNode ModelAI::chooseChatAction(const JsonNode & state, const std::string & i
 	{
 		introduced = true;
 		say("Plans its turns through the host's own " + std::string(id->cli() == "claude" ? "Claude Code" : "Codex") + " sign-in (model "
-			+ id->model + ", the host's subscription). Battles: " + (battleId ? AiRouter::displayName(battleId->toString()) : std::string("VCMI's battle AI")) + ".");
+			+ id->model + ", the host's subscription). Battles: " + (battleId ? AiRouter::displayName(battleId->toString()) : battlesMode() == "model" ? std::string("the same model")
+				: battlesMode() == "close" ? std::string("the same model, and VCMI's battle AI once it is clearly winning") : std::string("VCMI's battle AI")) + ".");
 	}
 	if(rateLimited())
 		return fallbackAction(state, "the provider reported a rate limit");
@@ -1732,6 +1736,12 @@ JsonNode ModelAI::chooseBattleAction(const JsonNode & battle)
 {
 	JsonNode autoReply;
 	autoReply["type"].String() = "auto";
+	if(battlesMode() == "close" && isBattleOneSided(battle, prompts.limit("closeBattleRatio", 3.0)))
+	{
+		std::lock_guard lock(statsMutex);
+		++oneSidedBattleTurns;
+		return autoReply;
+	}
 	bool ready = false;
 	{
 		std::lock_guard lock(statsMutex);
@@ -1813,6 +1823,8 @@ JsonNode ModelAI::chatBattleAction(const JsonNode & battle, const std::vector<Ba
 				return &choice;
 		return nullptr;
 	};
+	// a CLI call starts a process first, so it gets the timeout of the other calls
+	const std::chrono::milliseconds timeout(subscription ? 0 : static_cast<int64_t>(prompts.limit("battleCallTimeoutS", 10) * 1000));
 	for(int round = 0; round <= maxLookups; ++round)
 	{
 		JsonNode tools;
@@ -1828,8 +1840,7 @@ JsonNode ModelAI::chatBattleAction(const JsonNode & battle, const std::vector<Ba
 				return {};
 			return "choose one listed battle action or request lookups first";
 		};
-		CallResult result = callChat("battle", messages, tools, static_cast<int>(prompts.limit("battleMaxTokens", 300)), valid,
-			std::chrono::milliseconds(static_cast<int64_t>(prompts.limit("battleCallTimeoutS", 10) * 1000)));
+		CallResult result = callChat("battle", messages, tools, static_cast<int>(prompts.limit("battleMaxTokens", 300)), valid, timeout);
 		if(!result.ok)
 			return useBattleAI();
 		if(const auto * picked = findChoice(result.response))
@@ -2351,6 +2362,8 @@ JsonNode ModelAI::aiResults() const
 		result["dialog_answers"].Integer() = dialogAnswers;
 		result["battle_decisions"].Integer() = battleDecisions;
 		result["battle_fallbacks"].Integer() = battleFallbacks;
+		if(battlesMode() == "close")
+			result["one_sided_battle_turns"].Integer() = oneSidedBattleTurns;
 		// Share of steps the model chose; the rest were played by VCMI (scripted policy, BattleAI)
 		if(modelActions + fallbackActions > 0)
 			result["model_share"].Float() = static_cast<double>(modelActions) / static_cast<double>(modelActions + fallbackActions);
@@ -2373,7 +2386,8 @@ JsonNode ModelAI::aiResults() const
 		}
 		if(confidenceCount)
 			result["average_confidence"].Float() = confidenceSum / static_cast<double>(confidenceCount);
-		result["battles"].String() = battlesMode() == "model" ? "model" : "battle AI (" + getBattleAIName() + ")";
+		result["battles"].String() = battlesMode() == "model" ? "model"
+			: (battlesMode() == "close" ? "model in close battles, else battle AI (" : "battle AI (") + getBattleAIName() + ")";
 #ifdef ENABLE_LIBCURL
 		const bool hasChat = clients.chat != nullptr;
 #else
