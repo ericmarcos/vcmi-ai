@@ -86,13 +86,14 @@ TEST(AiConfigTest, defaultsFollowTheUsersDecisions)
 	EXPECT_TRUE(config.warnings().empty()); // a missing default env file is not a problem
 }
 
-TEST(AiConfigTest, codexCallsWaitLongerUnlessTheTimeoutIsSet)
+TEST(AiConfigTest, cliCallsWaitLongerUnlessTheTimeoutIsSet)
 {
 	const auto codex = *OpponentId::parse("cli-codex:gpt-6.2-astra");
 	const auto claude = *OpponentId::parse("cli-claude:haiku");
 	AiConfig defaults = AiConfig::resolve({}, envFrom({}), JsonNode(), noDefaultFile);
 	EXPECT_EQ(callTimeoutFor(defaults, codex), std::chrono::seconds(120));
-	EXPECT_EQ(callTimeoutFor(defaults, claude), std::chrono::seconds(60));
+	EXPECT_EQ(callTimeoutFor(defaults, claude), std::chrono::seconds(120));
+	EXPECT_EQ(callTimeoutFor(defaults, *OpponentId::parse("openai:gpt-6.2-astra")), std::chrono::seconds(60));
 
 	AiConfig explicitTimeout = AiConfig::resolve({}, envFrom({{"VCMI_AI_CALL_TIMEOUT_S", "60"}}), JsonNode(), noDefaultFile);
 	EXPECT_EQ(callTimeoutFor(explicitTimeout, codex), std::chrono::seconds(60));
@@ -182,6 +183,16 @@ TEST(AiConfigTest, invalidValuesFallBackToDefaults)
 	EXPECT_EQ(config.callTimeout(), std::chrono::seconds(60));
 	EXPECT_EQ(config.reasoningEffort(), "low");
 	EXPECT_EQ(config.warnings().size(), 6);
+}
+
+TEST(AiConfigTest, everyBattleModeIsAccepted)
+{
+	for(const std::string mode : {"auto", "model", "close"})
+	{
+		const AiConfig config = AiConfig::resolve({}, envFrom({{"VCMI_AI_BATTLES", mode}}), JsonNode(), noDefaultFile);
+		EXPECT_EQ(config.battles(), mode);
+		EXPECT_TRUE(config.warnings().empty());
+	}
 }
 
 TEST(AiConfigTest, secretsAreNeverDescribed)

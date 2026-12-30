@@ -2,7 +2,7 @@ Day {{day}} (week {{week}}, day {{day_of_week}} of the week{{days_left}}). You p
 
 {{targets}}Resources: {{resources}}
 Income per day: {{income}}
-Mines: {{mines}}{{markets}}{{puzzle}}
+Mines: {{mines}}{{markets}}{{puzzle}}{{rankings}}
 
 Your heroes:
 {{heroes}}
@@ -16,7 +16,7 @@ Known towns of other players and neutral towns (days of travel per hero; 0 = tod
 Enemy heroes in sight:
 {{threats}}
 
-Known places, by kind (days of travel per hero; 0 = today):
+Known places, by kind (days of travel for the first heroes to arrive; 0 = today):
 {{objects}}
 
 Unexplored edges of the known map:

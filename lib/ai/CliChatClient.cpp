@@ -656,14 +656,18 @@ std::string systemPromptOf(const ChatRequest & request)
 	return system;
 }
 
-/// The prompt on stdin; the game's prompts are written for tool calling, so it says how tool calls are written here
-std::string promptWithTools(const ChatRequest & request)
+/// The prompt on stdin; the game's prompts are written for tool calling, so it says how tool calls are written here.
+/// Claude Code shows the model the JSON schema, which has the tool descriptions; Codex gets them in the prompt
+std::string promptWithTools(const ChatRequest & request, bool describeTools)
 {
 	std::string prompt = ClaudeCliClient::promptFor(request.messages);
 	if(!request.tools.Vector().empty())
 	{
 		prompt += "\n\nAnswer with the JSON object only. Write each tool call as an entry of \"calls\", in the order to run them: "
-			"{\"tool\": <tool name>, \"arguments\": {...}}. The tools:";
+			"{\"tool\": <tool name>, \"arguments\": {...}}.";
+		if(!describeTools)
+			return prompt + " The JSON schema describes the tools.";
+		prompt += " The tools:";
 		for(const auto & tool : request.tools.Vector())
 			prompt += "\n- " + tool["function"]["name"].String() + ": " + tool["function"]["description"].String();
 	}
@@ -736,7 +740,7 @@ ChatResponse ClaudeCliClient::chat(const ChatRequest & request) const
 {
 	const auto started = std::chrono::steady_clock::now();
 	const std::string schema = schemaForTools(request.tools).toCompactString();
-	ProcessResult process = runProcess(executable, claudeArguments(request.model, request.effort, schema, systemPromptOf(request)), promptWithTools(request),
+	ProcessResult process = runProcess(executable, claudeArguments(request.model, request.effort, schema, systemPromptOf(request)), promptWithTools(request, false),
 		request.timeout, request.cancellation);
 	ChatResponse response = responseOf(process, request, "Claude Code", &ClaudeCliClient::parseOutput);
 	response.latency = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
@@ -841,7 +845,7 @@ ChatResponse CodexCliClient::chat(const ChatRequest & request) const
 	{
 		return codexArguments(request.model, request.effort, (io / "schema.json").string(), (io / "system.txt").string());
 	};
-	ProcessResult process = runProcess(executable, makeArgs, promptWithTools(request), files, request.timeout, request.cancellation);
+	ProcessResult process = runProcess(executable, makeArgs, promptWithTools(request, true), files, request.timeout, request.cancellation);
 	ChatResponse response = responseOf(process, request, "Codex", &CodexCliClient::parseOutput);
 	response.latency = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
 	return response;

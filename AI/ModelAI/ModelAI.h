@@ -33,7 +33,8 @@ class HttpCancellation;
 /// notes. The actions run through ActionExecutor; a shorter re-plan call is made only when an
 /// action fails, a battle is lost, a hero is lost or an enemy hero shows up. Dialogs get a small
 /// call with the current intent (VCMI_AI_DIALOGS=default keeps the rule-based answers); battles
-/// follow VCMI_AI_BATTLES (chat default: VCMI's battle AI; "model": one call per unit turn).
+/// follow VCMI_AI_BATTLES (chat default: VCMI's battle AI; "model": one call per unit turn;
+/// "close": the same, except that VCMI's battle AI plays while a battle without enemy hero is one-sided).
 /// Prompts, observation templates and limits are data in config/ai/ (D10).
 ///
 /// Decision models still use milestone B's single pick per turn (W7 replaces it).
@@ -182,6 +183,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	int64_t dialogAnswers = 0;
 	int64_t battleDecisions = 0;
 	int64_t battleFallbacks = 0;
+	int64_t oneSidedBattleTurns = 0; ///< unit turns left to the battle AI by "close"
 	int64_t decisions = 0; ///< decision-model picks on the adventure map
 	int64_t lowConfidence = 0; ///< adventure picks below decisionMinConfidence (the fallback played the step)
 	int64_t battleLowConfidence = 0; ///< battle picks below it (BattleAI, or the chat model in composites, played)
@@ -204,7 +206,7 @@ class DLL_EXPORT ModelAI : public AICore::CoreAdventureAI, public AiRouter::IAiR
 	std::chrono::milliseconds totalLatency{0};
 	AiRouter::Usage usage;
 
-	/// "auto" or "model"
+	/// "auto", "model" or "close"
 	std::string battlesMode() const;
 	bool chatReady() const;
 	bool stopped() const;

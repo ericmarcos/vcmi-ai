@@ -78,7 +78,7 @@ const std::vector<SettingDefinition> & AiConfig::definitions()
 		{"ANTHROPIC_API_KEY", "", "anthropic-key-env", "", "", true, "Anthropic key for Claude chat models without a proxy"},
 		{"OPENAI_API_KEY", "", "openai-key-env", "", "", true, "OpenAI key for chat models and the Decisions API without a proxy"},
 		{"OPENROUTER_API_KEY", "", "openrouter-key-env", "", "", true, "OpenRouter key for chat models and Jev without a proxy"},
-		{"VCMI_AI_BATTLES", "ai-battles", "", "battles", "", false, "auto (BattleAI) or model; empty: chat auto, decision model"},
+		{"VCMI_AI_BATTLES", "ai-battles", "", "battles", "", false, "auto (BattleAI), model, or close (the model, but BattleAI while clearly winning); empty: chat auto, decision model"},
 		{"VCMI_AI_DIALOGS", "ai-dialogs", "", "dialogs", "model", false, "model, or default (rule-based answers)"},
 		{"VCMI_AI_MESSAGES", "ai-messages", "", "messages", "off", false, "on lets chat models send each other messages; a loaded game keeps its own value"},
 		{"VCMI_AI_MAX_COST_USD", "ai-max-cost-usd", "", "maxCostUsd", "20", false, "spend cap per game, all model players"},
@@ -260,8 +260,8 @@ AiConfig AiConfig::resolve(const CommandLine & commandLine, const EnvLookup & en
 			setting.source = definition.defaultValue.empty() ? SettingSource::UNSET : SettingSource::DEFAULT;
 			setting.detail.clear();
 		};
-		if(definition.env == "VCMI_AI_BATTLES" && !setting.value.empty() && setting.value != "auto" && setting.value != "model")
-			reject("'" + setting.value + "' is not auto or model");
+		if(definition.env == "VCMI_AI_BATTLES" && !setting.value.empty() && setting.value != "auto" && setting.value != "model" && setting.value != "close")
+			reject("'" + setting.value + "' is not auto, model or close");
 		if(definition.env == "VCMI_AI_DIALOGS" && setting.value != "model" && setting.value != "default")
 			reject("'" + setting.value + "' is not model or default");
 		if(definition.env == "VCMI_AI_MESSAGES" && setting.value != "on" && setting.value != "off")

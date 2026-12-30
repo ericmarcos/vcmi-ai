@@ -95,7 +95,7 @@ bool usesSubscription(const std::string & opponentId)
 
 std::chrono::milliseconds callTimeoutFor(const AiConfig & config, const OpponentId & id)
 {
-	if(id.cli() == "codex" && config.setting("VCMI_AI_CALL_TIMEOUT_S").source == SettingSource::DEFAULT)
+	if(id.isSubscription() && config.setting("VCMI_AI_CALL_TIMEOUT_S").source == SettingSource::DEFAULT)
 		return std::chrono::seconds(120);
 	return config.callTimeout();
 }

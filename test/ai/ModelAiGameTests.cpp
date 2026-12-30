@@ -2097,6 +2097,24 @@ TEST_F(ModelAiBattleTest, attackPreviewsMatchTheBattleCalculator)
 	FAIL() << "missing melee option";
 }
 
+TEST_F(ModelAiBattleTest, onlyBattlesWithoutEnemyHeroAreOneSided)
+{
+	startGame();
+	startSiege();
+	auto * ours = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 5000);
+	EXPECT_TRUE(isBattleOneSided(observe(ours), 3.0));
+	addStack(BattleSide::DEFENDER, CreatureID(2), BattleHex(12, 5), 2500);
+	EXPECT_FALSE(isBattleOneSided(observe(ours), 3.0));
+}
+
+TEST_F(ModelAiBattleTest, battlesAgainstHeroesAreNeverOneSided)
+{
+	startGame();
+	startBattle();
+	auto * ours = addStack(BattleSide::ATTACKER, CreatureID(2), BattleHex(3, 5), 5000);
+	EXPECT_FALSE(isBattleOneSided(observe(ours), 3.0));
+}
+
 TEST_F(ModelAiBattleTest, blindShowsDurationAndRemovesTheStackFromTheQueue)
 {
 	startGame();

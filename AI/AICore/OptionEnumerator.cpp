@@ -997,6 +997,7 @@ BattleTurnOptions enumerateBattleTurn(const IGameInfoCallback & game, const Batt
 			continue;
 		}
 		entry["count"].Integer() = unit->getCount();
+		entry["ai_value"].Integer() = unit->unitType()->getAIValue(); // per creature, the unit of "strength"
 		entry["starting_count"].Integer() = unit->unitBaseAmount();
 		entry["first_hp_left"].Integer() = unit->getFirstHPleft();
 		entry["total_health"].Integer() = unit->getTotalHealth();

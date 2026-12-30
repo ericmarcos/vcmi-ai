@@ -383,6 +383,57 @@ TEST(ModelAiTest, everyKindOfPlaceGetsATurnBeforeTheObjectLimit)
 	EXPECT_NE(objects.find("(3 more resource further away)"), std::string::npos) << objects;
 }
 
+TEST(ModelAiTest, nearPlacesAreListedBeforeFarOnesAndBlockedOnesInShortForm)
+{
+	JsonNode settings = parse(R"({"limits": {"maxObjects": 10, "nearPlaceDays": 1, "maxPlacesPerKind": 2, "maxHeroesPerPlace": 1, "maxBlockedPlaces": 1, "mapRadius": 10},
+		"lines": {"object": "{place} at {pos}{strength}: {reach}"}})");
+	PromptLibrary prompts = PromptLibrary::fromData(settings, {});
+	JsonNode state = sampleState();
+	JsonNode bron = state["heroes"][0];
+	bron["id"].Integer() = 13;
+	bron["name"].String() = "Bron";
+	state["heroes"].Vector().push_back(bron);
+	state["objects"].Vector().clear();
+	auto add = [&](int id, const std::string & type, const std::string & pos, const std::string & reach)
+	{
+		state["objects"].Vector().push_back(parse(R"({"id": )" + std::to_string(id) + R"(, "type": ")" + type + R"(", "subtype": "core:wood", "pos": [)" + pos
+			+ R"(, 0], "owner": "neutral", "reach": {)" + reach + "}}"));
+	};
+	for(int i = 0; i < 4; ++i)
+		add(50 + i, "resource", std::to_string(6 + i) + ", 5", R"("12": {"turns": 1, "cost": 2}, "13": {"turns": 0, "cost": 1})");
+	for(int i = 0; i < 4; ++i)
+		add(60 + i, "campfire", std::to_string(20 + i) + ", 5", R"("12": {"turns": 3, "cost": 3})");
+	add(70, "resource", "8, 8", "");
+	add(71, "resource", "9, 9", "");
+	add(72, "artifact", "60, 60", "");
+	const ChatObservation observation = ChatObservation::build(state, prompts);
+	const std::string & objects = observation.values.at("objects");
+	EXPECT_NE(objects.find("#53 resource (wood) at 9,5,0: Bron 0d, 1 more later"), std::string::npos) << "more than maxPlacesPerKind, but near: " << objects;
+	EXPECT_NE(objects.find("#61 campfire"), std::string::npos) << objects;
+	EXPECT_EQ(objects.find("#62 campfire"), std::string::npos) << objects;
+	EXPECT_NE(objects.find("(2 more campfire further away)"), std::string::npos) << objects;
+	EXPECT_NE(objects.find("\n  resource: #70 (wood) at 8,8,0\n"), std::string::npos) << objects;
+	EXPECT_NE(objects.find("Other known places no hero of yours can reach now: 1 artifact, 1 resource"), std::string::npos) << objects;
+	EXPECT_FALSE(observation.destinations.count("8,8,0"));
+}
+
+TEST(ModelAiTest, summaryShowsRankingsAndTheNextBuildingsOfATown)
+{
+	JsonNode state = sampleState();
+	EXPECT_EQ(ChatObservation::build(state, shippedPrompts()).values.at("rankings"), "") << "no tavern";
+	state["thieves_guild"] = parse(R"({"taverns": 1, "rankings": {"towns": [["blue"], ["red"]]}})");
+	state["towns"][0]["unbuilt"] = parse(R"([{"id": 7, "name": "core:fort", "cost": {"gold": 2000, "wood": 20}, "needs": []},
+		{"id": 8, "name": "core:citadel", "cost": {"gold": 2500, "ore": 5}, "needs": ["core:fort"]}])");
+	auto values = ChatObservation::build(state, shippedPrompts()).values;
+	EXPECT_NE(values.at("rankings").find("towns: blue, red"), std::string::npos) << values.at("rankings");
+	EXPECT_NE(values.at("towns").find("needs other buildings first: #8 citadel (2500 gold 5 ore; needs fort)"), std::string::npos) << values.at("towns");
+
+	state["towns"][0]["built_today"].Bool() = true;
+	values = ChatObservation::build(state, shippedPrompts()).values;
+	EXPECT_EQ(values.at("towns").find("can build:"), std::string::npos) << values.at("towns");
+	EXPECT_NE(values.at("towns").find("can build from tomorrow: #7 fort (2000 gold 20 wood), #11 tavern (500 gold 5 wood)"), std::string::npos) << values.at("towns");
+}
+
 TEST(ModelAiTest, turnSummaryNamesThePlayersAndTheMapsSpecialConditions)
 {
 	JsonNode state = sampleState();

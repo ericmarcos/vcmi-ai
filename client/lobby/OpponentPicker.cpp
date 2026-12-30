@@ -49,6 +49,8 @@ std::string battlesFor(const AiRouter::AiConfig & config, AiRouter::ModelKind ki
 	std::string mode = config.battles();
 	if(mode.empty())
 		mode = kind == AiRouter::ModelKind::DECISION ? "model" : "auto";
+	if(mode == "close")
+		return "the model, one decision per unit turn; VCMI's battle AI while it is clearly winning";
 	return mode == "model" ? "the model, one decision per unit turn" : "VCMI's battle AI";
 }
 
@@ -515,7 +517,7 @@ std::string OpponentCatalog::describe(const std::string & opponentId) const
 
 	if(id->isSubscription())
 		return name + "\n\nId: " + opponentId + "\nKind: chat model through your own " + (id->cli() == "claude" ? "Claude Code" : "Codex")
-			+ " sign-in on this computer\nBattles: VCMI's battle AI (a CLI call takes seconds)\nCost: calls count against your subscription's limits, "
+			+ " sign-in on this computer\nBattles: " + battlesFor(state->config, id->kind()) + "\nCost: calls count against your subscription's limits, "
 			+ "not dollars; this game allows " + std::to_string(state->config.maxSubscriptionCalls()) + " calls for all subscription players together"
 			+ "\n\n" + subscriptionNotice(id->cli());
 

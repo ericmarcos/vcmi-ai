@@ -559,7 +559,7 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 				text += dwelling["upgrade"].Bool() ? "; lets the town recruit " + shortKey(dwelling["creature"].String())
 					: "; " + std::to_string(dwelling["growth"].Integer()) + " " + shortKey(dwelling["creature"].String()) + " to recruit each week";
 			text += ")";
-			if(vstd::contains(affordable, id))
+			if(vstd::contains(affordable, id) && !town["built_today"].Bool())
 				buildings.push_back(text);
 			else
 				later.push_back(id + " " + shortKey(building["name"].String()) + " (" + costText(building["cost"]) + ")");
@@ -569,6 +569,15 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 			buildText += "; not affordable yet: " + boost::algorithm::join(later, ", ");
 		if(!town["built_today"].Bool())
 			townLines.push_back(PromptLibrary::fill(prompts.line("townBuild"), {{"buildings", buildText}}));
+		else if(!later.empty())
+			townLines.push_back(PromptLibrary::fill(prompts.line("townBuildTomorrow"), {{"buildings", boost::algorithm::join(later, ", ")}}));
+		std::vector<std::string> blockedBuildings;
+		for(const auto & building : town["unbuilt"].Vector())
+			if(!building["needs"].Vector().empty())
+				blockedBuildings.push_back("#" + std::to_string(building["id"].Integer()) + " " + shortKey(building["name"].String()) + " (" + costText(building["cost"])
+					+ "; needs " + keysText(building["needs"]) + ")");
+		if(!blockedBuildings.empty())
+			townLines.push_back(PromptLibrary::fill(prompts.line("townBlocked"), {{"buildings", boost::algorithm::join(blockedBuildings, ", ")}}));
 
 		std::vector<std::string> creatures;
 		for(const auto & offer : town["recruit"].Vector())
@@ -652,6 +661,8 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 	values["puzzle"] = puzzle.isNull() ? "" : "\n" + PromptLibrary::fill(prompts.line("puzzle"), {{"revealed", std::to_string(puzzle["revealed_percent"].Integer())},
 		{"grail", puzzle["grail"].isNull() ? "" : "; the Grail is buried at " + tileText(puzzle["grail"])}});
 
+	values["rankings"] = state["thieves_guild"].isNull() ? "" : "\n" + thievesGuildText(state["thieves_guild"]);
+
 	// Every known object, grouped by kind, nearest first within a kind
 	const auto maxObjects = static_cast<size_t>(prompts.limit("maxObjects", 60));
 	const auto maxPerKind = static_cast<size_t>(prompts.limit("maxPlacesPerKind", 8));
@@ -660,22 +671,22 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		const JsonNode * object;
 		int64_t turns; ///< fewest days of travel for any of our heroes; max() if none can reach it
 		double cost;
-		std::vector<std::string> reach;
+		std::vector<std::string> reach; ///< first hero to arrive first
 	};
 	auto placeOf = [&](const JsonNode & object)
 	{
 		Place place{&object, std::numeric_limits<int64_t>::max(), 0, {}};
+		std::vector<std::pair<int64_t, const JsonNode *>> arrivals;
 		for(const auto & [heroID, heroReach] : object["reach"].Struct())
+			arrivals.emplace_back(std::stoll(heroID), &heroReach);
+		std::ranges::stable_sort(arrivals, {}, [](const auto & arrival){ return std::make_pair((*arrival.second)["turns"].Integer(), (*arrival.second)["cost"].Float()); });
+		if(!arrivals.empty())
 		{
-			const int64_t turns = heroReach["turns"].Integer();
-			if(turns < place.turns || (turns == place.turns && heroReach["cost"].Float() < place.cost))
-			{
-				place.turns = turns;
-				place.cost = heroReach["cost"].Float();
-			}
-			const int64_t id = std::stoll(heroID);
-			place.reach.push_back((result.heroNames.count(id) ? result.heroNames[id] : "#" + heroID) + " " + reachText(heroReach, heroMovement[id]));
+			place.turns = (*arrivals.front().second)["turns"].Integer();
+			place.cost = (*arrivals.front().second)["cost"].Float();
 		}
+		for(const auto & [id, heroReach] : arrivals)
+			place.reach.push_back((result.heroNames.count(id) ? result.heroNames[id] : "#" + std::to_string(id)) + " " + reachText(*heroReach, heroMovement[id]));
 		return place;
 	};
 	auto nearer = [](const Place & a, const Place & b)
@@ -764,7 +775,8 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 		addDestination(place, strength);
 	}
 
-	// Kinds take turns, nearest place first within a kind; a kind whose nearest place is nearer goes first in each round
+	// Kinds take turns, nearest place first within a kind; a kind whose nearest place is nearer goes first in each round.
+	// First the nearest place of each kind, then every place within nearPlaceDays, then up to maxPlacesPerKind of each kind
 	std::vector<std::pair<const std::string, std::vector<Place>> *> order;
 	for(auto & entry : byKind)
 	{
@@ -774,18 +786,33 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 	std::stable_sort(order.begin(), order.end(), [&](const auto * a, const auto * b){ return nearer(a->second.front(), b->second.front()); });
 	std::map<std::string, size_t> shown;
 	size_t listed = 0;
-	for(size_t round = 0; round < maxPerKind && listed < maxObjects; ++round)
-		for(const auto * entry : order)
-			if(round < entry->second.size() && listed < maxObjects)
+	auto listPlaces = [&](size_t perKind, int64_t maxDays)
+	{
+		for(bool added = true; added;)
+		{
+			added = false;
+			for(const auto * entry : order)
 			{
-				++shown[entry->first];
+				size_t & count = shown[entry->first];
+				if(listed >= maxObjects || count >= std::min(perKind, entry->second.size()) || entry->second[count].reach.empty() || entry->second[count].turns > maxDays)
+					continue;
+				++count;
 				++listed;
+				added = true;
 			}
+		}
+	};
+	constexpr auto NO_LIMIT = std::numeric_limits<int64_t>::max();
+	listPlaces(1, NO_LIMIT);
+	listPlaces(std::numeric_limits<size_t>::max(), static_cast<int64_t>(prompts.limit("nearPlaceDays", 1)));
+	listPlaces(maxPerKind, NO_LIMIT);
 
+	const auto maxHeroes = static_cast<size_t>(prompts.limit("maxHeroesPerPlace", 2));
 	std::vector<std::string> placeLines;
 	for(const auto & [kind, list] : byKind)
 	{
 		const size_t count = shown[kind];
+		const size_t reachable = std::ranges::count_if(list, [](const Place & place){ return !place.reach.empty(); });
 		for(size_t i = 0; i < count; ++i)
 		{
 			const Place & place = list[i];
@@ -796,14 +823,57 @@ ChatObservation ChatObservation::build(const JsonNode & state, const PromptLibra
 			v["place"] = "#" + std::to_string(object["id"].Integer()) + " " + objectWhat(object, me) + visitedText(object, result.heroNames) + dwellingText(object);
 			v["pos"] = tileText(object["pos"]);
 			v["strength"] = strength > 0 ? defendersText(object, "guarded", strength) : "";
-			v["reach"] = placeReach(place);
+			const size_t heroes = std::min(maxHeroes, place.reach.size());
+			v["reach"] = boost::algorithm::join(std::vector<std::string>(place.reach.begin(), place.reach.begin() + heroes), ", ")
+				+ (heroes < place.reach.size() ? ", " + std::to_string(place.reach.size() - heroes) + " more later" : "");
 			placeLines.push_back(PromptLibrary::fill(prompts.line("object"), v));
 			addDestination(place, strength);
 		}
-		if(list.size() > count)
-			placeLines.push_back(count > 0 ? "  (" + std::to_string(list.size() - count) + " more " + kind + " further away)"
-				: "  (" + std::to_string(list.size()) + " " + kind + " not listed)");
+		if(reachable > count)
+			placeLines.push_back("  (" + std::to_string(reachable - count) + " more " + kind + (count > 0 ? " further away)" : " in reach)"));
 	}
+
+	// Places no hero can reach now: those near a hero or town in short form, the others as counts
+	const auto nearTiles = static_cast<int64_t>(prompts.limit("mapRadius", 10));
+	auto distance = [&](const JsonNode & pos)
+	{
+		int64_t nearest = NO_LIMIT;
+		for(const auto * own : {&state["heroes"], &state["towns"]})
+			for(const auto & from : own->Vector())
+				if(from["pos"][2].Integer() == pos[2].Integer())
+					vstd::amin(nearest, std::max(std::abs(from["pos"][0].Integer() - pos[0].Integer()), std::abs(from["pos"][1].Integer() - pos[1].Integer())));
+		return nearest;
+	};
+	std::vector<std::pair<int64_t, const JsonNode *>> blocked;
+	std::map<std::string, size_t> notListed;
+	for(const auto & [kind, list] : byKind)
+		for(const auto & place : list)
+			if(place.reach.empty())
+			{
+				blocked.emplace_back(distance((*place.object)["pos"]), place.object);
+				++notListed[kind];
+			}
+	std::ranges::stable_sort(blocked, {}, [](const auto & entry){ return entry.first; });
+	std::map<std::string, std::vector<std::string>> blockedByKind;
+	for(size_t i = 0; i < std::min(blocked.size(), static_cast<size_t>(prompts.limit("maxBlockedPlaces", 40))) && blocked[i].first <= nearTiles; ++i)
+	{
+		const JsonNode & object = *blocked[i].second;
+		const std::string kind = object["type"].String();
+		const int64_t strength = object["owner"].String() == me ? 0 : object["strength"].Integer();
+		blockedByKind[kind].push_back("#" + std::to_string(object["id"].Integer()) + objectWhat(object, me).substr(kind.size()) + visitedText(object, result.heroNames)
+			+ " at " + tileText(object["pos"]) + (strength > 0 ? defendersText(object, "guarded", strength) : ""));
+		--notListed[kind];
+	}
+	if(!blockedByKind.empty())
+		placeLines.push_back("No hero of yours can reach these now (up to " + std::to_string(nearTiles) + " tiles from your heroes and towns):");
+	for(const auto & [kind, list] : blockedByKind)
+		placeLines.push_back("  " + kind + ": " + boost::algorithm::join(list, "; "));
+	std::vector<std::string> counts;
+	for(const auto & [kind, count] : notListed)
+		if(count > 0)
+			counts.push_back(std::to_string(count) + " " + kind);
+	if(!counts.empty())
+		placeLines.push_back("Other known places no hero of yours can reach now: " + boost::algorithm::join(counts, ", "));
 
 	// Edges of the explored map, per hero and direction
 	std::vector<std::string> frontierLines;

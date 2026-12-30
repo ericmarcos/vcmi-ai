@@ -54,7 +54,7 @@ struct DLL_LINKAGE OpponentId
 DLL_LINKAGE bool usesSubscription(const std::string & opponentId);
 
 /// Timeout per model call: VCMI_AI_CALL_TIMEOUT_S, or 120 s when that is left at its default and the model
-/// plans through Codex, whose calls now and then take longer than 60 s
+/// plans through a CLI, whose calls now and then take longer than 60 s
 DLL_LINKAGE std::chrono::milliseconds callTimeoutFor(const AiConfig & config, const OpponentId & id);
 
 /// A short name for people: "litellm:global.anthropic.claude-opus-5-5" -> "Claude Opus 5.5",
