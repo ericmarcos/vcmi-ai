@@ -16,6 +16,8 @@
 #include "GameEngine.h"
 #include "ClientLibraries.h"
 #include "GameInstance.h"
+#include "GameTelemetry.h"
+#include "ClientNetPackVisitors.h"
 #include "LobbyClientNetPackVisitors.h"
 #include "ServerRunner.h"
 #include "Discord.h"
@@ -879,6 +881,9 @@ void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)
 	if(ENGINE)
 		ENGINE->discord().setPlayingStatus(si, &gameState->getMap(), howManyPlayerInterfaces());
 
+	resetGameResults();
+	GameTelemetry::gameStarted(*client, *gameState, si->mode == EStartMode::LOAD_GAME, hasRemoteClientInLobby());
+
 	// After everything initialized we can accept CPackToClient netpacks
 	setState(EClientState::GAMEPLAY);
 
@@ -930,6 +935,8 @@ void CServerHandler::stopGameplay()
 
 		gameplayReplayer.reset();
 	}
+
+	GameTelemetry::gameLeft(client->gameState());
 
 	// nothing renders this map's texts any more, and the next game must not see them
 	gameplayTextOverlays.clear();

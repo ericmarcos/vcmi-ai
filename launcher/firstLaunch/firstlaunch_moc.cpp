@@ -19,6 +19,7 @@
 #include "../../lib/texts/Languages.h"
 #include "../../lib/VCMIDirs.h"
 #include "../../lib/filesystem/Filesystem.h"
+#include "../../lib/telemetry/Telemetry.h"
 #include "../../vcmiqt/MessageBox.h"
 #include "../helper.h"
 #include "../EnhancedMessageBox.h"
@@ -30,6 +31,23 @@
 #ifndef VCMI_MOBILE
 #include <QProcess>
 #endif
+
+static void sendSetupStep(const std::string & step)
+{
+	JsonNode data;
+	data["step"].String() = step;
+	Telemetry::send("setup_step", data);
+}
+
+/// source: "gog", "folder", "detected" or "demo". result: "ok" or a fixed word for what went wrong
+static void sendDataImport(const std::string & source, const std::string & result)
+{
+	JsonNode data;
+	data["source"].String() = source;
+	data["result"].String() = result;
+	data["heroes3"].String() = Telemetry::heroesData();
+	Telemetry::send("data_import", data);
+}
 
 // Create and show overlay immediately
 static ProgressOverlay* createOverlayWidget(QWidget *parent, const QString &title, bool indeterminate = true)
@@ -322,7 +340,9 @@ void FirstLaunchView::onInstallFinished()
 {
 	demoOverlay->deleteLater();
 	demoOverlay = nullptr;
-	if(heroesDataUpdate(true))
+	const bool installed = heroesDataUpdate(true);
+	sendDataImport("demo", installed ? "ok" : "not_found");
+	if(installed)
 		on_pushButtonDataNext_clicked();
 }
 
@@ -330,6 +350,7 @@ void FirstLaunchView::onInstallError()
 {
 	demoOverlay->deleteLater();
 	demoOverlay = nullptr;
+	sendDataImport("demo", "install_error");
 	EnhancedMessageBox::information(this, tr("Failed to install demo"), tr("The demo could not be downloaded, verified or installed. Check your internet connection and available storage, then try again."), EnhancedMessageBox::IconType::Error);
 }
 
@@ -375,16 +396,19 @@ void FirstLaunchView::enterSetup(bool showGameData)
 void FirstLaunchView::activateTabLanguage()
 {
 	ui->installerTabs->setCurrentWidget(ui->pageLanguageSelect);
+	sendSetupStep("language");
 }
 
 void FirstLaunchView::activateTabWelcome()
 {
 	ui->installerTabs->setCurrentWidget(ui->pageWelcome);
+	sendSetupStep("welcome");
 }
 
 void FirstLaunchView::activateTabDataMigration()
 {
 	ui->installerTabs->setCurrentWidget(ui->pageDataMigration);
+	sendSetupStep("migration");
 
 	dataMigrationUpdate();
 }
@@ -392,6 +416,7 @@ void FirstLaunchView::activateTabDataMigration()
 void FirstLaunchView::activateTabHeroesData(bool autoAdvance)
 {
 	ui->installerTabs->setCurrentWidget(ui->pageDataFiles);
+	sendSetupStep("game_data");
 
 	if(heroesDataUpdate(false) && !demoDataActive)
 	{
@@ -407,6 +432,7 @@ void FirstLaunchView::activateTabHeroesData(bool autoAdvance)
 void FirstLaunchView::activateTabModPreset()
 {
 	ui->installerTabs->setCurrentWidget(ui->pageModPreset);
+	sendSetupStep("mods");
 
 	modPresetUpdate();
 }
@@ -414,10 +440,12 @@ void FirstLaunchView::activateTabModPreset()
 void FirstLaunchView::activateTabFinish()
 {
 	ui->installerTabs->setCurrentWidget(ui->pageFinish);
+	sendSetupStep("finish");
 }
 
 void FirstLaunchView::exitSetup(bool goToMods)
 {
+	sendSetupStep("done");
 	mainWindow->exitSetup(goToMods);
 }
 
@@ -772,6 +800,7 @@ void FirstLaunchView::extractGogData()
 	QString errorText = Innoextract::checkFileMagic(Innoextract::InstallerType::Heroes3Complete, fileExe, filterExe, QByteArray{"MZP"}, "EXE", needPostCopyCheckExe);
 	if(!errorText.isEmpty())
 	{
+		sendDataImport("gog", "wrong_file");
 		EnhancedMessageBox::critical(this, tr("Invalid file selected"), errorText);
 		return;
 	}
@@ -799,6 +828,7 @@ void FirstLaunchView::extractGogData()
 	errorText = Innoextract::checkFileMagic(Innoextract::InstallerType::Heroes3Complete, fileBin, filterBin, QByteArray{"idska32"}, "BIN", needPostCopyCheckBin);
 	if(!errorText.isEmpty())
 	{
+		sendDataImport("gog", "wrong_file");
 		EnhancedMessageBox::critical(this, tr("Invalid data file"), errorText);
 		return;
 	}
@@ -813,12 +843,15 @@ void FirstLaunchView::extractGogData()
 
 bool FirstLaunchView::performCopyFlow(const QString& path, ProgressOverlay* overlay, bool removeSource)
 {
+	const std::string importSource = removeSource ? "gog" : path == detectedHeroesInstallPath ? "detected" : "folder";
+
 	// 1) Scan -> "Source \t Target \t Name"
 	overlay->setIndeterminate(true);
 
 	const QStringList items = Helper::findFilesForCopy(path);
 	if(items.isEmpty())
 	{
+		sendDataImport(importSource, "not_found");
 		EnhancedMessageBox::critical(this, tr("Heroes III data not found"), tr("No valid Heroes III data was found in the selected folder.\nSelect the folder containing your Heroes III installation."));
 		return false;
 	}
@@ -826,7 +859,8 @@ bool FirstLaunchView::performCopyFlow(const QString& path, ProgressOverlay* over
 	// 2) Validate signature
 	// TODO: Find proper way for pure SoD check in import or way to block pure RoE / AB
 	//	     Or prepare RoE / AB Ban mod and allow VCMI to go with any H3 version
-	auto validate = [](const QStringList &items)->QString {
+	std::string reason;
+	auto validate = [&reason](const QStringList &items)->QString {
 		bool anyLOD=false;
 		bool anySOD=false;
 		bool anyHD=false;
@@ -851,6 +885,7 @@ bool FirstLaunchView::performCopyFlow(const QString& path, ProgressOverlay* over
 
 		if(anySOD) return {};
 
+		reason = anyLOD && !anyHD ? "unsupported_edition" : anyHD ? "hd_edition" : "not_found";
 		if(!anyLOD)
 			return tr("No valid Heroes III data was found in the selected folder.\nSelect the folder containing your Heroes III installation.");
 
@@ -863,6 +898,7 @@ bool FirstLaunchView::performCopyFlow(const QString& path, ProgressOverlay* over
 	const QString err = validate(items);
 	if(!err.isEmpty())
 	{
+		sendDataImport(importSource, reason);
 		EnhancedMessageBox::critical(this, tr("Heroes III data not found"), err);
 		return false;
 	}
@@ -875,6 +911,7 @@ bool FirstLaunchView::performCopyFlow(const QString& path, ProgressOverlay* over
 			QDir demoDir(targetRoot.filePath(folder));
 			if(demoDir.exists() && !demoDir.removeRecursively())
 			{
+				sendDataImport(importSource, "write_error");
 				EnhancedMessageBox::information(this, tr("Failed to replace demo data"), tr("VCMI could not remove the existing demo data. Check that the data directory is writable and try again."), EnhancedMessageBox::IconType::Error);
 				return false;
 			}
@@ -901,6 +938,7 @@ bool FirstLaunchView::performCopyFlow(const QString& path, ProgressOverlay* over
 		{
 			if(!QDir{}.mkpath(targetRoot.filePath(target)))
 			{
+				sendDataImport(importSource, "write_error");
 				EnhancedMessageBox::information(this, tr("Failed to import game data"), tr("VCMI could not create the destination folder. Check that the data directory is writable and try again."), EnhancedMessageBox::IconType::Error);
 				return false;
 			}
@@ -927,6 +965,7 @@ bool FirstLaunchView::performCopyFlow(const QString& path, ProgressOverlay* over
 
 		if(!Helper::performNativeCopy(plan[i].source, plan[i].destination))
 		{
+			sendDataImport(importSource, "copy_error");
 			logGlobal->error("Failed to copy '%s' -> '%s'", plan[i].source.toStdString(), plan[i].destination.toStdString());
 			EnhancedMessageBox::information(this, tr("Failed to import game data"), tr("VCMI could not copy %1. Check that the source files are accessible, that the data directory is writable and that enough storage space is available.").arg(QFileInfo(Helper::getRealPath(plan[i].source)).fileName()), EnhancedMessageBox::IconType::Error);
 			return false;
@@ -939,7 +978,9 @@ bool FirstLaunchView::performCopyFlow(const QString& path, ProgressOverlay* over
 	if(removeSource)
 		QDir(path).removeRecursively();
 
-	if(!heroesDataUpdate(false))
+	const bool imported = heroesDataUpdate(false);
+	sendDataImport(importSource, imported ? "ok" : "not_found");
+	if(!imported)
 		return false;
 
 	// Synchronize data-dependent mods before offering the mod presets.
@@ -1001,6 +1042,7 @@ void FirstLaunchView::extractGogDataAsync(QString filePathBin, QString filePathE
 		logGlobal->info("Performing native copy...");
 		if(!Helper::performNativeCopy(filePathExe, tmpFileExe))
 		{
+			sendDataImport("gog", "copy_error");
 			EnhancedMessageBox::information(this, tr("Failed to prepare installer"), tr("VCMI could not copy the selected installer to its temporary directory. Check that the file is accessible and that enough storage space is available."), EnhancedMessageBox::IconType::Error);
 			tempDir.removeRecursively();
 			return;
@@ -1011,6 +1053,7 @@ void FirstLaunchView::extractGogDataAsync(QString filePathBin, QString filePathE
 			const QString err = Innoextract::checkFileMagic(Innoextract::InstallerType::Heroes3Complete, tmpFileExe, tr("GOG installer") + " (*.exe)", QByteArray{"MZP"}, "EXE", needPostCopyCheckExe);
 			if(!err.isEmpty())
 			{
+				sendDataImport("gog", "wrong_file");
 				EnhancedMessageBox::information(this, tr("Invalid file selected"), err, EnhancedMessageBox::IconType::Error);
 				tempDir.removeRecursively();
 				return;
@@ -1019,6 +1062,7 @@ void FirstLaunchView::extractGogDataAsync(QString filePathBin, QString filePathE
 
 		if(!Helper::performNativeCopy(filePathBin, tmpFileBin))
 		{
+			sendDataImport("gog", "copy_error");
 			EnhancedMessageBox::information(this, tr("Failed to prepare installer"), tr("VCMI could not copy the selected installer data to its temporary directory. Check that the file is accessible and that enough storage space is available."), EnhancedMessageBox::IconType::Error);
 			tempDir.removeRecursively();
 			return;
@@ -1029,6 +1073,7 @@ void FirstLaunchView::extractGogDataAsync(QString filePathBin, QString filePathE
 			const QString err = Innoextract::checkFileMagic(Innoextract::InstallerType::Heroes3Complete, tmpFileBin, tr("GOG data") + " (*.bin)", QByteArray{"idska32"}, "BIN", needPostCopyCheckBin);
 			if(!err.isEmpty())
 			{
+				sendDataImport("gog", "wrong_file");
 				EnhancedMessageBox::information(this, tr("Invalid data file"), err, EnhancedMessageBox::IconType::Error);
 				tempDir.removeRecursively();
 				return;
@@ -1072,6 +1117,7 @@ void FirstLaunchView::extractGogDataAsync(QString filePathBin, QString filePathE
 		QStringList dirData = tempDir.entryList({"data"}, QDir::Filter::Dirs);
 		if(!errorText.isEmpty() || dirData.empty() || QDir(tempDir.filePath(dirData.front())).entryList({"*.lod"}, QDir::Filter::Files).empty())
 		{
+			sendDataImport("gog", errorText.isEmpty() ? "not_found" : "extract_error");
 			if(!errorText.isEmpty())
 			{
 				logGlobal->error("GOG installer extraction failure! Reason: %s", errorText.toStdString());

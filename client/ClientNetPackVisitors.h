@@ -11,6 +11,9 @@
 
 #include "../lib/networkPacks/NetPackVisitor.h"
 
+/// Forgets who won and lost the previous game, when another one starts
+void resetGameResults();
+
 class CClient;
 
 class CGameState;

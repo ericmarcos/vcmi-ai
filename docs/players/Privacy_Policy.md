@@ -1,5 +1,7 @@
 # Privacy Policy
 
+**VCMI AI, this fork, sends anonymous usage data to its developers.** [What it sends and how to turn it off](../ai/TELEMETRY.md). The rest of this page is the policy of the original VCMI.
+
 **Last Updated: 24th December, 2022**
 
 ## Glossary

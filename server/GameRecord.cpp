@@ -13,10 +13,12 @@
 #include "../lib/StartInfo.h"
 #include "../lib/ai/AiConfig.h"
 #include "../lib/gameState/CGameState.h"
+#include "../lib/gameState/GameStatistics.h"
 #include "../lib/json/JsonNode.h"
 #include "../lib/networkPacks/PacksForServer.h"
 #include "../lib/networkPacks/SaveLocalState.h"
 #include "../lib/serializer/CMemorySerializer.h"
+#include "../lib/telemetry/Telemetry.h"
 
 #include <boost/core/demangle.hpp>
 
@@ -134,13 +136,21 @@ JsonNode describe(const CPackForServer & pack)
 }
 }
 
-void GameRecord::open(const CGameState & gs, bool loaded)
+GameRecord::~GameRecord()
+{
+	std::lock_guard lock(mx);
+	if(!unsent.empty())
+		sendTurnLocked(unsent.back()["player"].String(), JsonNode());
+}
+
+void GameRecord::open(const CGameState & gs, bool loaded, std::optional<int> seed)
 {
 	std::lock_guard lock(mx);
 	const StartInfo * startInfo = gs.getStartInfo();
 	const auto folder = AiRouter::AiConfig::load().transcriptsFolder();
 	boost::system::error_code error;
 	boost::filesystem::create_directories(folder, error);
+	gameId = startInfo->startTime;
 	filePath = folder / ("game-record-" + std::to_string(startInfo->startTime) + ".jsonl");
 
 	std::vector<std::string> inFile;
@@ -176,6 +186,8 @@ void GameRecord::open(const CGameState & gs, bool loaded)
 	entry["type"].String() = loaded ? "load" : "start";
 	entry["day"].Integer() = gs.getCalendar().getCurrentDay();
 	entry["map"].String() = startInfo->mapname;
+	if(seed)
+		entry["seed"].Integer() = *seed;
 	for(const auto & [color, settings] : startInfo->playerInfos)
 	{
 		JsonNode player;
@@ -186,6 +198,9 @@ void GameRecord::open(const CGameState & gs, bool loaded)
 		entry["players"].Vector().push_back(player);
 	}
 	write(entry);
+	if(loaded)
+		entry.Struct().erase("map"); // the name of the save
+	addToTelemetry(entry);
 }
 
 void GameRecord::recordRequest(const CPackForServer & pack, const CGameState & gs, bool applied)
@@ -216,6 +231,12 @@ void GameRecord::recordRequest(const CPackForServer & pack, const CGameState & g
 	entry["fields"] = describe(pack);
 	entry["pack"].String() = base64(serializer.extractBuffer());
 	write(entry);
+	if(dynamic_cast<const PlayerMessage *>(&pack) || dynamic_cast<const SetTownName *>(&pack))
+	{
+		entry["fields"].Struct().clear();
+		entry.Struct().erase("pack");
+	}
+	addToTelemetry(entry);
 }
 
 void GameRecord::recordSave(const std::string & filename, const CGameState & gs)
@@ -226,6 +247,43 @@ void GameRecord::recordSave(const std::string & filename, const CGameState & gs)
 	entry["save"].String() = filename;
 	std::lock_guard lock(mx);
 	write(entry);
+	entry.Struct().erase("save");
+	addToTelemetry(entry);
+}
+
+void GameRecord::addToTelemetry(JsonNode entry)
+{
+	if(!out.is_open() || !telemetryAllowed || !Telemetry::isRunning())
+		return;
+	if(unsent.empty())
+		firstUnsent = lines.size() - 1;
+	unsent.push_back(std::move(entry));
+}
+
+void GameRecord::sendTurn(const StatisticDataSetEntry & statistics)
+{
+	std::lock_guard lock(mx);
+	if(!unsent.empty())
+		sendTurnLocked(statistics.player.toString(), statistics.summary());
+}
+
+void GameRecord::sendTurnLocked(const std::string & player, const JsonNode & statistics)
+{
+	JsonNode data;
+	data["game"].Integer() = gameId;
+	data["day"] = statistics.isNull() ? unsent.back()["day"] : statistics["day"];
+	data["player"].String() = player;
+	data["first_line"].Integer() = firstUnsent;
+	data["stats"] = statistics;
+	data["log"].Vector() = std::exchange(unsent, {});
+	Telemetry::send("turn", data);
+}
+
+void GameRecord::disableTelemetry()
+{
+	std::lock_guard lock(mx);
+	telemetryAllowed = false;
+	unsent.clear();
 }
 
 void GameRecord::write(const JsonNode & entry)

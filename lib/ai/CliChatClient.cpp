@@ -15,6 +15,7 @@
 #include "AiConfig.h"
 #include "AiHttp.h"
 #include "../network/HttpClient.h"
+#include "../telemetry/Telemetry.h"
 
 #include <regex>
 
@@ -525,7 +526,19 @@ CliStatus detectCli(const std::string & cli, bool force)
 	}
 	CliStatus status = detectUncached(cli);
 	std::lock_guard lock(mx);
-	cache[cli] = {status, std::chrono::steady_clock::now()};
+	auto & cached = cache[cli];
+	if(const auto & before = cached.first; before.cli.empty() || before.installed != status.installed || before.signedIn != status.signedIn || before.usable() != status.usable())
+	{
+		// at the first check and when something changes, to see where connecting a subscription gets stuck
+		JsonNode data;
+		data["cli"].String() = cli;
+		data["version"].String() = status.version;
+		data["installed"].Bool() = status.installed;
+		data["signed_in"].Bool() = status.signedIn;
+		data["usable"].Bool() = status.usable();
+		Telemetry::send("ai_cli", data);
+	}
+	cached = {status, std::chrono::steady_clock::now()};
 	return status;
 }
 

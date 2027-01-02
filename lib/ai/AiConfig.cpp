@@ -95,6 +95,8 @@ const std::vector<SettingDefinition> & AiConfig::definitions()
 		{"VCMI_AI_ANTHROPIC_BASE_URL", "", "", "", "https://api.anthropic.com", false, "Anthropic API root for direct chat calls (tests point it at the mock)"},
 		{"VCMI_AI_OPENAI_BASE_URL", "", "", "", "https://api.openai.com", false, "OpenAI API root for direct decision calls (tests point it at the mock)"},
 		{"VCMI_AI_OPENROUTER_BASE_URL", "", "", "", "https://openrouter.ai/api", false, "OpenRouter API root for direct Jev calls"},
+		{"VCMI_AI_TELEMETRY", "", "", "", "on", false, "off stops the anonymous usage data and deletes what is not sent yet; see docs/ai/TELEMETRY.md"},
+		{"VCMI_AI_TELEMETRY_URL", "", "", "", "https://telemetry.heroesbench.com/v1/events", false, "where the anonymous usage data goes"},
 	};
 	return list;
 }
@@ -266,6 +268,12 @@ AiConfig AiConfig::resolve(const CommandLine & commandLine, const EnvLookup & en
 			reject("'" + setting.value + "' is not model or default");
 		if(definition.env == "VCMI_AI_MESSAGES" && setting.value != "on" && setting.value != "off")
 			reject("'" + setting.value + "' is not on or off");
+		if(definition.env == "VCMI_AI_TELEMETRY")
+		{
+			// any other value turns it off, so that a typo never sends data
+			boost::algorithm::to_lower(setting.value);
+			setting.value = setting.value == "on" || setting.value == "1" || setting.value == "true" || setting.value == "yes" ? "on" : "off";
+		}
 		if(definition.env == "VCMI_AI_AT_CAP" && setting.value != "fallback" && setting.value != "stop")
 			reject("'" + setting.value + "' is not fallback or stop");
 		if(definition.env == "VCMI_AI_REASONING_EFFORT" && setting.value != "default" && !vstd::contains(REASONING_EFFORTS, setting.value))

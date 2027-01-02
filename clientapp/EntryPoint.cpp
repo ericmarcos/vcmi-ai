@@ -42,6 +42,7 @@
 #include "../lib/texts/CGeneralTextHandler.h"
 #include "../lib/GameLibrary.h"
 #include "../lib/ScopeGuard.h"
+#include "../lib/telemetry/Telemetry.h"
 #include "../lib/StartInfo.h"
 #include "../lib/VCMIDirs.h"
 #include "../lib/modding/IdentifierResolver.h"
@@ -104,6 +105,14 @@ static void init(GameLibrary & library)
 	// Debug code to load all maps on start
 	//ClientCommandManager commandController;
 	//commandController.processCommand("translate maps", false);
+}
+
+/// reason: a fixed word or the name of a missing game file, never the error message, which can hold folders
+static void sendStartupError(const std::string & reason)
+{
+	JsonNode data;
+	data["reason"].String() = reason;
+	Telemetry::send("startup_error", data);
 }
 
 static void prog_version()
@@ -409,13 +418,22 @@ int main(int argc, char * argv[])
 		}
 	}
 
+	JsonNode sessionInfo;
+	sessionInfo["headless"].Bool() = settings["session"]["headless"].Bool();
+	Telemetry::start("client", sessionInfo);
+	// after the cleanup below, which ends the game and sends its last events
+	auto stopTelemetry = vstd::makeScopeGuard(&Telemetry::stop);
+
 	try
 	{
 		// Some basic data validation to produce better error messages in cases of incorrect install
 		auto testFile = [&library](const std::string & filename, const std::string & message)
 		{
 			if (!library->modh->getRootFilesystem().existsResource(ResourcePath(filename)))
+			{
+				sendStartupError(filename);
 				handleFatalError(message, false);
+			}
 		};
 
 		testFile("DATA/HELP.TXT", "VCMI requires Heroes III: Shadow of Death or Heroes III: Complete data files to run!");
@@ -427,7 +445,10 @@ int main(int argc, char * argv[])
 		if(!settings["session"]["headless"].Bool())
 		{
 			if(library->getGameDataMode() == GameLibrary::GameDataMode::ROE)
+			{
+				sendStartupError("roe_data");
 				handleFatalError("Heroes III: Restoration of Erathia (including HD Edition) data files are not supported!", false);
+			}
 
 			ENGINE = std::make_unique<GameEngine>();
 		}
@@ -514,6 +535,7 @@ int main(int argc, char * argv[])
 
 		if (criticalInitializationError.has_value())
 		{
+			sendStartupError("library");
 			handleFatalError(criticalInitializationError.value(), false);
 		}
 
@@ -522,7 +544,11 @@ int main(int argc, char * argv[])
 
 		GAME->createLibraryClientState();
 
-		logGlobal->info("Initialization of VCMI (together): %d ms", total.getDiff());
+		const auto loadingTime = total.getDiff();
+		logGlobal->info("Initialization of VCMI (together): %d ms", loadingTime);
+		JsonNode readyInfo;
+		readyInfo["loading_ms"].Integer() = loadingTime;
+		Telemetry::send("ready", readyInfo);
 
 		session["autoSkip"].Bool()  = vm.count("autoSkip");
 		session["oneGoodAI"].Bool() = vm.count("oneGoodAI");

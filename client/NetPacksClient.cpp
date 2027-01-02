@@ -23,6 +23,7 @@
 #include "battle/BattleWindow.h"
 #include "GameEngine.h"
 #include "GameInstance.h"
+#include "GameTelemetry.h"
 #include "gui/WindowHandler.h"
 #include "widgets/MiscWidgets.h"
 #include "CMT.h"
@@ -580,21 +581,8 @@ void recordBattleSummary(const BattleInfo * battle, const BattleResult & pack)
 /// Days the results file reports each player's strength for
 const std::vector<int> STRENGTH_CHECKPOINT_DAYS = {7, 14, 21, 28, 42, 56, 84};
 
-JsonNode resourcesToJson(const TResources & resources)
+JsonNode gameResults(const CClient & cl, const CGameState & gs)
 {
-	JsonNode result;
-	result.Struct();
-	for(const auto & [resource, amount] : resources)
-		result[GameResID::encode(resource.getNum())].Integer() = amount;
-	return result;
-}
-
-void writeResultsFile(CClient & cl, const CGameState & gs)
-{
-	const char * path = std::getenv("VCMI_RESULTS_FILE");
-	if(!path)
-		return;
-
 	JsonNode results;
 	results["day"].Integer() = gs.day;
 	if(lastBattleSummary.valid && gs.getMap().battleOnly)
@@ -647,29 +635,7 @@ void writeResultsFile(CClient & cl, const CGameState & gs)
 				last = &row;
 		if(last)
 		{
-			JsonNode stats;
-			stats["day"].Integer() = last->day;
-			stats["heroes"].Integer() = last->numberHeroes;
-			stats["towns"].Integer() = last->numberTowns;
-			stats["dwellings"].Integer() = last->numberDwellings;
-			stats["artifacts"].Integer() = last->numberArtifacts;
-			stats["army_strength"].Integer() = last->armyStrength;
-			stats["total_experience"].Integer() = last->totalExperience;
-			stats["max_hero_level"].Integer() = last->maxHeroLevel;
-			stats["income"].Integer() = last->income;
-			stats["map_explored"].Float() = last->mapExploredRatio;
-			stats["town_built_ratio"].Float() = last->townBuiltRatio;
-			stats["score"].Integer() = last->score;
-			int mines = 0;
-			for(const auto & [resource, count] : last->numMines)
-				mines += count;
-			stats["mines"].Integer() = mines;
-			stats["battles_neutral"].Integer() = last->numBattlesNeutral;
-			stats["battles_won_neutral"].Integer() = last->numWinBattlesNeutral;
-			stats["battles_player"].Integer() = last->numBattlesPlayer;
-			stats["battles_won_player"].Integer() = last->numWinBattlesPlayer;
-			stats["resources"] = resourcesToJson(last->resources);
-			entry["stats"] = stats;
+			entry["stats"] = last->summary();
 		}
 		// Strength at fixed days, for comparing players who did not survive to the end (eval batches)
 		for(const auto & row : lastStatistic.data)
@@ -731,11 +697,26 @@ void writeResultsFile(CClient & cl, const CGameState & gs)
 		results["ai_budget"] = budget->toJson();
 		results["ai_config"] = AiRouter::AiConfig::load().toJson();
 	}
+	return results;
+}
+
+void writeResultsFile(const JsonNode & results)
+{
+	const char * path = std::getenv("VCMI_RESULTS_FILE");
+	if(!path)
+		return;
 
 	std::ofstream out(path, std::ios::trunc);
 	out << results.toString();
 	logGlobal->info("Wrote game results to %s", path);
 }
+}
+
+void resetGameResults()
+{
+	endedPlayers.clear();
+	lastStatistic = {};
+	lastBattleSummary = {};
 }
 
 void ApplyClientNetPackVisitor::visitPlayerEndsGame(PlayerEndsGame & pack)
@@ -763,7 +744,9 @@ void ApplyClientNetPackVisitor::visitPlayerEndsGame(PlayerEndsGame & pack)
 		if(allPlayersEndedGame)
 		{
 			logAi->info("All players have ended the game. Ending game.");
-			writeResultsFile(cl, gs);
+			const JsonNode results = gameResults(cl, gs);
+			writeResultsFile(results);
+			GameTelemetry::gameFinished(gs, results);
 
 			GAME->onShutdownRequested(settings["session"]["spectate"].Bool()); // if spectator is active ask to close client or not
 			return;
@@ -777,6 +760,8 @@ void ApplyClientNetPackVisitor::visitPlayerEndsGame(PlayerEndsGame & pack)
 
 	if(lastHumanEndsGame || localHumanWinsGame || pack.silentEnd)
 	{
+		GameTelemetry::gameFinished(gs, gameResults(cl, gs));
+
 		std::optional<BattleLabOutcome> battleLabOutcome;
 		if(pack.silentEnd && gs.getMap().battleOnly && lastBattleSummary.valid && ENGINE && !settings["session"]["headless"].Bool())
 		{

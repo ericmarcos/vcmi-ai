@@ -26,6 +26,7 @@ If checks fail, fix the issue and use the new push run. After an interrupted upl
 
 - Download the draft assets and verify them against SHA256SUMS, for example with `shasum -a 256 -c SHA256SUMS` in a folder with all assets.
 - Check **Configure codesigning for macOS** and **Notarize macOS dmg** for skipped steps. Signing uses `MACOS_KEYCHAIN_PASSWORD`, `MACOS_SIGNING_CERTIFICATE_BASE64` and `MACOS_SIGNING_CERTIFICATE_PASSWORD`. Notarization uses `MACOS_NOTARIZATION_APPLE_ID`, `MACOS_NOTARIZATION_APPLE_ID_PASSWORD` and `MACOS_NOTARIZATION_TEAM_ID`. A successful build alone does not establish notarization.
+- Check that the [telemetry server](../telemetry/README.md) is up and accepts every event of this version, and say in the release notes that the game sends anonymous usage data and how to turn it off.
 - On a fresh user account per target, verify installation, asset import, `--ai-check`, subscription discovery, a short game and save/reload. Keep credentials and game data out of release assets.
 - Refresh the HeroesBench option reference against this commit, check the website and README links, and review the release notes before making the draft public. The site reads public releases automatically and prefers stable builds for each platform. Keep package names and tag rules aligned with `site/vcmi-ai/guide.js`.
 

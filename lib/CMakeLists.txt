@@ -47,6 +47,9 @@ set(lib_SRCS
 	network/NetworkHandler.cpp
 	network/NetworkServer.cpp
 
+	telemetry/SystemInfo.cpp
+	telemetry/Telemetry.cpp
+
 	texts/Languages.cpp
 	texts/TextOperations.cpp
 
@@ -438,6 +441,9 @@ set(lib_HEADERS
 	ai/LiteLlmClient.h
 	ai/CliChatClient.h
 	ai/DirectChatClients.h
+
+	telemetry/SystemInfo.h
+	telemetry/Telemetry.h
 
 	network/HttpClient.h
 	network/HttpCommon.h

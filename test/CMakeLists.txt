@@ -68,6 +68,7 @@ set(test_SRCS
 		ai/MessageBoardTests.cpp
 		ai/ModelAiGameTests.cpp
 		ai/ModelAiTests.cpp
+		ai/TelemetryTests.cpp
 
 		json/JsonTests.cpp
 

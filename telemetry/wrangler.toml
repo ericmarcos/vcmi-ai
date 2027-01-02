@@ -1,0 +1,24 @@
+name = "vcmi-ai-telemetry"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[[routes]]
+pattern = "telemetry.heroesbench.com"
+custom_domain = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vcmi-ai-telemetry"
+database_id = "48c91209-41b8-499a-a1f0-bd1f4b67bf79"
+
+[[r2_buckets]]
+binding = "LOGS"
+bucket_name = "vcmi-ai-game-logs"
+
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60

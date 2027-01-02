@@ -61,6 +61,8 @@ struct StatisticDataSetEntry
 	si64 movementPointsUsed;
 
 	void serializeJson(JsonSerializeFormat & handler);
+	/// Main values for the results file and telemetry, without the names of the map and the player
+	DLL_LINKAGE JsonNode summary() const;
 
 	template <typename Handler> void serialize(Handler &h)
 	{

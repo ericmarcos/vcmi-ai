@@ -13,7 +13,9 @@
 #include "mainwindow_moc.h"
 #include "prepare.h"
 
+#include "../lib/CConfigHandler.h"
 #include "../lib/VCMIDirs.h"
+#include "../lib/telemetry/Telemetry.h"
 #include "../vcmiqt/InputEventHelper.h"
 
 #include <QApplication>
@@ -90,6 +92,9 @@ int MAIN_EXPORT main(int argc, char * argv[])
 	// Qt 6 adds the display cutout to the window margins, which shifts the layout away from the camera
 	mainWindow.setAttribute(Qt::WA_ContentsMarginsRespectsSafeArea, false);
 #endif
+	JsonNode sessionInfo;
+	sessionInfo["setup_completed"].Bool() = settings["launcher"]["setupCompleted"].Bool();
+	Telemetry::start("launcher", sessionInfo);
 	mainWindow.show();
 
 #ifdef VCMI_ANDROID
@@ -107,6 +112,8 @@ int MAIN_EXPORT main(int argc, char * argv[])
 #endif
 
 	result = app.exec();
+	mainWindow.hide(); // the last request can take a moment
+	Telemetry::stop();
 #ifdef VCMI_IOS
 	}
 	if (result == 0)

@@ -315,6 +315,31 @@ QPushButton#pushButtonDemoHelp:hover {
                   </layout>
                  </widget>
                 </item>
+                <item>
+                 <widget class="QGroupBox" name="groupBoxWelcomeTelemetry">
+                  <property name="title">
+                   <string>What does VCMI AI send?</string>
+                  </property>
+                  <layout class="QVBoxLayout" name="verticalLayoutWelcomeTelemetry">
+                   <item>
+                    <widget class="QLabel" name="labelWelcomeTelemetry">
+                     <property name="textFormat">
+                      <enum>Qt::RichText</enum>
+                     </property>
+                     <property name="text">
+                      <string>VCMI AI sends anonymous usage data to its developers, to improve the game and to test AI models: your system and country, how setup goes, game settings, results and the moves played. It never sends your name, chat, files or keys. To turn it off, set VCMI_AI_TELEMETRY=off. &lt;a href="https://github.com/ericmarcos/vcmi-ai/blob/develop/docs/ai/TELEMETRY.md"&gt;See everything that is sent&lt;/a&gt;.</string>
+                     </property>
+                     <property name="wordWrap">
+                      <bool>true</bool>
+                     </property>
+                     <property name="openExternalLinks">
+                      <bool>true</bool>
+                     </property>
+                    </widget>
+                   </item>
+                  </layout>
+                 </widget>
+                </item>
                </layout>
               </widget>
              </item>

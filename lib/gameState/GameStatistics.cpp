@@ -154,6 +154,35 @@ void StatisticDataSetEntry::serializeJson(JsonSerializeFormat & handler)
 	handler.serializeInt("movementPointsUsed", movementPointsUsed);
 }
 
+JsonNode StatisticDataSetEntry::summary() const
+{
+	JsonNode stats;
+	stats["day"].Integer() = day;
+	stats["heroes"].Integer() = numberHeroes;
+	stats["towns"].Integer() = numberTowns;
+	stats["dwellings"].Integer() = numberDwellings;
+	stats["artifacts"].Integer() = numberArtifacts;
+	stats["army_strength"].Integer() = armyStrength;
+	stats["total_experience"].Integer() = totalExperience;
+	stats["max_hero_level"].Integer() = maxHeroLevel;
+	stats["income"].Integer() = income;
+	stats["map_explored"].Float() = mapExploredRatio;
+	stats["town_built_ratio"].Float() = townBuiltRatio;
+	stats["score"].Integer() = score;
+	int mines = 0;
+	for(const auto & [resource, count] : numMines)
+		mines += count;
+	stats["mines"].Integer() = mines;
+	stats["battles_neutral"].Integer() = numBattlesNeutral;
+	stats["battles_won_neutral"].Integer() = numWinBattlesNeutral;
+	stats["battles_player"].Integer() = numBattlesPlayer;
+	stats["battles_won_player"].Integer() = numWinBattlesPlayer;
+	stats["resources"].Struct();
+	for(const auto & [resource, amount] : resources)
+		stats["resources"][GameResID::encode(resource.getNum())].Integer() = amount;
+	return stats;
+}
+
 void StatisticDataSet::PlayerAccumulatedValueStorage::serializeJson(JsonSerializeFormat & handler)
 {
 	handler.serializeInt("numBattlesNeutral", numBattlesNeutral);

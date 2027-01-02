@@ -97,6 +97,7 @@
 #include "../lib/serializer/CLoadFile.h"
 #include "../lib/serializer/CMemorySerializer.h"
 #include "../lib/serializer/CSaveFile.h"
+#include "../lib/telemetry/Telemetry.h"
 
 #include "../lib/spells/CSpell.h"
 
@@ -460,6 +461,12 @@ void CGameHandler::handleReceivedPack(GameConnectionID connection, CPackForServe
 	}
 	else
 	{
+		const auto * sender = gameInfo().tryGetPlayerState(pack.player);
+		// before EndTurn is applied, as the last player's starts the next day
+		std::optional<StatisticDataSetEntry> endOfTurn;
+		if(sender && Telemetry::isRunning() && dynamic_cast<const EndTurn *>(&pack))
+			endOfTurn = StatisticDataSet::createEntry(sender, &gameState(), *statistics);
+
 		bool result;
 		try
 		{
@@ -471,7 +478,11 @@ void CGameHandler::handleReceivedPack(GameConnectionID connection, CPackForServe
 		{
 			result = false;
 		}
+		if(sender && sender->human && !gameServer().isPlayerHost(pack.player))
+			gameRecord->disableTelemetry();
 		gameRecord->recordRequest(pack, gameState(), result);
+		if(result && endOfTurn)
+			gameRecord->sendTurn(*endOfTurn);
 
 		if(result)
 			logGlobal->trace("Message %s successfully applied!", typeid(pack).name());
@@ -529,8 +540,10 @@ void CGameHandler::init(StartInfo *si, Load::ProgressAccumulator & progressTrack
 	if(const char * seed = std::getenv("VCMI_GAME_SEED"))
 		requestedSeed = std::atoi(seed);
 	randomizer = std::make_unique<GameRandomizer>(*gs);
-	if (requestedSeed != 0)
-		randomizer->setSeed(requestedSeed);
+	// always an explicit seed, so the game record can hold it
+	if (requestedSeed == 0)
+		requestedSeed = CRandomGenerator::getDefault().nextInt(1, std::numeric_limits<int>::max());
+	randomizer->setSeed(requestedSeed);
 	logGlobal->info("Using random seed: %d", randomizer->getDefault().nextInt());
 	gs->preInit(LIBRARY);
 	logGlobal->info("Gamestate created!");
@@ -543,7 +556,7 @@ void CGameHandler::init(StartInfo *si, Load::ProgressAccumulator & progressTrack
 		turnOrder->addPlayer(elem.first);
 
 	configureReplayLog(true);
-	gameRecord->open(gameState(), false);
+	gameRecord->open(gameState(), false, requestedSeed);
 }
 
 void CGameHandler::setPortalDwelling(const CGTownInstance * town, bool forced=false, bool clear = false)

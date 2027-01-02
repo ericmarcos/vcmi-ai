@@ -200,6 +200,7 @@ set(vcmiclientcommon_SRCS
 	CPlayerInterface.cpp
 	PlayerLocalState.cpp
 	CServerHandler.cpp
+	GameTelemetry.cpp
 	Client.cpp
 	ClientCommandManager.cpp
 	GameChatHandler.cpp
@@ -445,6 +446,7 @@ set(vcmiclientcommon_HEADERS
 	HeroMovementController.h
 	GameChatHandler.h
 	LobbyClientNetPackVisitors.h
+	GameTelemetry.h
 	ServerRunner.h
 	resource.h
 	UIHelper.h
