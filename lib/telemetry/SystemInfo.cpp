@@ -91,7 +91,8 @@ bool hasOtherVcmi()
 {
 	namespace bfs = boost::filesystem;
 	std::vector<bfs::path> clients;
-	const auto add = [&clients](const char * baseVariable, const bfs::path & path)
+	// phones have no folders to look in
+	[[maybe_unused]] const auto add = [&clients](const char * baseVariable, const bfs::path & path)
 	{
 		if(const char * base = std::getenv(baseVariable))
 			clients.push_back(base / path);
