@@ -39,7 +39,7 @@ std::string cleanText(std::string text)
 	return text;
 }
 
-std::string messageLine(const PlayerMessage & message, const std::string & player, bool isNew)
+std::string messageLine(const BoardMessage & message, const std::string & player, bool isNew)
 {
 	auto name = [&](const std::string & who) { return who == player ? std::string("you") : who; };
 	return "- day " + std::to_string(message.day) + ", " + name(message.from) + " to " + name(message.to) + (isNew ? " (new)" : "") + ": \"" + message.text + "\"";
@@ -65,7 +65,7 @@ void MessageBoard::merge(const JsonNode & saved)
 	for(const auto & entry : saved.Vector())
 	{
 		const int64_t id = entry["id"].Integer();
-		const auto position = std::ranges::lower_bound(messages, id, {}, &PlayerMessage::id);
+		const auto position = std::ranges::lower_bound(messages, id, {}, &BoardMessage::id);
 		if(position == messages.end() || position->id != id)
 			messages.insert(position, {id, entry["day"].Integer(), entry["from"].String(), entry["to"].String(), entry["text"].String()});
 	}
@@ -79,7 +79,7 @@ std::vector<std::string> MessageBoard::openRecipientsLocked(const std::string & 
 		result.insert(result.begin(), ALL);
 	std::erase_if(result, [&](const std::string & to)
 	{
-		return std::ranges::any_of(messages, [&](const PlayerMessage & message) { return message.day == day && message.from == player && message.to == to; });
+		return std::ranges::any_of(messages, [&](const BoardMessage & message) { return message.day == day && message.from == player && message.to == to; });
 	});
 	return result;
 }
@@ -103,7 +103,7 @@ MessageBoard::SendResult MessageBoard::send(const std::string & from, const std:
 	const auto open = openRecipientsLocked(from, day, othersInGame);
 	if(!vstd::contains(open, to))
 	{
-		const bool used = std::ranges::any_of(messages, [&](const PlayerMessage & message) { return message.day == day && message.from == from && message.to == to; });
+		const bool used = std::ranges::any_of(messages, [&](const BoardMessage & message) { return message.day == day && message.from == from && message.to == to; });
 		return {std::nullopt, (used ? "you already sent your message to " + to + " this turn" : "'to' is not another player in the game")
 			+ "; you can still write to: " + (open.empty() ? "nobody" : boost::algorithm::join(open, ", "))};
 	}
@@ -111,23 +111,23 @@ MessageBoard::SendResult MessageBoard::send(const std::string & from, const std:
 	return {messages.back(), ""};
 }
 
-std::vector<PlayerMessage> MessageBoard::visibleTo(const std::string & player) const
+std::vector<BoardMessage> MessageBoard::visibleTo(const std::string & player) const
 {
 	std::lock_guard lock(mx);
-	std::vector<PlayerMessage> result;
-	std::ranges::copy_if(messages, std::back_inserter(result), [&](const PlayerMessage & message)
+	std::vector<BoardMessage> result;
+	std::ranges::copy_if(messages, std::back_inserter(result), [&](const BoardMessage & message)
 	{
 		return message.to == ALL || message.to == player || message.from == player;
 	});
 	return result;
 }
 
-bool isNewMessage(const PlayerMessage & message, const std::string & player, int64_t lastRead)
+bool isNewMessage(const BoardMessage & message, const std::string & player, int64_t lastRead)
 {
 	return message.id > lastRead && message.from != player;
 }
 
-JsonNode messagesToJson(const std::vector<PlayerMessage> & messages)
+JsonNode messagesToJson(const std::vector<BoardMessage> & messages)
 {
 	JsonNode result;
 	result.Vector();
@@ -144,7 +144,7 @@ JsonNode messagesToJson(const std::vector<PlayerMessage> & messages)
 	return result;
 }
 
-std::string messageSection(const std::vector<PlayerMessage> & visible, const std::string & player, int64_t lastRead,
+std::string messageSection(const std::vector<BoardMessage> & visible, const std::string & player, int64_t lastRead,
 	const std::vector<std::string> & openRecipients, const PromptLibrary & prompts)
 {
 	const auto latest = static_cast<size_t>(prompts.limit("messagesInPrompt", 20));
@@ -162,10 +162,10 @@ std::string messageSection(const std::vector<PlayerMessage> & visible, const std
 		{"recipients", openRecipients.empty() ? "nobody" : boost::algorithm::join(openRecipients, ", ")}});
 }
 
-std::string readMessagesText(const std::vector<PlayerMessage> & visible, const std::string & player, const JsonNode & query, size_t maxChars)
+std::string readMessagesText(const std::vector<BoardMessage> & visible, const std::string & player, const JsonNode & query, size_t maxChars)
 {
-	std::vector<PlayerMessage> found;
-	std::ranges::copy_if(visible, std::back_inserter(found), [&](const PlayerMessage & message)
+	std::vector<BoardMessage> found;
+	std::ranges::copy_if(visible, std::back_inserter(found), [&](const BoardMessage & message)
 	{
 		const std::string & other = query["player"].String();
 		return (other.empty() || message.from == other || message.to == other)

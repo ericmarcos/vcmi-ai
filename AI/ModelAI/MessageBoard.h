@@ -13,7 +13,7 @@
 
 class PromptLibrary;
 
-struct PlayerMessage
+struct BoardMessage
 {
 	int64_t id = 0; ///< increases with every message of the game
 	int64_t day = 0;
@@ -28,7 +28,7 @@ struct PlayerMessage
 class MessageBoard
 {
 	mutable std::mutex mx;
-	std::vector<PlayerMessage> messages; ///< by id
+	std::vector<BoardMessage> messages; ///< by id
 
 	std::vector<std::string> openRecipientsLocked(const std::string & player, int64_t day, const std::vector<std::string> & othersInGame) const;
 
@@ -38,7 +38,7 @@ public:
 
 	struct SendResult
 	{
-		std::optional<PlayerMessage> message; ///< empty if refused
+		std::optional<BoardMessage> message; ///< empty if refused
 		std::string error;
 	};
 
@@ -56,19 +56,19 @@ public:
 		const std::vector<std::string> & othersInGame, size_t maxChars);
 
 	/// The messages a player may read, oldest first: public ones and those it sent or received
-	std::vector<PlayerMessage> visibleTo(const std::string & player) const;
+	std::vector<BoardMessage> visibleTo(const std::string & player) const;
 };
 
 /// Whether a message was sent to the player after the last one it has read
-bool isNewMessage(const PlayerMessage & message, const std::string & player, int64_t lastRead);
+bool isNewMessage(const BoardMessage & message, const std::string & player, int64_t lastRead);
 
-JsonNode messagesToJson(const std::vector<PlayerMessage> & messages);
+JsonNode messagesToJson(const std::vector<BoardMessage> & messages);
 
 /// The section of a turn summary: the latest messagesInPrompt messages and all new ones, and who can still be written to.
 /// visible: MessageBoard::visibleTo(player)
-std::string messageSection(const std::vector<PlayerMessage> & visible, const std::string & player, int64_t lastRead,
+std::string messageSection(const std::vector<BoardMessage> & visible, const std::string & player, int64_t lastRead,
 	const std::vector<std::string> & openRecipients, const PromptLibrary & prompts);
 
 /// The reply to read_messages {player, from_day, to_day}. After messagesReadMaxChars it stops at the end of a day
 /// and names the day to go on from; the first day is always whole
-std::string readMessagesText(const std::vector<PlayerMessage> & visible, const std::string & player, const JsonNode & query, size_t maxChars);
+std::string readMessagesText(const std::vector<BoardMessage> & visible, const std::string & player, const JsonNode & query, size_t maxChars);

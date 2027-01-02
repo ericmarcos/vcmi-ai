@@ -881,7 +881,7 @@ std::string ModelAI::sendMessage(const JsonNode & state, const PlanStep & step)
 	const auto result = board->send(player, step.query["to"].String(), step.query["text"].String(), state["day"].Integer(), otherPlayers(state), maxChars);
 	if(!result.message)
 		return "refused: " + result.error;
-	const PlayerMessage & message = *result.message;
+	const BoardMessage & message = *result.message;
 
 	JsonNode entry;
 	entry["type"].String() = "message";

@@ -54,7 +54,7 @@ Names toolNames(const JsonNode & tools)
 	return result;
 }
 
-Names texts(const std::vector<PlayerMessage> & messages)
+Names texts(const std::vector<BoardMessage> & messages)
 {
 	Names result;
 	for(const auto & message : messages)
